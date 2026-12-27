@@ -11,8 +11,8 @@
 ### Общие правила C#
 - Target framework: `net10.0`, включены `<Nullable>enable</Nullable>` и `<ImplicitUsings>enable</ImplicitUsings>`.
 - Используем **file-scoped namespaces** и **primary constructors** для DI-зависимостей и классов инфраструктуры (`sealed class ...(...)`).
-- Реализации внутренних сервисов и Unit of Work по умолчанию помечаем `internal sealed`, наружу выставляем интерфейсы.
-- Во все асинхронные методы I/O и работы с БД прокидываем `CancellationToken cancellationToken = default` (или `ct`).
+- Реализации внутренних сервисов, репозиториев и Unit of Work для нового кода по умолчанию помечаем `internal sealed`, наружу выставляем интерфейсы (уже существующие `AgentTaskRepository` и `AgentTaskConfiguration` пока остаются `public class`, `UnitOfWorkFactory` — `public abstract class`).
+- Во все новые публичные/интерфейсные асинхронные методы I/O и работы с БД прокидываем `CancellationToken cancellationToken = default` (в существующем `IUnitOfWorkFactory` используется имя `ct`).
 - Контракты между сервисами (команды, события, константы и enum протокола `Control Plane ↔ Pod Runner`) живут **только** в `src/Shared/Protocol/`. Не дублируем DTO в `ControlPlane` и `PodRunner`.
 
 ### Структура `src/ControlPlane/`
@@ -51,6 +51,9 @@ src/PodRunner/
 ```
 
 - `PodRunner` **не** ссылается на `ControlPlane` и не обращается к БД напрямую — только через `Shared` и протокол SignalR ([ADR-002](adr/ADR-002-cp-runner-protocol.md)).
+- При запуске дочерних процессов (харнесс, shell-команды) передаём **явный allowlist** переменных окружения — не прокидываем `RUNNER_AUTH_TOKEN` и внутренние секреты раннера.
+- Значение `AuthCodeCommand.Code` никогда не логируем и не сохраняем на диск.
+- Потоковые логи (`RunLogEvent.Text`) режем на чанки не больше 16 КиБ (`ProtocolConstants.MaxLogChunkBytes`).
 
 ---
 
@@ -72,6 +75,10 @@ src/PodRunner/
   }, ct);
   ```
   `ExecuteInTransactionAsync` автоматически оборачивает работу в `CreateExecutionStrategy()`, открывает транзакцию, вызывает `SaveChangesAsync(ct)` и делает `CommitAsync` / `RollbackAsync`.
+  - В `ControlPlaneDataExtensions.AddControlPlaneDatabase` по умолчанию `disableRetry: false` (включена retry-стратегия Npgsql), поэтому **нельзя** вызывать `BeginTransactionAsync` вручную вне `ExecuteInTransactionAsync` / `UnitOfWorkFactory`.
+  - У `IControlPlaneUnitOfWork` есть только generic-перегрузка `Task<T> ExecuteInTransactionAsync<T>(...)` (без non-generic `Task`, в отличие от `IUnitOfWorkFactory`).
+  - Вызывать `uow.SaveChangesAsync()` внутри `ExecuteInTransactionAsync` / `ExecuteAsync` не нужно, если только вам не требуется сгенерированное БД значение в середине транзакции.
+  - Лямбда внутри `ExecuteInTransactionAsync` должна быть идемпотентной/безопасной к повтору. Важный нюанс текущей реализации: при retry в `ControlPlaneUnitOfWork` операция выполняется на том же `DbContext` без `ChangeTracker.Clear()`, а в `catch` обеих реализаций (`ControlPlaneUnitOfWork` и `UnitOfWorkFactory`) вызывается `RollbackAsync(ct)` с тем же токеном отмены — это стоит учесть (и при необходимости поправить отдельным фиксом перед активным использованием retry).
 
 ### 2. Singleton `IUnitOfWorkFactory<IControlPlaneUnitOfWork>` — для фоновых сервисов (`BackgroundService`)
 Фоновые воркеры и обработчики очередей не имеют HTTP-скоупа — в них инжектим `IUnitOfWorkFactory<IControlPlaneUnitOfWork>` (зарегистрирована как `Singleton` поверх `IDbContextFactory<ControlPlaneDbContext>`):
@@ -101,13 +108,19 @@ await uowFactory.ExecuteAsync(async uow =>
 - Все изменения схемы БД фиксируются через **миграции EF Core** в `src/ControlPlane/Data/Migrations/`. `EnsureCreated()` в продакшене и в `ControlPlane` не используется (кроме одноразовых изолированных тестов, если нужно).
 - Имена миграций — в PascalCase по смыслу изменения, например: `InitialAgentTasks`, `AddTaskEventsTable`.
 - Enum-ы храним в PostgreSQL как строки (`HasConversion<string>()` + `HasMaxLength(...)`), чтобы добавление или переупорядочивание значений в C# не ломало существующие данные.
+- Перед созданием первой миграции нужно установить CLI-инструмент и design-time пакет (сейчас `Microsoft.EntityFrameworkCore.Design` в `ControlPlane.csproj` ещё не добавлен, а в `appsettings*.json` нет `ConnectionStrings` и нет `IDesignTimeDbContextFactory<ControlPlaneDbContext>`):
+  ```powershell
+  dotnet tool install --global dotnet-ef
+  dotnet add src/ControlPlane/ControlPlane.csproj package Microsoft.EntityFrameworkCore.Design
+  ```
+  (в `.csproj` для `Microsoft.EntityFrameworkCore.Design` оставляем `PrivateAssets="all"`).
 - Команды выполняем из корня репозитория (путь к проекту `ControlPlane`):
   ```powershell
   # Создать новую миграцию
   dotnet ef migrations add <MigrationName> --project src/ControlPlane --output-dir Data/Migrations
 
-  # Применить миграции локально к базе
-  dotnet ef database update --project src/ControlPlane
+  # Применить миграции локально к базе (передаём connection string явно или через IDesignTimeDbContextFactory)
+  dotnet ef database update --project src/ControlPlane --connection "Host=localhost;Database=agents_platform;Username=postgres;Password=..."
 
   # Удалить последнюю неприменённую миграцию
   dotnet ef migrations remove --project src/ControlPlane
@@ -126,9 +139,9 @@ await uowFactory.ExecuteAsync(async uow =>
 | **Оркестрация** | `dotnet run --project src/AppHost` поднимает PostgreSQL (с data volume) и `ControlPlane` | Манифесты в `infra/base/` + оверлеи в `infra/clusters/<env>/` |
 | **Строка подключения БД** | Передаётся Aspire через `WithReference(db)` по имени `"agents-platform"` | Переменная окружения `ConnectionStrings__agents-platform` из Kubernetes `Secret` |
 | **Телеметрия (OTel)** | Aspire автоматически задаёт `OTEL_EXPORTER_OTLP_ENDPOINT`, логи/трейсы/метрики видны в дашборде | Задаётся `OTEL_EXPORTER_OTLP_ENDPOINT` в манифестах (при отсутствии экспортёр просто не подключается) |
-| **Health checks** | `MapDefaultEndpoints()` сейчас мапит `/health` и `/alive` в `Development` | В K8s `readinessProbe` -> `/health`, `livenessProbe` -> `/alive` (перед деплоем в кластер эндпоинты должны быть доступны и вне `Development`) |
-| **Секреты** | `dotnet user-secrets` или переменные окружения в `launchSettings.json` | Только Kubernetes `Secret` вне Git (никаких секретов в `appsettings.json` и манифестах) |
-| **Discovery / сеть** | Aspire Service Discovery | K8s Service DNS + Cilium NetworkPolicy |
+| **Health checks** | `MapDefaultEndpoints()` сейчас мапит `/health` и `/alive` в `Development` | В K8s `readinessProbe` -> `/health`, `livenessProbe` -> `/alive` (перед деплоем эндпоинты должны быть доступны вне `Development`). Внешние зависимости (например, PostgreSQL) **не** помечаем тегом `"live"`, иначе `/alive` начнёт перезапускать под при проблемах с БД. |
+| **Секреты** | `dotnet user-secrets` (в `AppHost.csproj` уже задан `<UserSecretsId>`, для `ControlPlane` нужно выполнить `dotnet user-secrets init`) или незакоммиченные env-переменные окружения/IDE. **Не** класть секреты в `launchSettings.json` — он отслеживается в Git. | Только Kubernetes `Secret` вне Git (никаких секретов в `appsettings.json` и манифестах) |
+| **Discovery / сеть** | Aspire Service Discovery | K8s Service DNS + Cilium NetworkPolicy. В `ControlPlane/Program.cs` вызов `UseHttpsRedirection()` стоит включать только при наличии TLS, чтобы не ломать внутренний HTTP-трафик кластера (probes, SignalR `/hubs/runner`). |
 
 Правило: при добавлении новой внешней зависимости (БД, брокер, внешнее API) сразу подключаем её через `IConfiguration` / `IOptions<T>` с валидацией при старте (`ValidateOnStart()`), и описываем в `src/AppHost/Program.cs` для локального запуска.
 
@@ -160,5 +173,6 @@ await uowFactory.ExecuteAsync(async uow =>
   ```powershell
   dotnet build AgentsPlatform.sln
   dotnet test src/UnitTests/UnitTests.csproj
+  dotnet test src/IntegrationTests/IntegrationTests.csproj
   ```
-  (и `IntegrationTests`, если изменения затрагивают БД, API, SignalR или конфигурацию Aspire).
+  (`IntegrationTests` обязателен, если изменения затрагивают БД, API, SignalR или конфигурацию Aspire).
