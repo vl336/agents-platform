@@ -18,6 +18,8 @@ public static class ControlPlaneDataExtensions
         builder.Services.AddDbContextFactory<ControlPlaneDbContext>();
         builder.Services.AddSingleton<IUnitOfWorkFactory<IControlPlaneUnitOfWork>, ControlPlaneUnitOfWorkFactory>();
         builder.Services.AddScoped<IControlPlaneUnitOfWork, ControlPlaneUnitOfWork>();
+        builder.Services.AddSingleton<ControlPlaneDatabaseMigrator>();
+        builder.Services.AddSingleton<ITaskQueueService, PostgresTaskQueueService>();
 
         return builder;
     }

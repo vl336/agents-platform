@@ -8,6 +8,10 @@ public class AgentTaskConfiguration : IEntityTypeConfiguration<AgentTask>
 {
     public void Configure(EntityTypeBuilder<AgentTask> builder)
     {
+        builder.ToTable(t => t.HasCheckConstraint(
+            "CK_AgentTasks_PvcName_NotBlank",
+            "\"PvcName\" IS NULL OR btrim(\"PvcName\") <> ''"));
+
         builder.HasKey(t => t.Id);
 
         builder.Property(t => t.Title)
@@ -37,13 +41,32 @@ public class AgentTaskConfiguration : IEntityTypeConfiguration<AgentTask>
             .HasMaxLength(100)
             .IsRequired();
 
+        builder.Property(t => t.HarnessType)
+            .HasConversion<string>()
+            .HasMaxLength(32)
+            .IsRequired();
+
         builder.Property(t => t.CreatedAt)
             .HasDefaultValueSql("now()");
 
         builder.Property(t => t.UpdatedAt)
             .HasDefaultValueSql("now()");
 
+        builder.HasOne<ProxyProfileEntity>()
+            .WithMany()
+            .HasForeignKey(t => t.ProxyProfile)
+            .HasPrincipalKey(p => p.Name)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasOne(t => t.HarnessProfile)
+            .WithMany()
+            .HasForeignKey(t => t.HarnessProfileId)
+            .OnDelete(DeleteBehavior.Restrict);
+
         builder.HasIndex(t => t.Status);
         builder.HasIndex(t => t.CreatedAt);
+        builder.HasIndex(t => t.PvcName);
+        builder.HasIndex(t => new { t.CreatedAt, t.Id }, "IX_AgentTasks_PendingQueue")
+            .HasFilter("\"Status\" = 'Pending'");
     }
 }

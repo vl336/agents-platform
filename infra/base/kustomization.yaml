@@ -5,3 +5,4 @@ resources:
   - namespaces
   - proxy
   - network-policies
+  - apps
