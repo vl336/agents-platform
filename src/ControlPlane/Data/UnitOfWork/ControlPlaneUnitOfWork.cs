@@ -1,0 +1,38 @@
+using ControlPlane.Data.Repositories;
+using Microsoft.EntityFrameworkCore;
+
+namespace ControlPlane.Data.UnitOfWork;
+
+internal sealed class ControlPlaneUnitOfWork(ControlPlaneDbContext dbContext)
+    : IControlPlaneUnitOfWork
+{
+    public IAgentTaskRepository AgentTasks { get; } = new AgentTaskRepository(dbContext);
+
+    public async Task<T> ExecuteInTransactionAsync<T>(
+        Func<Task<T>> operation,
+        CancellationToken cancellationToken = default)
+    {
+        var strategy = dbContext.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(
+            async ct =>
+            {
+                await using var transaction = await dbContext.Database.BeginTransactionAsync(ct);
+                try
+                {
+                    var result = await operation();
+                    await dbContext.SaveChangesAsync(ct);
+                    await transaction.CommitAsync(ct);
+                    return result;
+                }
+                catch
+                {
+                    await transaction.RollbackAsync(ct);
+                    throw;
+                }
+            },
+            cancellationToken);
+    }
+
+    public Task<int> SaveChangesAsync(CancellationToken cancellationToken = default) =>
+        dbContext.SaveChangesAsync(cancellationToken);
+}
