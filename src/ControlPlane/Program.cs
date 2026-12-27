@@ -1,10 +1,12 @@
 using ControlPlane.Data;
 using ControlPlane.Extensions;
+using ControlPlane.Orchestration;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.AddServiceDefaults();
 builder.AddControlPlaneDatabase("agents-platform");
+builder.AddSandboxOrchestration();
 
 // Add services to the container.
 // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi

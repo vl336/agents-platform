@@ -1,0 +1,105 @@
+using Shared.Protocol;
+
+namespace ControlPlane.Orchestration;
+
+public sealed class SandboxOrchestrationOptions
+{
+    public const string SectionName = "Sandbox";
+
+    /// <summary>
+    /// "Mock" for local Aspire/dev runs without Kubernetes; "Kubernetes" for in-cluster/kubeconfig orchestration.
+    /// </summary>
+    public string Mode { get; set; } = "Mock";
+
+    public string Namespace { get; set; } = "agent-sandboxes";
+
+    public string BaseRunnerImage { get; set; } = "agents-platform/pod-runner-base:local";
+
+    public string AgyRunnerImage { get; set; } = "agents-platform/pod-runner-agy:local";
+
+    public string ImagePullPolicy { get; set; } = "IfNotPresent";
+
+    public string ControlPlaneUrl { get; set; } = "http://control-plane.platform-control.svc.cluster.local:8080";
+
+    public string SingBoxHost { get; set; } = "sing-box.proxy-system.svc.cluster.local";
+
+    public string PvcSize { get; set; } = "2Gi";
+
+    public string? StorageClassName { get; set; }
+
+    public long RunnerUid { get; set; } = 10001;
+
+    public long RunnerGid { get; set; } = 10001;
+
+    public string CpuRequest { get; set; } = "250m";
+
+    public string CpuLimit { get; set; } = "1";
+
+    public string MemoryRequest { get; set; } = "256Mi";
+
+    public string MemoryLimit { get; set; } = "1Gi";
+
+    public string EphemeralStorageRequest { get; set; } = "256Mi";
+
+    public string EphemeralStorageLimit { get; set; } = "2Gi";
+
+    public string TmpSizeLimit { get; set; } = "512Mi";
+
+    public string HomeSizeLimit { get; set; } = "256Mi";
+
+    public TimeSpan PvcReleaseTimeout { get; set; } = TimeSpan.FromSeconds(60);
+
+    public TimeSpan PvcReleasePollInterval { get; set; } = TimeSpan.FromSeconds(1);
+
+    public bool ReconcilerEnabled { get; set; } = true;
+
+    public TimeSpan ReconcileInterval { get; set; } = TimeSpan.FromSeconds(15);
+
+    public TimeSpan PodStartupTimeout { get; set; } = TimeSpan.FromSeconds(ProtocolConstants.PodStartupTimeoutSeconds);
+
+    public TimeSpan ZombieTimeout { get; set; } = TimeSpan.FromSeconds(ProtocolConstants.ZombieTimeoutSeconds);
+
+    /// <summary>
+    /// Optional kubeconfig context override for local integration tests against Minikube.
+    /// </summary>
+    public string? KubeContext { get; set; }
+}
+
+public sealed record StartSandboxRequest(
+    Guid TaskId,
+    Guid RunId,
+    string? ExistingPvcName,
+    string ProxyProfile,
+    int ProxyPort,
+    HarnessType HarnessType,
+    string AuthToken);
+
+public sealed record StartedSandbox(
+    string PvcName,
+    string PodName,
+    string SecretName);
+
+public sealed record SandboxPodObservedState(
+    string PodName,
+    Guid? RunId,
+    Guid? TaskId,
+    string? PvcName,
+    string Phase,
+    string? TerminationReason,
+    int? ExitCode,
+    bool IsDeleting);
+
+public interface ISandboxOrchestrator
+{
+    Task<StartedSandbox> StartSandboxAsync(
+        StartSandboxRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task CleanupRunAsync(
+        Guid runId,
+        string? podName = null,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<SandboxPodObservedState>> ListManagedPodsAsync(
+        CancellationToken cancellationToken = default);
+}
