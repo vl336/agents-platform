@@ -1,0 +1,51 @@
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: agent-sandboxes-base
+  namespace: agent-sandboxes
+  labels:
+    app.kubernetes.io/part-of: agents-platform
+    app.kubernetes.io/component: network-policy
+spec:
+  description: >-
+    Default-deny ingress and egress for all pods in agent-sandboxes.
+    Allows only intra-cluster DNS (*.svc.cluster.local) via kube-dns
+    and ControlPlane HTTP/WebSocket API in platform-control.
+  endpointSelector: {}
+  enableDefaultDeny:
+    ingress: true
+    egress: true
+  # В CiliumNetworkPolicy непустой ingress: [{}] (в отличие от K8s NetworkPolicy)
+  # включает default-deny на входящий трафик и не открывает ни одного источника.
+  ingress:
+    - {}
+  egress:
+    # 1. Внутрикластерный DNS через kube-dns (L7-фильтр запрещает резолв внешних доменов;
+    #    внешний DNS резолвится исключительно через sing-box).
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+          rules:
+            dns:
+              # В Cilium matchPattern '**.svc.cluster.local' разрешает любое число
+              # поддоменов строго внутри .svc.cluster.local.
+              # Второй паттерн покрывает побочный search-запрос musl/glibc при ndots:5
+              # (<svc>.<ns>.svc.cluster.local + .cluster.local), без открытия внешних доменов.
+              - matchPattern: "**.svc.cluster.local"
+              - matchPattern: "**.svc.cluster.local.cluster.local"
+    # 2. Внутренний сервис ControlPlane в platform-control (порт 8080, см. ADR-002 и T3.4).
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: platform-control
+            app.kubernetes.io/name: control-plane
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP

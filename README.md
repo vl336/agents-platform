@@ -56,7 +56,7 @@ cilium install --version 1.20.6
 cilium status --wait
 ```
 
-### 3. Применение базовых манифестов (неймспейсы и `sing-box`)
+### 3. Применение базовых манифестов (неймспейсы, `sing-box` и `CiliumNetworkPolicy`)
 
 ```powershell
 kubectl --context agents-platform apply -k infra/clusters/minikube
@@ -75,18 +75,18 @@ kubectl kustomize infra/clusters/minikube
 
 ### 4. Проверка, что `CiliumNetworkPolicy` реально работает
 
-Временный smoke-test (после проверки удалить тестовые поды и политику):
+Временный smoke-test в неймспейсе `default`, где ещё не действуют политики `agent-sandboxes` (после проверки удалить тестовые поды и политику):
 
 ```powershell
-kubectl run cnp-server -n agent-sandboxes --image=busybox:1.36 --port=8080 --command -- sh -c "echo ok > index.html && exec httpd -f -p 8080"
-kubectl run cnp-client -n agent-sandboxes --image=busybox:1.36 --command -- sleep 3600
-kubectl wait -n agent-sandboxes --for=condition=Ready pod/cnp-server pod/cnp-client --timeout=60s
+kubectl --context agents-platform run cnp-server -n default --image=busybox:1.36 --port=8080 --command -- sh -c "echo ok > index.html && exec httpd -f -p 8080"
+kubectl --context agents-platform run cnp-client -n default --image=busybox:1.36 --command -- sleep 3600
+kubectl --context agents-platform wait -n default --for=condition=Ready pod/cnp-server pod/cnp-client --timeout=60s
 
-$serverIp = kubectl get pod cnp-server -n agent-sandboxes -o jsonpath='{.status.podIP}'
+$serverIp = kubectl --context agents-platform get pod cnp-server -n default -o jsonpath='{.status.podIP}'
 if (-not $serverIp) { throw "Failed to get cnp-server pod IP" }
 
 # До политики запрос проходит (выводит "ok", exit code 0)
-kubectl exec -n agent-sandboxes cnp-client -- wget -qO- --timeout=3 "http://${serverIp}:8080" 2>&1
+kubectl --context agents-platform exec -n default cnp-client -- wget -qO- --timeout=3 "http://${serverIp}:8080" 2>&1
 "Before policy exit code: $LASTEXITCODE"
 
 # Применяем запрещающую ingress-политику на cnp-server (default-deny в Cilium)
@@ -95,25 +95,27 @@ apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
   name: deny-cnp-server-test
-  namespace: agent-sandboxes
+  namespace: default
 spec:
   endpointSelector:
     matchLabels:
       run: cnp-server
+  enableDefaultDeny:
+    ingress: true
   ingress:
     - {}
-"@ | kubectl apply -f -
+"@ | kubectl --context agents-platform apply -f -
 
 # Даём Cilium время применить eBPF-правила
 Start-Sleep -Seconds 2
 
 # После политики запрос должен завершиться по таймауту (exit code != 0)
-kubectl exec -n agent-sandboxes cnp-client -- wget -qO- --timeout=3 "http://${serverIp}:8080" 2>&1
+kubectl --context agents-platform exec -n default cnp-client -- wget -qO- --timeout=3 "http://${serverIp}:8080" 2>&1
 "After policy exit code: $LASTEXITCODE"
 
 # Очистка
-kubectl delete cnp deny-cnp-server-test -n agent-sandboxes --ignore-not-found
-kubectl delete pod cnp-server cnp-client -n agent-sandboxes --ignore-not-found
+kubectl --context agents-platform delete cnp deny-cnp-server-test -n default --ignore-not-found
+kubectl --context agents-platform delete pod cnp-server cnp-client -n default --ignore-not-found
 ```
 
 ### 5. Загрузка секретов в кластер (вне Git)
@@ -164,3 +166,35 @@ kubectl --context agents-platform run proxy-check -n agent-sandboxes --rm -i --r
 ```
 
 Схема добавления новых профилей прокси, пример цепочек (`detour`) и контракт синхронизации портов с `ControlPlane` (`T3.1`) и `CiliumNetworkPolicy` (`T1.4`) описаны в [`infra/base/proxy/README.md`](infra/base/proxy/README.md).
+
+### 7. Проверка сетевой изоляции песочницы (`agent-sandboxes`)
+
+Базовые политики `CiliumNetworkPolicy` из [`infra/base/network-policies/`](infra/base/network-policies/README.md) применяются вместе с `kubectl --context agents-platform apply -k infra/clusters/minikube`. Проверить применённые политики:
+
+```powershell
+kubectl --context agents-platform get cnp -n agent-sandboxes
+```
+
+Ожидаемые политики:
+- `agent-sandboxes-base` — default-deny ingress/egress для всех подов в `agent-sandboxes`; разрешены только внутрикластерный DNS (`*.svc.cluster.local` через `kube-dns`) и `ControlPlane` (`app.kubernetes.io/name: control-plane`, порт `8080/TCP`) в `platform-control`.
+- `agent-sandboxes-proxy-default` — доступ подов с меткой `proxy-profile: default` строго к `sing-box` в `proxy-system` на порт `10801/TCP`.
+
+Быстрая smoke-проверка из тестового пода с меткой `proxy-profile=default` (прямой интернет, `169.254.169.254`, прямой DNS `8.8.8.8:53` и внешний DNS через `kube-dns` должны блокироваться, а резолв `sing-box.proxy-system.svc.cluster.local` — работать):
+
+```powershell
+kubectl --context agents-platform run net-test -n agent-sandboxes -l proxy-profile=default --image=curlimages/curl:8.12.1 --command -- sleep 3600
+kubectl --context agents-platform run dns-test -n agent-sandboxes -l proxy-profile=default --image=busybox:1.36 --command -- sleep 3600
+kubectl --context agents-platform wait -n agent-sandboxes --for=condition=Ready pod/net-test pod/dns-test --timeout=60s
+
+# Прямой выход в интернет и metadata -> должны быть заблокированы (exit code != 0)
+kubectl --context agents-platform exec -n agent-sandboxes net-test -- curl -fsS --max-time 3 https://ifconfig.me
+kubectl --context agents-platform exec -n agent-sandboxes net-test -- curl -fsS --max-time 3 http://169.254.169.254/latest/meta-data/
+
+# Прямой DNS (8.8.8.8) и внешний домен -> блокируются (exit != 0); sing-box -> работает (exit 0)
+kubectl --context agents-platform exec -n agent-sandboxes dns-test -- sh -c 'nslookup -timeout=2 example.com 8.8.8.8 >/dev/null 2>&1; echo direct_dns=$?'
+kubectl --context agents-platform exec -n agent-sandboxes dns-test -- sh -c 'nslookup -timeout=2 example.com >/dev/null 2>&1; echo external_dns=$?'
+kubectl --context agents-platform exec -n agent-sandboxes dns-test -- sh -c 'nslookup -timeout=2 sing-box.proxy-system.svc.cluster.local >/dev/null 2>&1; echo internal_dns=$?'
+
+# Очистка
+kubectl --context agents-platform delete pod net-test dns-test -n agent-sandboxes --ignore-not-found
+```
