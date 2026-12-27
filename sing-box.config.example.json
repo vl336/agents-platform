@@ -1,0 +1,49 @@
+{
+  "log": {
+    "level": "info",
+    "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      {
+        "tag": "remote-dns",
+        "type": "https",
+        "server": "1.1.1.1",
+        "detour": "proxy-default"
+      }
+    ],
+    "final": "remote-dns"
+  },
+  "inbounds": [
+    {
+      "type": "mixed",
+      "tag": "profile-default",
+      "listen": "0.0.0.0",
+      "listen_port": 10801
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "socks",
+      "tag": "proxy-default",
+      "server": "203.0.113.10",
+      "server_port": 1080,
+      "version": "5",
+      "username": "change-me",
+      "password": "change-me"
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "inbound": [
+          "profile-default"
+        ],
+        "outbound": "proxy-default"
+      },
+      {
+        "action": "reject"
+      }
+    ]
+  }
+}
