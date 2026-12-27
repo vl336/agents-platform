@@ -14,11 +14,14 @@ namespace ControlPlane.RunnerChannel;
 public sealed class RunnerHub(
     RunnerConnectionRegistry connectionRegistry,
     RunnerEventProcessor eventProcessor,
+    IRunnerTokenService tokenService,
     ILogger<RunnerHub> logger) : Hub<IRunnerClient>, IControlPlaneHub
 {
     public override async Task OnConnectedAsync()
     {
-        if (!RunnerBearerAuthenticationHandler.TryExtractClaims(Context.User, out var claims) || claims is null)
+        if (!RunnerBearerAuthenticationHandler.TryExtractClaims(Context.User, out var claims) ||
+            claims is null ||
+            !tokenService.IsSessionAllowed(claims))
         {
             Context.Abort();
             return;
@@ -80,7 +83,9 @@ public sealed class RunnerHub(
 
     public Task AckCommandAsync(CommandAck ack)
     {
-        if (!RunnerBearerAuthenticationHandler.TryExtractClaims(Context.User, out var claims) || claims is null)
+        if (!RunnerBearerAuthenticationHandler.TryExtractClaims(Context.User, out var claims) ||
+            claims is null ||
+            !tokenService.IsSessionAllowed(claims))
         {
             throw new HubException("Unauthorized runner connection.");
         }
@@ -94,13 +99,24 @@ public sealed class RunnerHub(
             throw new HubException("Unauthorized CommandAck RunId.");
         }
 
+        if (!ack.Accepted)
+        {
+            logger.LogWarning(
+                "Runner rejected command {CommandId} for run {RunId}: {ErrorMessage}",
+                ack.CommandId,
+                claims.RunId,
+                ack.ErrorMessage);
+        }
+
         connectionRegistry.AcknowledgeCommand(claims.RunId, ack.CommandId);
         return Task.CompletedTask;
     }
 
     public Task<HeartbeatAck> HeartbeatAsync(HeartbeatMessage message)
     {
-        if (!RunnerBearerAuthenticationHandler.TryExtractClaims(Context.User, out var claims) || claims is null)
+        if (!RunnerBearerAuthenticationHandler.TryExtractClaims(Context.User, out var claims) ||
+            claims is null ||
+            !tokenService.IsSessionAllowed(claims))
         {
             throw new HubException("Unauthorized runner connection.");
         }

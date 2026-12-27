@@ -78,7 +78,7 @@ public sealed class TaskMessagingService(
                 await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
                 try
                 {
-                    // Lock the AgentTask row so concurrent message routing and run completion serialize cleanly.
+                    // Consistent lock order: AgentTasks FOR UPDATE -> TaskRuns FOR UPDATE.
                     var task = await db.AgentTasks
                         .FromSqlInterpolated($"SELECT * FROM \"AgentTasks\" WHERE \"Id\" = {taskId} FOR UPDATE")
                         .FirstOrDefaultAsync(ct)
@@ -86,9 +86,13 @@ public sealed class TaskMessagingService(
                         ?? throw new KeyNotFoundException($"Task '{taskId}' not found.");
 
                     var activeRun = await db.TaskRuns
-                        .FirstOrDefaultAsync(
-                            r => r.TaskId == taskId && !TerminalStatuses.Contains(r.Status),
-                            ct)
+                        .FromSqlInterpolated($"""
+                            SELECT * FROM "TaskRuns"
+                            WHERE "TaskId" = {taskId}
+                              AND "Status" NOT IN ('Completed', 'Failed', 'Cancelled', 'TimedOut')
+                            FOR UPDATE
+                            """)
+                        .FirstOrDefaultAsync(ct)
                         .ConfigureAwait(false);
 
                     var canDeliverLive = activeRun is not null && activeRun.Status != RunStatus.Cancelling;
@@ -110,9 +114,11 @@ public sealed class TaskMessagingService(
                     }
                     else
                     {
-                        // No active pod (or old pod is cancelling): store the new message as the follow-up prompt
-                        // and re-queue the task to wake up a new Pod on the existing PVC.
-                        task.Prompt = content;
+                        // If the task is already Pending (waiting for first or next Pod), append rather than
+                        // overwriting the queued prompt so earlier messages are never lost.
+                        task.Prompt = task.Status == AgentTaskStatus.Pending && !string.IsNullOrWhiteSpace(task.Prompt)
+                            ? $"{task.Prompt}\n\n{content}"
+                            : content;
                         task.Status = AgentTaskStatus.Pending;
                         task.UpdatedAt = now;
                         requeuedForNewPod = true;
@@ -138,14 +144,22 @@ public sealed class TaskMessagingService(
                 Content: content,
                 SentAt: now);
 
-            await connectionRegistry.EnqueueAndSendAsync(activeRunId.Value, command, cancellationToken).ConfigureAwait(false);
-            logger.LogInformation(
-                "Routed user message {MessageId} live to active run {RunId} (task {TaskId})",
-                messageId,
-                activeRunId.Value,
-                taskId);
+            var enqueued = await connectionRegistry.EnqueueAndSendAsync(activeRunId.Value, command, cancellationToken).ConfigureAwait(false);
+            if (enqueued)
+            {
+                logger.LogInformation(
+                    "Routed user message {MessageId} live to active run {RunId} (task {TaskId})",
+                    messageId,
+                    activeRunId.Value,
+                    taskId);
 
-            return new SendUserMessageResult(messageId, DeliveredLive: true, RequeuedForNewPod: false, ActiveRunId: activeRunId.Value);
+                return new SendUserMessageResult(messageId, DeliveredLive: true, RequeuedForNewPod: false, ActiveRunId: activeRunId.Value);
+            }
+
+            // Race: the active run closed/completed right between our DB commit and EnqueueAndSendAsync.
+            // Re-queue the task so the message is never lost and wakes up a new Pod on the same PVC.
+            await RequeueAfterMissedLiveDeliveryAsync(taskId, content, now, cancellationToken).ConfigureAwait(false);
+            requeuedForNewPod = true;
         }
 
         logger.LogInformation(
@@ -164,15 +178,24 @@ public sealed class TaskMessagingService(
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(code);
 
-        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        var activeRun = await db.TaskRuns
-            .AsNoTracking()
-            .FirstOrDefaultAsync(
-                r => r.TaskId == taskId && !TerminalStatuses.Contains(r.Status),
-                cancellationToken)
-            .ConfigureAwait(false);
+        await using var probeDb = await dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var strategy = probeDb.Database.CreateExecutionStrategy();
 
-        if (activeRun is null)
+        var activeRunId = await strategy.ExecuteAsync(
+            async ct =>
+            {
+                await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+                var activeRun = await db.TaskRuns
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(
+                        r => r.TaskId == taskId && r.Status == RunStatus.WaitingForAuth,
+                        ct)
+                    .ConfigureAwait(false);
+                return activeRun?.Id;
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        if (!activeRunId.HasValue)
         {
             return false;
         }
@@ -180,19 +203,22 @@ public sealed class TaskMessagingService(
         // ADR-002 §2: never log or persist AuthCodeCommand.Code in plaintext.
         var command = new AuthCodeCommand(
             CommandId: Guid.NewGuid(),
-            RunId: activeRun.Id,
+            RunId: activeRunId.Value,
             RequestId: requestId,
             Code: code,
             SubmittedAt: _timeProvider.GetUtcNow());
 
-        await connectionRegistry.EnqueueAndSendAsync(activeRun.Id, command, cancellationToken).ConfigureAwait(false);
-        logger.LogInformation(
-            "Dispatched AuthCodeCommand for RequestId={RequestId} to run {RunId} (task {TaskId})",
-            requestId,
-            activeRun.Id,
-            taskId);
+        var enqueued = await connectionRegistry.EnqueueAndSendAsync(activeRunId.Value, command, cancellationToken).ConfigureAwait(false);
+        if (enqueued)
+        {
+            logger.LogInformation(
+                "Dispatched AuthCodeCommand for RequestId={RequestId} to run {RunId} (task {TaskId})",
+                requestId,
+                activeRunId.Value,
+                taskId);
+        }
 
-        return true;
+        return enqueued;
     }
 
     public async Task<bool> SubmitUserInputResponseAsync(
@@ -203,28 +229,36 @@ public sealed class TaskMessagingService(
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(answer);
 
-        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        var activeRun = await db.TaskRuns
-            .AsNoTracking()
-            .FirstOrDefaultAsync(
-                r => r.TaskId == taskId && !TerminalStatuses.Contains(r.Status),
-                cancellationToken)
-            .ConfigureAwait(false);
+        await using var probeDb = await dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var strategy = probeDb.Database.CreateExecutionStrategy();
 
-        if (activeRun is null)
+        var activeRunId = await strategy.ExecuteAsync(
+            async ct =>
+            {
+                await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+                var activeRun = await db.TaskRuns
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(
+                        r => r.TaskId == taskId && r.Status == RunStatus.WaitingForInput,
+                        ct)
+                    .ConfigureAwait(false);
+                return activeRun?.Id;
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        if (!activeRunId.HasValue)
         {
             return false;
         }
 
         var command = new UserInputResponseCommand(
             CommandId: Guid.NewGuid(),
-            RunId: activeRun.Id,
+            RunId: activeRunId.Value,
             RequestId: requestId,
             Answer: answer,
             RespondedAt: _timeProvider.GetUtcNow());
 
-        await connectionRegistry.EnqueueAndSendAsync(activeRun.Id, command, cancellationToken).ConfigureAwait(false);
-        return true;
+        return await connectionRegistry.EnqueueAndSendAsync(activeRunId.Value, command, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<bool> CancelTaskAsync(
@@ -235,41 +269,131 @@ public sealed class TaskMessagingService(
         var effectiveReason = string.IsNullOrWhiteSpace(reason) ? "Cancelled by user." : reason.Trim();
         var now = _timeProvider.GetUtcNow();
 
-        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        var task = await db.AgentTasks.FirstOrDefaultAsync(t => t.Id == taskId, cancellationToken).ConfigureAwait(false);
-        if (task is null)
-        {
-            return false;
-        }
+        Guid? activeRunId = null;
+        var cancelledPending = false;
 
-        var activeRun = await db.TaskRuns
-            .FirstOrDefaultAsync(
-                r => r.TaskId == taskId && !TerminalStatuses.Contains(r.Status),
-                cancellationToken)
-            .ConfigureAwait(false);
+        await using var probeDb = await dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var strategy = probeDb.Database.CreateExecutionStrategy();
 
-        if (activeRun is null)
-        {
-            if (task.Status == AgentTaskStatus.Pending)
+        await strategy.ExecuteAsync(
+            async ct =>
             {
-                task.Status = AgentTaskStatus.Cancelled;
-                task.UpdatedAt = now;
-                await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-                return true;
-            }
+                activeRunId = null;
+                cancelledPending = false;
 
+                await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+                await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    var task = await db.AgentTasks
+                        .FromSqlInterpolated($"SELECT * FROM \"AgentTasks\" WHERE \"Id\" = {taskId} FOR UPDATE")
+                        .FirstOrDefaultAsync(ct)
+                        .ConfigureAwait(false);
+
+                    if (task is null)
+                    {
+                        await tx.RollbackAsync(ct).ConfigureAwait(false);
+                        return;
+                    }
+
+                    var activeRun = await db.TaskRuns
+                        .FromSqlInterpolated($"""
+                            SELECT * FROM "TaskRuns"
+                            WHERE "TaskId" = {taskId}
+                              AND "Status" NOT IN ('Completed', 'Failed', 'Cancelled', 'TimedOut')
+                            FOR UPDATE
+                            """)
+                        .FirstOrDefaultAsync(ct)
+                        .ConfigureAwait(false);
+
+                    if (activeRun is null)
+                    {
+                        if (task.Status == AgentTaskStatus.Pending)
+                        {
+                            task.Status = AgentTaskStatus.Cancelled;
+                            task.UpdatedAt = now;
+                            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+                            await tx.CommitAsync(ct).ConfigureAwait(false);
+                            cancelledPending = true;
+                            return;
+                        }
+
+                        await tx.RollbackAsync(ct).ConfigureAwait(false);
+                        return;
+                    }
+
+                    activeRunId = activeRun.Id;
+                    await tx.CommitAsync(ct).ConfigureAwait(false);
+                }
+                catch
+                {
+                    try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+                    throw;
+                }
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        if (cancelledPending)
+        {
+            return true;
+        }
+
+        if (!activeRunId.HasValue)
+        {
             return false;
         }
 
-        connectionRegistry.MarkCancelRequested(activeRun.Id);
+        connectionRegistry.MarkCancelRequested(activeRunId.Value);
         var command = new CancelTaskCommand(
             CommandId: Guid.NewGuid(),
-            RunId: activeRun.Id,
+            RunId: activeRunId.Value,
             Reason: effectiveReason,
             RequestedAt: now);
 
-        await connectionRegistry.EnqueueAndSendAsync(activeRun.Id, command, cancellationToken).ConfigureAwait(false);
-        logger.LogInformation("Sent CancelTaskCommand to run {RunId} (task {TaskId}): {Reason}", activeRun.Id, taskId, effectiveReason);
+        await connectionRegistry.EnqueueAndSendAsync(activeRunId.Value, command, cancellationToken).ConfigureAwait(false);
+        logger.LogInformation("Sent CancelTaskCommand to run {RunId} (task {TaskId}): {Reason}", activeRunId.Value, taskId, effectiveReason);
         return true;
+    }
+
+    private async Task RequeueAfterMissedLiveDeliveryAsync(
+        Guid taskId,
+        string content,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        await using var probeDb = await dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var strategy = probeDb.Database.CreateExecutionStrategy();
+
+        await strategy.ExecuteAsync(
+            async ct =>
+            {
+                await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+                await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    var task = await db.AgentTasks
+                        .FromSqlInterpolated($"SELECT * FROM \"AgentTasks\" WHERE \"Id\" = {taskId} FOR UPDATE")
+                        .FirstOrDefaultAsync(ct)
+                        .ConfigureAwait(false);
+
+                    if (task is not null)
+                    {
+                        task.Prompt = task.Status == AgentTaskStatus.Pending && !string.IsNullOrWhiteSpace(task.Prompt)
+                            ? $"{task.Prompt}\n\n{content}"
+                            : content;
+                        task.Status = AgentTaskStatus.Pending;
+                        task.UpdatedAt = now;
+                        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+                    }
+
+                    await tx.CommitAsync(ct).ConfigureAwait(false);
+                }
+                catch
+                {
+                    try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+                    throw;
+                }
+            },
+            cancellationToken).ConfigureAwait(false);
     }
 }

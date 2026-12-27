@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Shared.Protocol;
@@ -40,6 +41,12 @@ public interface IRunnerTokenService
 
     bool TryValidateToken(string token, out RunnerTokenClaims? claims);
 
+    /// <summary>
+    /// Validates whether an already-authenticated SignalR session is still permitted
+    /// (enforces revocation, expiry, and terminal grace window on open WebSocket connections).
+    /// </summary>
+    bool IsSessionAllowed(RunnerTokenClaims claims);
+
     string? TryRotateIfNeeded(RunnerTokenClaims currentClaims);
 
     void MarkTerminal(Guid runId);
@@ -62,6 +69,7 @@ public sealed class RunnerTokenService : IRunnerTokenService
     public RunnerTokenService(
         IOptions<RunnerAuthOptions> optionsAccessor,
         ILogger<RunnerTokenService> logger,
+        IHostEnvironment? environment = null,
         TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(optionsAccessor);
@@ -78,9 +86,14 @@ public sealed class RunnerTokenService : IRunnerTokenService
 
         if (string.IsNullOrWhiteSpace(rawKey))
         {
-            // Ephemeral dev fallback when no key is configured (e.g. local Aspire/tests).
+            if (environment is not null && !environment.IsDevelopment())
+            {
+                throw new InvalidOperationException(
+                    "RUNNER_TOKEN_SIGNING_KEY (or RunnerAuth:SigningKey) must be configured in non-Development environments.");
+            }
+
             _signingKeyBytes = RandomNumberGenerator.GetBytes(32);
-            logger.LogWarning("RUNNER_TOKEN_SIGNING_KEY is not configured; using an ephemeral random signing key.");
+            logger.LogWarning("RUNNER_TOKEN_SIGNING_KEY is not configured; using an ephemeral random signing key (Development only).");
         }
         else
         {
@@ -99,9 +112,12 @@ public sealed class RunnerTokenService : IRunnerTokenService
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(podName);
 
+        EvictExpiredStatesIfNeeded();
+
         var now = _timeProvider.GetUtcNow();
         var exp = now.AddSeconds(_options.TokenTtlSeconds);
         var jti = Guid.NewGuid();
+        var jwt = CreateJwt(new RunnerTokenClaims(runId, taskId, podName, jti, now, exp));
 
         var state = _states.GetOrAdd(runId, _ => new RunTokenState());
         lock (state.Sync)
@@ -110,11 +126,12 @@ public sealed class RunnerTokenService : IRunnerTokenService
             state.TerminalGraceUntil = null;
             state.ActiveJti = jti;
             state.ActiveExpiresAt = exp;
+            state.ActiveToken = jwt;
             state.PreviousJti = null;
             state.PreviousGraceUntil = null;
         }
 
-        return CreateJwt(new RunnerTokenClaims(runId, taskId, podName, jti, now, exp));
+        return jwt;
     }
 
     public bool TryValidateToken(string token, out RunnerTokenClaims? claims)
@@ -169,15 +186,34 @@ public sealed class RunnerTokenService : IRunnerTokenService
             return false;
         }
 
-        var now = _timeProvider.GetUtcNow();
-        var issuedAt = DateTimeOffset.FromUnixTimeSeconds(payload.Iat);
-        var expiresAt = DateTimeOffset.FromUnixTimeSeconds(payload.Exp);
-        if (now >= expiresAt)
+        var parsed = new RunnerTokenClaims(
+            runId,
+            taskId,
+            payload.Pod,
+            jti,
+            DateTimeOffset.FromUnixTimeSeconds(payload.Iat),
+            DateTimeOffset.FromUnixTimeSeconds(payload.Exp));
+
+        if (!IsSessionAllowed(parsed))
         {
             return false;
         }
 
-        if (_states.TryGetValue(runId, out var state))
+        claims = parsed;
+        return true;
+    }
+
+    public bool IsSessionAllowed(RunnerTokenClaims claims)
+    {
+        ArgumentNullException.ThrowIfNull(claims);
+
+        var now = _timeProvider.GetUtcNow();
+        if (now >= claims.ExpiresAt)
+        {
+            return false;
+        }
+
+        if (_states.TryGetValue(claims.RunId, out var state))
         {
             lock (state.Sync)
             {
@@ -191,8 +227,8 @@ public sealed class RunnerTokenService : IRunnerTokenService
                     return false;
                 }
 
-                var isActive = state.ActiveJti == jti;
-                var isWithinPreviousGrace = state.PreviousJti == jti &&
+                var isActive = state.ActiveJti == claims.Jti;
+                var isWithinPreviousGrace = state.PreviousJti == claims.Jti &&
                                             state.PreviousGraceUntil.HasValue &&
                                             now <= state.PreviousGraceUntil.Value;
 
@@ -203,7 +239,6 @@ public sealed class RunnerTokenService : IRunnerTokenService
             }
         }
 
-        claims = new RunnerTokenClaims(runId, taskId, payload.Pod, jti, issuedAt, expiresAt);
         return true;
     }
 
@@ -212,20 +247,12 @@ public sealed class RunnerTokenService : IRunnerTokenService
         ArgumentNullException.ThrowIfNull(currentClaims);
 
         var now = _timeProvider.GetUtcNow();
-        var remaining = currentClaims.ExpiresAt - now;
-        if (remaining > TimeSpan.FromSeconds(_options.RotationThresholdSeconds))
-        {
-            return null;
-        }
-
         var state = _states.GetOrAdd(currentClaims.RunId, _ => new RunTokenState
         {
             ActiveJti = currentClaims.Jti,
             ActiveExpiresAt = currentClaims.ExpiresAt
         });
 
-        Guid newJti;
-        DateTimeOffset newExp;
         lock (state.Sync)
         {
             if (state.Revoked || state.TerminalGraceUntil.HasValue)
@@ -233,28 +260,47 @@ public sealed class RunnerTokenService : IRunnerTokenService
                 return null;
             }
 
-            // If already rotated recently, return a token only when the active token itself is near expiry.
-            if (state.ActiveJti != currentClaims.Jti &&
+            // If HeartbeatAck carrying the rotated token was lost in flight and the runner retries
+            // with PreviousJti during the grace window, re-return the already-rotated active token.
+            if (state.PreviousJti == currentClaims.Jti &&
+                state.PreviousGraceUntil.HasValue &&
+                now <= state.PreviousGraceUntil.Value &&
+                !string.IsNullOrEmpty(state.ActiveToken) &&
                 state.ActiveExpiresAt - now > TimeSpan.FromSeconds(_options.RotationThresholdSeconds))
+            {
+                return state.ActiveToken;
+            }
+
+            var remaining = currentClaims.ExpiresAt - now;
+            if (remaining > TimeSpan.FromSeconds(_options.RotationThresholdSeconds))
             {
                 return null;
             }
 
-            newJti = Guid.NewGuid();
-            newExp = now.AddSeconds(_options.TokenTtlSeconds);
+            if (state.ActiveJti != currentClaims.Jti &&
+                state.ActiveExpiresAt - now > TimeSpan.FromSeconds(_options.RotationThresholdSeconds))
+            {
+                return state.ActiveToken;
+            }
+
+            var newJti = Guid.NewGuid();
+            var newExp = now.AddSeconds(_options.TokenTtlSeconds);
+            var newJwt = CreateJwt(new RunnerTokenClaims(
+                currentClaims.RunId,
+                currentClaims.TaskId,
+                currentClaims.PodName,
+                newJti,
+                now,
+                newExp));
+
             state.PreviousJti = state.ActiveJti;
             state.PreviousGraceUntil = now.AddSeconds(_options.PreviousTokenGraceSeconds);
             state.ActiveJti = newJti;
             state.ActiveExpiresAt = newExp;
-        }
+            state.ActiveToken = newJwt;
 
-        return CreateJwt(new RunnerTokenClaims(
-            currentClaims.RunId,
-            currentClaims.TaskId,
-            currentClaims.PodName,
-            newJti,
-            now,
-            newExp));
+            return newJwt;
+        }
     }
 
     public void MarkTerminal(Guid runId)
@@ -264,7 +310,10 @@ public sealed class RunnerTokenService : IRunnerTokenService
         lock (state.Sync)
         {
             state.TerminalGraceUntil ??= now.AddSeconds(_options.TerminalRetryGraceSeconds);
+            state.ActiveToken = null;
         }
+
+        EvictExpiredStatesIfNeeded();
     }
 
     public void Revoke(Guid runId)
@@ -273,6 +322,34 @@ public sealed class RunnerTokenService : IRunnerTokenService
         lock (state.Sync)
         {
             state.Revoked = true;
+            state.ActiveToken = null;
+        }
+
+        EvictExpiredStatesIfNeeded();
+    }
+
+    private void EvictExpiredStatesIfNeeded()
+    {
+        if (_states.Count < 256)
+        {
+            return;
+        }
+
+        var now = _timeProvider.GetUtcNow();
+        foreach (var (runId, state) in _states)
+        {
+            var canEvict = false;
+            lock (state.Sync)
+            {
+                var activeExpired = state.ActiveExpiresAt != default && now > state.ActiveExpiresAt.AddMinutes(5);
+                var terminalExpired = state.TerminalGraceUntil.HasValue && now > state.TerminalGraceUntil.Value.AddMinutes(5);
+                canEvict = activeExpired || terminalExpired;
+            }
+
+            if (canEvict)
+            {
+                _states.TryRemove(runId, out _);
+            }
         }
     }
 
@@ -318,6 +395,7 @@ public sealed class RunnerTokenService : IRunnerTokenService
         public object Sync { get; } = new();
         public Guid ActiveJti { get; set; }
         public DateTimeOffset ActiveExpiresAt { get; set; }
+        public string? ActiveToken { get; set; }
         public Guid? PreviousJti { get; set; }
         public DateTimeOffset? PreviousGraceUntil { get; set; }
         public DateTimeOffset? TerminalGraceUntil { get; set; }

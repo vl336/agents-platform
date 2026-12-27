@@ -35,6 +35,7 @@ public sealed class TaskDispatcher(
     IDbContextFactory<ControlPlaneDbContext> dbContextFactory,
     ISandboxOrchestrator sandboxOrchestrator,
     IRunnerTokenService tokenService,
+    RunnerConnectionRegistry connectionRegistry,
     IOptions<TaskDispatcherOptions> optionsAccessor,
     ILogger<TaskDispatcher> logger)
 {
@@ -50,6 +51,9 @@ public sealed class TaskDispatcher(
 
         var (task, run) = claimed;
         var expectedPodName = SandboxResourceNames.PodName(run.Id);
+        var expectedPvcName = string.IsNullOrWhiteSpace(task.PvcName)
+            ? SandboxResourceNames.PvcName(task.Id)
+            : task.PvcName.Trim();
 
         try
         {
@@ -67,20 +71,30 @@ public sealed class TaskDispatcher(
                 throw new InvalidOperationException($"Proxy profile '{run.ProxyProfile}' is missing or disabled.");
             }
 
+            // Persist deterministic PodName & PvcName BEFORE creating the Pod so fast-starting Pods
+            // never race ahead of DB persistence on PodReadyEvent or RunCompletedEvent cleanup.
+            await PersistSandboxNamesAsync(task.Id, run.Id, expectedPvcName, expectedPodName, cancellationToken)
+                .ConfigureAwait(false);
+
             var authToken = tokenService.IssueToken(run.Id, task.Id, expectedPodName);
 
             var started = await sandboxOrchestrator.StartSandboxAsync(
                 new StartSandboxRequest(
                     TaskId: task.Id,
                     RunId: run.Id,
-                    ExistingPvcName: task.PvcName,
+                    ExistingPvcName: expectedPvcName,
                     ProxyProfile: run.ProxyProfile,
                     ProxyPort: proxyProfile.ProxyPort,
                     HarnessType: run.HarnessType,
                     AuthToken: authToken),
                 cancellationToken).ConfigureAwait(false);
 
-            await PersistStartedSandboxAsync(task.Id, run.Id, started, cancellationToken).ConfigureAwait(false);
+            if (!string.Equals(started.PvcName, expectedPvcName, StringComparison.Ordinal) ||
+                !string.Equals(started.PodName, expectedPodName, StringComparison.Ordinal))
+            {
+                await PersistSandboxNamesAsync(task.Id, run.Id, started.PvcName, started.PodName, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
 
             logger.LogInformation(
                 "Dispatched task {TaskId} run {RunId} -> Pod '{PodName}' on PVC '{PvcName}'",
@@ -91,7 +105,7 @@ public sealed class TaskDispatcher(
 
             return new DispatchedSandboxRun(task.Id, run.Id, started.PvcName, started.PodName, authToken);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex)
         {
             logger.LogError(ex, "Failed to start sandbox for task {TaskId} run {RunId}", task.Id, run.Id);
             await MarkStartFailedAsync(task.Id, run.Id, ex.Message).ConfigureAwait(false);
@@ -99,6 +113,7 @@ public sealed class TaskDispatcher(
             try
             {
                 tokenService.Revoke(run.Id);
+                connectionRegistry.CloseRun(run.Id, abortActiveConnection: true);
                 await sandboxOrchestrator.CleanupRunAsync(run.Id, expectedPodName, CancellationToken.None).ConfigureAwait(false);
             }
             catch (Exception cleanupEx)
@@ -106,14 +121,20 @@ public sealed class TaskDispatcher(
                 logger.LogWarning(cleanupEx, "Failed to clean up after sandbox start error for run {RunId}", run.Id);
             }
 
+            if (ex is OperationCanceledException)
+            {
+                throw;
+            }
+
             return null;
         }
     }
 
-    private async Task PersistStartedSandboxAsync(
+    private async Task PersistSandboxNamesAsync(
         Guid taskId,
         Guid runId,
-        StartedSandbox started,
+        string pvcName,
+        string podName,
         CancellationToken cancellationToken)
     {
         await using var probeDb = await dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
@@ -128,7 +149,7 @@ public sealed class TaskDispatcher(
                 await db.AgentTasks
                     .Where(t => t.Id == taskId)
                     .ExecuteUpdateAsync(
-                        s => s.SetProperty(t => t.PvcName, started.PvcName)
+                        s => s.SetProperty(t => t.PvcName, pvcName)
                               .SetProperty(t => t.UpdatedAt, now),
                         ct)
                     .ConfigureAwait(false);
@@ -136,8 +157,8 @@ public sealed class TaskDispatcher(
                 await db.TaskRuns
                     .Where(r => r.Id == runId)
                     .ExecuteUpdateAsync(
-                        s => s.SetProperty(r => r.PodName, started.PodName)
-                              .SetProperty(r => r.PvcName, started.PvcName),
+                        s => s.SetProperty(r => r.PodName, podName)
+                              .SetProperty(r => r.PvcName, pvcName),
                         ct)
                     .ConfigureAwait(false);
             },
@@ -208,7 +229,6 @@ public sealed class TaskDispatcherHostedService(
         {
             try
             {
-                // Drain available pending tasks in this tick.
                 while (!stoppingToken.IsCancellationRequested &&
                        await dispatcher.DispatchOnceAsync(stoppingToken).ConfigureAwait(false) is not null)
                 {

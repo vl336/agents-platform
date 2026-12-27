@@ -205,6 +205,115 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
             cts.Token);
         Assert.False(conflictAck.Accepted);
         Assert.Equal(EventRejectCode.SequenceConflict, conflictAck.RejectCode);
+
+        // PayloadTooLarge (> 16 KiB log chunk).
+        var hugeLogAck = await host.EventProcessor.ProcessEventAsync(
+            claims!,
+            new RunLogEvent(Guid.NewGuid(), dispatched.RunId, 2, DateTimeOffset.UtcNow, RunLogLevel.Info, RunLogSource.Runner, new string('x', ProtocolConstants.MaxLogChunkBytes + 1)),
+            cts.Token);
+        Assert.False(hugeLogAck.Accepted);
+        Assert.Equal(EventRejectCode.PayloadTooLarge, hugeLogAck.RejectCode);
+
+        // ProtocolVersionMismatch.
+        var badVerAck = await host.EventProcessor.ProcessEventAsync(
+            claims!,
+            new PodReadyEvent(Guid.NewGuid(), dispatched.RunId, 2, DateTimeOffset.UtcNow, dispatched.PodName, "2.0", "2.0"),
+            cts.Token);
+        Assert.False(badVerAck.Accepted);
+        Assert.Equal(EventRejectCode.ProtocolVersionMismatch, badVerAck.RejectCode);
+
+        // InvalidTransition (terminal status via RunStatusChangedEvent).
+        var badTransAck = await host.EventProcessor.ProcessEventAsync(
+            claims!,
+            new RunStatusChangedEvent(Guid.NewGuid(), dispatched.RunId, 2, DateTimeOffset.UtcNow, RunStatus.Completed),
+            cts.Token);
+        Assert.False(badTransAck.Accepted);
+        Assert.Equal(EventRejectCode.InvalidTransition, badTransAck.RejectCode);
+    }
+
+    [Fact]
+    public async Task Messaging_MultipleMessagesWhilePending_AppendsPromptAndAuthCodeNeverPersisted()
+    {
+        var connString = await postgres.CreateDatabaseAsync();
+        await using var host = await TestControlPlaneHost.StartAsync(connString);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+
+        var taskId = Guid.NewGuid();
+        await using (var db = await host.DbFactory.CreateDbContextAsync(cts.Token))
+        {
+            db.AgentTasks.Add(new AgentTask
+            {
+                Id = taskId,
+                Title = "Pending Append + Auth Hygiene",
+                Prompt = "Initial instruction",
+                Status = AgentTaskStatus.Pending,
+                RepositoryUrl = "https://example.invalid/repo.git",
+                BranchName = "main",
+                ProxyProfile = ControlPlaneDatabaseMigrator.DefaultProxyProfileName,
+                HarnessType = HarnessType.Mock
+            });
+            await db.SaveChangesAsync(cts.Token);
+        }
+
+        // Sending a message while still Pending must append to Prompt instead of overwriting.
+        var r1 = await host.Messaging.SendUserMessageAsync(taskId, "Extra detail", cts.Token);
+        Assert.True(r1.RequeuedForNewPod);
+
+        var run = await host.Dispatcher.DispatchOnceAsync(cts.Token);
+        Assert.NotNull(run);
+
+        await using (var runner = CreateRunnerClient(host.BaseUri, run!.RunId, run.PodName, run.AuthToken))
+        {
+            await runner.ConnectAndReportReadyAsync(cts.Token);
+            var start = Assert.IsType<StartTaskCommand>(await runner.Commands.ReadAsync(cts.Token));
+            Assert.Contains("Initial instruction", start.Prompt);
+            Assert.Contains("Extra detail", start.Prompt);
+
+            await runner.SendStatusChangedAsync(RunStatus.VerifyingProxy, "ok", cts.Token);
+            await runner.SendStatusChangedAsync(RunStatus.PreparingWorkspace, "ok", cts.Token);
+            await runner.SendStatusChangedAsync(RunStatus.Running, "ok", cts.Token);
+            await runner.SendStatusChangedAsync(RunStatus.WaitingForAuth, "auth", cts.Token);
+
+            var reqId = Guid.NewGuid();
+            await runner.RequestAuthAsync(reqId, "https://auth.example.invalid/device", cancellationToken: cts.Token);
+
+            // Wait until the asynchronous flush loop has committed WaitingForAuth to PostgreSQL.
+            while (true)
+            {
+                await using var checkDb = await host.DbFactory.CreateDbContextAsync(cts.Token);
+                var currentStatus = await checkDb.TaskRuns
+                    .Where(r => r.Id == run.RunId)
+                    .Select(r => r.Status)
+                    .SingleAsync(cts.Token);
+                if (currentStatus == RunStatus.WaitingForAuth)
+                {
+                    break;
+                }
+
+                await Task.Delay(20, cts.Token);
+            }
+
+            const string secretCode = "TOP-SECRET-AUTH-CODE-777";
+            var submitted = await host.Messaging.SubmitAuthCodeAsync(taskId, reqId, secretCode, cts.Token);
+            Assert.True(submitted);
+
+            var authCmd = Assert.IsType<AuthCodeCommand>(await runner.Commands.ReadAsync(cts.Token));
+            Assert.Equal(secretCode, authCmd.Code);
+
+            // Cancel active run -> CancelTaskCommand delivered + Heartbeat reports CancelRequested.
+            Assert.True(await host.Messaging.CancelTaskAsync(taskId, "Stop test", cts.Token));
+            var cancelCmd = Assert.IsType<CancelTaskCommand>(await runner.Commands.ReadAsync(cts.Token));
+            Assert.Equal("Stop test", cancelCmd.Reason);
+
+            await runner.SendStatusChangedAsync(RunStatus.Cancelling, "Stopping", cts.Token);
+            await runner.SendCompletedAsync(RunOutcome.Cancelled, summary: "Stopped", cancellationToken: cts.Token);
+        }
+
+        // Verify AuthCode was NEVER persisted in TaskMessages.
+        await using var verifyDb = await host.DbFactory.CreateDbContextAsync(cts.Token);
+        var allMessages = await verifyDb.TaskMessages.Where(m => m.TaskId == taskId).ToListAsync(cts.Token);
+        Assert.DoesNotContain(allMessages, m => m.Content.Contains("TOP-SECRET-AUTH-CODE-777", StringComparison.Ordinal));
+        Assert.DoesNotContain(allMessages, m => m.MetadataJson is not null && m.MetadataJson.Contains("TOP-SECRET-AUTH-CODE-777", StringComparison.Ordinal));
     }
 
     private static RunnerChannelClient CreateRunnerClient(Uri baseUri, Guid runId, string podName, string token) =>

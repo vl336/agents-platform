@@ -1,7 +1,9 @@
+using System.Text;
 using System.Text.Json;
 using ControlPlane.Data;
 using ControlPlane.Data.Entities;
 using ControlPlane.Orchestration;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Shared.Protocol;
@@ -31,6 +33,12 @@ public sealed class RunnerEventProcessor(
     {
         ArgumentNullException.ThrowIfNull(claims);
         ArgumentNullException.ThrowIfNull(evt);
+
+        // Enforce active session revocation/expiry even on already-open SignalR connections.
+        if (!tokenService.IsSessionAllowed(claims))
+        {
+            return new EventAck(evt.EventId, evt.Sequence, Accepted: false, Duplicate: false, LastCommittedSequence: 0, EventRejectCode.Unauthorized, "Runner token is expired or revoked.");
+        }
 
         // CRITICAL ADR-002 §2 invariant: never trust payload RunId / PodName without matching token claims.
         if (evt.RunId != claims.RunId)
@@ -66,6 +74,19 @@ public sealed class RunnerEventProcessor(
                 $"Incompatible protocol version '{readyVersionEvt.ProtocolVersion}'; expected major version of '{ProtocolConstants.ProtocolVersion}'.");
         }
 
+        if (evt is RunLogEvent logSizeEvt &&
+            Encoding.UTF8.GetByteCount(logSizeEvt.Text) > ProtocolConstants.MaxLogChunkBytes)
+        {
+            return new EventAck(
+                evt.EventId,
+                evt.Sequence,
+                Accepted: false,
+                Duplicate: false,
+                LastCommittedSequence: 0,
+                EventRejectCode.PayloadTooLarge,
+                $"RunLogEvent.Text exceeds MaxLogChunkBytes ({ProtocolConstants.MaxLogChunkBytes} bytes).");
+        }
+
         await using var probeDb = await dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var strategy = probeDb.Database.CreateExecutionStrategy();
 
@@ -84,24 +105,41 @@ public sealed class RunnerEventProcessor(
                 await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
                 try
                 {
-                    // Lock the TaskRun row FOR UPDATE to serialize concurrent events for the same RunId.
+                    // Consistent lock order across the entire codebase: AgentTasks FOR UPDATE -> TaskRuns FOR UPDATE.
+                    var task = await db.AgentTasks
+                        .FromSqlInterpolated($"SELECT * FROM \"AgentTasks\" WHERE \"Id\" = {claims.TaskId} FOR UPDATE")
+                        .FirstOrDefaultAsync(ct)
+                        .ConfigureAwait(false);
+
                     var run = await db.TaskRuns
                         .FromSqlInterpolated($"SELECT * FROM \"TaskRuns\" WHERE \"Id\" = {claims.RunId} FOR UPDATE")
                         .FirstOrDefaultAsync(ct)
                         .ConfigureAwait(false);
 
-                    if (run is null)
+                    if (run is null || run.TaskId != claims.TaskId)
                     {
                         await TryRollbackAsync(tx).ConfigureAwait(false);
-                        return new EventAck(evt.EventId, evt.Sequence, Accepted: false, Duplicate: false, LastCommittedSequence: 0, EventRejectCode.Unauthorized, "Run not found.");
+                        return new EventAck(evt.EventId, evt.Sequence, Accepted: false, Duplicate: false, LastCommittedSequence: 0, EventRejectCode.Unauthorized, "Run not found or token tid mismatch.");
                     }
 
-                    // 1. Idempotency check by EventId (valid even in terminal grace period).
+                    var now = _timeProvider.GetUtcNow();
+
+                    // 1. Idempotency check by (RunId, EventId) — valid even in terminal grace period.
                     var isDuplicate = await db.TaskMessages
-                        .AnyAsync(m => m.EventId == evt.EventId, ct)
+                        .AnyAsync(m => m.RunId == claims.RunId && m.EventId == evt.EventId, ct)
                         .ConfigureAwait(false);
                     if (isDuplicate)
                     {
+                        // If a duplicate PodReadyEvent arrives while still in Starting and StartTaskCommand
+                        // was not issued (e.g. lost before send or after ControlPlane restart), re-issue it.
+                        if (evt is PodReadyEvent &&
+                            run.Status == RunStatus.Starting &&
+                            task is not null &&
+                            !connectionRegistry.HasSentStartTask(run.Id))
+                        {
+                            startTaskToSend = await BuildStartTaskCommandAsync(db, run, task, now, ct).ConfigureAwait(false);
+                        }
+
                         await TryRollbackAsync(tx).ConfigureAwait(false);
                         return new EventAck(evt.EventId, evt.Sequence, Accepted: true, Duplicate: true, LastCommittedSequence: run.LastSequence);
                     }
@@ -147,12 +185,7 @@ public sealed class RunnerEventProcessor(
                             $"Expected sequence {run.LastSequence + 1}, got {evt.Sequence}.");
                     }
 
-                    var task = await db.AgentTasks
-                        .FirstOrDefaultAsync(t => t.Id == run.TaskId, ct)
-                        .ConfigureAwait(false);
-
-                    var now = _timeProvider.GetUtcNow();
-                    var reject = ApplyEventToEntities(db, run, task, evt, now, out var message);
+                    var reject = ApplyEventToEntities(run, task, evt, now, out var message);
                     if (reject is not null)
                     {
                         await TryRollbackAsync(tx).ConfigureAwait(false);
@@ -168,23 +201,7 @@ public sealed class RunnerEventProcessor(
 
                     if (evt is PodReadyEvent && task is not null && !connectionRegistry.HasSentStartTask(run.Id))
                     {
-                        var proxyProfile = await db.ProxyProfiles
-                            .AsNoTracking()
-                            .FirstOrDefaultAsync(p => p.Name == run.ProxyProfile, ct)
-                            .ConfigureAwait(false);
-
-                        startTaskToSend = new StartTaskCommand(
-                            CommandId: Guid.NewGuid(),
-                            RunId: run.Id,
-                            TaskId: task.Id,
-                            RepositoryUrl: task.RepositoryUrl,
-                            BranchName: task.BranchName,
-                            Prompt: task.Prompt,
-                            HarnessType: run.HarnessType,
-                            ProxyProfile: run.ProxyProfile,
-                            IssuedAt: now,
-                            ExpectedExitIp: proxyProfile?.ExpectedExitIp,
-                            ExpectedExitCidr: proxyProfile?.ExpectedExitCidr);
+                        startTaskToSend = await BuildStartTaskCommandAsync(db, run, task, now, ct).ConfigureAwait(false);
                     }
 
                     if (evt is RunCompletedEvent)
@@ -206,18 +223,17 @@ public sealed class RunnerEventProcessor(
             },
             cancellationToken).ConfigureAwait(false);
 
-        if (ack.Accepted && !ack.Duplicate)
+        if (ack.Accepted)
         {
             if (startTaskToSend is not null)
             {
-                connectionRegistry.MarkStartTaskIssued(claims.RunId);
                 await connectionRegistry.EnqueueAndSendAsync(claims.RunId, startTaskToSend, cancellationToken).ConfigureAwait(false);
             }
 
             if (markTerminal)
             {
                 tokenService.MarkTerminal(claims.RunId);
-                connectionRegistry.ClearRun(claims.RunId);
+                connectionRegistry.CloseRun(claims.RunId, abortActiveConnection: false);
 
                 try
                 {
@@ -241,13 +257,24 @@ public sealed class RunnerEventProcessor(
         ArgumentNullException.ThrowIfNull(claims);
         ArgumentNullException.ThrowIfNull(message);
 
+        if (!tokenService.IsSessionAllowed(claims))
+        {
+            throw new HubException("Runner token is expired or revoked.");
+        }
+
         if (message.RunId != claims.RunId)
         {
-            throw new UnauthorizedAccessException("Token sub does not match HeartbeatMessage.RunId.");
+            logger.LogWarning(
+                "SECURITY: Runner token sub={TokenRunId} sent Heartbeat for RunId={PayloadRunId}",
+                claims.RunId,
+                message.RunId);
+            throw new HubException("Token sub does not match HeartbeatMessage.RunId.");
         }
 
         var now = _timeProvider.GetUtcNow();
         long lastCommittedSequence = 0;
+        var isRunActive = false;
+        var isCancellingInDb = false;
 
         await using var probeDb = await dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var strategy = probeDb.Database.CreateExecutionStrategy();
@@ -255,13 +282,18 @@ public sealed class RunnerEventProcessor(
         await strategy.ExecuteAsync(
             async ct =>
             {
+                isRunActive = false;
+                isCancellingInDb = false;
+
                 await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
                 var run = await db.TaskRuns.FirstOrDefaultAsync(r => r.Id == claims.RunId, ct).ConfigureAwait(false);
                 if (run is not null)
                 {
                     lastCommittedSequence = run.LastSequence;
+                    isCancellingInDb = run.Status == RunStatus.Cancelling;
                     if (!run.Status.IsTerminal())
                     {
+                        isRunActive = true;
                         run.LastHeartbeatAt = now;
                         await db.SaveChangesAsync(ct).ConfigureAwait(false);
                     }
@@ -269,8 +301,8 @@ public sealed class RunnerEventProcessor(
             },
             cancellationToken).ConfigureAwait(false);
 
-        var cancelRequested = connectionRegistry.IsCancelRequested(claims.RunId);
-        var refreshedToken = tokenService.TryRotateIfNeeded(claims);
+        var cancelRequested = connectionRegistry.IsCancelRequested(claims.RunId) || isCancellingInDb;
+        var refreshedToken = isRunActive ? tokenService.TryRotateIfNeeded(claims) : null;
 
         return new HeartbeatAck(
             ServerTime: now,
@@ -279,8 +311,34 @@ public sealed class RunnerEventProcessor(
             RefreshedToken: refreshedToken);
     }
 
-    private static EventAck? ApplyEventToEntities(
+    private static async Task<StartTaskCommand> BuildStartTaskCommandAsync(
         ControlPlaneDbContext db,
+        TaskRun run,
+        AgentTask task,
+        DateTimeOffset now,
+        CancellationToken ct)
+    {
+        var proxyProfile = await db.ProxyProfiles
+            .AsNoTracking()
+            .FirstOrDefaultAsync(p => p.Name == run.ProxyProfile, ct)
+            .ConfigureAwait(false);
+
+        // Deterministic CommandId = run.Id so any re-issued StartTaskCommand is safely deduplicated by PodRunner.
+        return new StartTaskCommand(
+            CommandId: run.Id,
+            RunId: run.Id,
+            TaskId: task.Id,
+            RepositoryUrl: task.RepositoryUrl,
+            BranchName: task.BranchName,
+            Prompt: task.Prompt,
+            HarnessType: run.HarnessType,
+            ProxyProfile: run.ProxyProfile,
+            IssuedAt: now,
+            ExpectedExitIp: proxyProfile?.ExpectedExitIp,
+            ExpectedExitCidr: proxyProfile?.ExpectedExitCidr);
+    }
+
+    private static EventAck? ApplyEventToEntities(
         TaskRun run,
         AgentTask? task,
         IRunnerEvent evt,
@@ -320,7 +378,7 @@ public sealed class RunnerEventProcessor(
                 }
 
                 run.Status = statusChanged.Status;
-                if (task is not null)
+                if (task is not null && task.Status != AgentTaskStatus.Pending)
                 {
                     task.Status = statusChanged.Status is RunStatus.WaitingForAuth or RunStatus.WaitingForInput
                         ? AgentTaskStatus.WaitingForUser
@@ -423,7 +481,9 @@ public sealed class RunnerEventProcessor(
                 run.ErrorMessage = completed.ErrorMessage;
                 run.CompletedAt = now;
 
-                if (task is not null)
+                // Preserve AgentTaskStatus.Pending if a follow-up user message already re-queued the task
+                // while this run was cancelling/finishing.
+                if (task is not null && task.Status != AgentTaskStatus.Pending)
                 {
                     task.Status = completed.Outcome switch
                     {

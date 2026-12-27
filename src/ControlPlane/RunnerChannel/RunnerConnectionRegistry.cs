@@ -7,7 +7,12 @@ namespace ControlPlane.RunnerChannel;
 
 public interface IRunnerCommandDispatcher
 {
-    Task EnqueueAndSendAsync(
+    /// <summary>
+    /// Enqueues a command for the given <paramref name="runId"/> and attempts immediate delivery.
+    /// Returns <c>false</c> if the run has already been closed/marked terminal so callers can
+    /// safely fall back to re-queuing a new Pod.
+    /// </summary>
+    Task<bool> EnqueueAndSendAsync(
         Guid runId,
         IControlPlaneCommand command,
         CancellationToken cancellationToken = default);
@@ -18,17 +23,21 @@ public interface IRunnerCommandDispatcher
 }
 
 /// <summary>
-/// Tracks the single active SignalR connection per <c>RunId</c>, stores unacknowledged
-/// commands for replay on reconnect, and tracks cancel-requested state for heartbeat acks.
+/// Tracks the single active SignalR connection per <c>RunId</c>, serializes outbound command
+/// delivery/replay to preserve FIFO order, and tracks closed/terminal runs to prevent lost messages.
 /// </summary>
 public sealed class RunnerConnectionRegistry(
     IHubContext<RunnerHub, IRunnerClient> hubContext,
-    ILogger<RunnerConnectionRegistry> logger) : IRunnerCommandDispatcher
+    ILogger<RunnerConnectionRegistry> logger,
+    TimeProvider? timeProvider = null) : IRunnerCommandDispatcher
 {
     private readonly ConcurrentDictionary<Guid, RunConnectionState> _runs = new();
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     public string? RegisterConnection(Guid runId, string connectionId, Action abortCallback)
     {
+        EvictOldClosedRunsIfNeeded();
+
         var state = _runs.GetOrAdd(runId, _ => new RunConnectionState());
         Action? previousAbort = null;
         string? previousConnectionId = null;
@@ -118,15 +127,6 @@ public sealed class RunnerConnectionRegistry(
         }
     }
 
-    public void MarkStartTaskIssued(Guid runId)
-    {
-        var state = _runs.GetOrAdd(runId, _ => new RunConnectionState());
-        lock (state.Sync)
-        {
-            state.StartTaskIssued = true;
-        }
-    }
-
     public void AcknowledgeCommand(Guid runId, Guid commandId)
     {
         if (!_runs.TryGetValue(runId, out var state))
@@ -140,12 +140,38 @@ public sealed class RunnerConnectionRegistry(
         }
     }
 
-    public void ClearRun(Guid runId)
+    /// <summary>
+    /// Marks the run as closed/terminal, clears buffered commands (including any AuthCodeCommand),
+    /// and optionally aborts an active connection.
+    /// </summary>
+    public void CloseRun(Guid runId, bool abortActiveConnection = false)
     {
-        _runs.TryRemove(runId, out _);
+        var state = _runs.GetOrAdd(runId, _ => new RunConnectionState());
+        Action? abort = null;
+
+        lock (state.Sync)
+        {
+            state.Closed = true;
+            state.ClosedAt = _timeProvider.GetUtcNow();
+            state.PendingCommands.Clear();
+
+            if (abortActiveConnection)
+            {
+                abort = state.AbortCallback;
+                state.ConnectionId = null;
+                state.AbortCallback = null;
+            }
+        }
+
+        if (abort is not null)
+        {
+            try { abort(); } catch { }
+        }
+
+        EvictOldClosedRunsIfNeeded();
     }
 
-    public async Task EnqueueAndSendAsync(
+    public async Task<bool> EnqueueAndSendAsync(
         Guid runId,
         IControlPlaneCommand command,
         CancellationToken cancellationToken = default)
@@ -153,26 +179,44 @@ public sealed class RunnerConnectionRegistry(
         ArgumentNullException.ThrowIfNull(command);
 
         var state = _runs.GetOrAdd(runId, _ => new RunConnectionState());
-        string? connectionId;
-
-        lock (state.Sync)
+        await state.SendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            if (!state.PendingCommands.Any(c => c.CommandId == command.CommandId))
+            string? connectionId;
+            lock (state.Sync)
             {
-                state.PendingCommands.Add(command);
+                if (state.Closed)
+                {
+                    return false;
+                }
+
+                if (!state.PendingCommands.Any(c => c.CommandId == command.CommandId))
+                {
+                    state.PendingCommands.Add(command);
+                }
+
+                if (command is StartTaskCommand)
+                {
+                    state.StartTaskIssued = true;
+                }
+                else if (command is CancelTaskCommand)
+                {
+                    state.CancelRequested = true;
+                }
+
+                connectionId = state.ConnectionId;
             }
 
-            if (command is CancelTaskCommand)
+            if (!string.IsNullOrEmpty(connectionId))
             {
-                state.CancelRequested = true;
+                await TrySendToConnectionAsync(connectionId, command).ConfigureAwait(false);
             }
 
-            connectionId = state.ConnectionId;
+            return true;
         }
-
-        if (!string.IsNullOrEmpty(connectionId))
+        finally
         {
-            await TrySendToConnectionAsync(connectionId, command, cancellationToken).ConfigureAwait(false);
+            state.SendLock.Release();
         }
     }
 
@@ -185,29 +229,64 @@ public sealed class RunnerConnectionRegistry(
             return;
         }
 
-        string? connectionId;
-        IControlPlaneCommand[] snapshot;
-        lock (state.Sync)
+        await state.SendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            connectionId = state.ConnectionId;
-            snapshot = [.. state.PendingCommands];
-        }
+            string? connectionId;
+            IControlPlaneCommand[] snapshot;
+            lock (state.Sync)
+            {
+                if (state.Closed)
+                {
+                    return;
+                }
 
-        if (string.IsNullOrEmpty(connectionId) || snapshot.Length == 0)
+                connectionId = state.ConnectionId;
+                snapshot = [.. state.PendingCommands];
+            }
+
+            if (string.IsNullOrEmpty(connectionId) || snapshot.Length == 0)
+            {
+                return;
+            }
+
+            foreach (var command in snapshot)
+            {
+                await TrySendToConnectionAsync(connectionId, command).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            state.SendLock.Release();
+        }
+    }
+
+    private void EvictOldClosedRunsIfNeeded()
+    {
+        if (_runs.Count < 256)
         {
             return;
         }
 
-        foreach (var command in snapshot)
+        var cutoff = _timeProvider.GetUtcNow().AddMinutes(-10);
+        foreach (var (runId, state) in _runs)
         {
-            await TrySendToConnectionAsync(connectionId, command, cancellationToken).ConfigureAwait(false);
+            var canEvict = false;
+            lock (state.Sync)
+            {
+                canEvict = state.Closed && state.ClosedAt.HasValue && state.ClosedAt.Value < cutoff;
+            }
+
+            if (canEvict)
+            {
+                _runs.TryRemove(runId, out _);
+            }
         }
     }
 
     private async Task TrySendToConnectionAsync(
         string connectionId,
-        IControlPlaneCommand command,
-        CancellationToken cancellationToken)
+        IControlPlaneCommand command)
     {
         try
         {
@@ -250,10 +329,13 @@ public sealed class RunnerConnectionRegistry(
     private sealed class RunConnectionState
     {
         public object Sync { get; } = new();
+        public SemaphoreSlim SendLock { get; } = new(1, 1);
         public string? ConnectionId { get; set; }
         public Action? AbortCallback { get; set; }
         public bool CancelRequested { get; set; }
         public bool StartTaskIssued { get; set; }
+        public bool Closed { get; set; }
+        public DateTimeOffset? ClosedAt { get; set; }
         public List<IControlPlaneCommand> PendingCommands { get; } = [];
     }
 }
