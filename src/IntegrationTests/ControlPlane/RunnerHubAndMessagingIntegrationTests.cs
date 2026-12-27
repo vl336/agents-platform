@@ -1,0 +1,307 @@
+using ControlPlane.Data;
+using ControlPlane.Data.Entities;
+using ControlPlane.Orchestration;
+using ControlPlane.RunnerChannel;
+using ControlPlane.Services;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using PodRunner.Client;
+using Shared.Protocol;
+
+namespace IntegrationTests.ControlPlane;
+
+public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixture postgres)
+    : IClassFixture<PostgresContainerFixture>
+{
+    private const string TestSigningKey = "integration-test-signing-key-at-least-32-bytes!";
+
+    [Fact]
+    public async Task EndToEnd_LiveMessageDelivery_AndWakeUpNewPodOnSamePvc_PersistsFullHistory()
+    {
+        var connString = await postgres.CreateDatabaseAsync();
+        await using var host = await TestControlPlaneHost.StartAsync(connString);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+        // 1. Create a Pending task in PostgreSQL.
+        var taskId = Guid.NewGuid();
+        await using (var db = await host.DbFactory.CreateDbContextAsync(cts.Token))
+        {
+            db.AgentTasks.Add(new AgentTask
+            {
+                Id = taskId,
+                Title = "T3.3 E2E Task",
+                Prompt = "Initial prompt",
+                Status = AgentTaskStatus.Pending,
+                RepositoryUrl = "https://example.invalid/repo.git",
+                BranchName = "ershov/test",
+                ProxyProfile = ControlPlaneDatabaseMigrator.DefaultProxyProfileName,
+                HarnessType = HarnessType.Mock
+            });
+            await db.SaveChangesAsync(cts.Token);
+        }
+
+        // 2. Dispatch Run #1 -> creates PVC + Pod1 + Runner Token.
+        var run1 = await host.Dispatcher.DispatchOnceAsync(cts.Token);
+        Assert.NotNull(run1);
+        Assert.Equal(taskId, run1!.TaskId);
+
+        // 3. Connect real PodRunner RunnerChannelClient for Run #1.
+        await using (var runner1 = CreateRunnerClient(host.BaseUri, run1.RunId, run1.PodName, run1.AuthToken))
+        {
+            await runner1.ConnectAndReportReadyAsync(cts.Token);
+
+            // ControlPlane automatically sends StartTaskCommand upon PodReadyEvent.
+            var firstCmd = await runner1.Commands.ReadAsync(cts.Token);
+            var start1 = Assert.IsType<StartTaskCommand>(firstCmd);
+            Assert.Equal("Initial prompt", start1.Prompt);
+
+            await runner1.SendStatusChangedAsync(RunStatus.VerifyingProxy, "Checking proxy", cts.Token);
+            await runner1.SendStatusChangedAsync(RunStatus.PreparingWorkspace, "Preparing git", cts.Token);
+            await runner1.SendStatusChangedAsync(RunStatus.Running, "Running mock", cts.Token);
+
+            // 4. Scenario A: deliver a live user message while Pod1 is active.
+            var liveRoute = await host.Messaging.SendUserMessageAsync(taskId, "Live message while running", cts.Token);
+            Assert.True(liveRoute.DeliveredLive);
+            Assert.False(liveRoute.RequeuedForNewPod);
+            Assert.Equal(run1.RunId, liveRoute.ActiveRunId);
+
+            var liveCmd = await runner1.Commands.ReadAsync(cts.Token);
+            var userMsgCmd = Assert.IsType<UserMessageCommand>(liveCmd);
+            Assert.Equal("Live message while running", userMsgCmd.Content);
+            Assert.Equal(liveRoute.MessageId, userMsgCmd.MessageId);
+
+            await runner1.SendLogAsync(RunLogLevel.Info, RunLogSource.Harness, "Handled live message", cts.Token);
+            await runner1.SendAgentMessageAsync(Guid.NewGuid(), "Reply to live message", isFinal: true, cts.Token);
+            await runner1.SendCompletedAsync(RunOutcome.Completed, summary: "Run 1 done", cancellationToken: cts.Token);
+        }
+
+        // Pod1 was cleaned up after completion, PVC remains on the task.
+        Assert.Empty(await host.Orchestrator.ListManagedPodsAsync(cts.Token));
+
+        // 5. Scenario B: send a new user message AFTER Pod1 completed -> re-queues task & wakes up Pod2 on same PVC.
+        var wakeupRoute = await host.Messaging.SendUserMessageAsync(taskId, "Follow-up waking up new pod", cts.Token);
+        Assert.False(wakeupRoute.DeliveredLive);
+        Assert.True(wakeupRoute.RequeuedForNewPod);
+        Assert.Null(wakeupRoute.ActiveRunId);
+
+        var run2 = await host.Dispatcher.DispatchOnceAsync(cts.Token);
+        Assert.NotNull(run2);
+        Assert.Equal(taskId, run2!.TaskId);
+        Assert.NotEqual(run1.RunId, run2.RunId);
+        Assert.NotEqual(run1.PodName, run2.PodName);
+        Assert.Equal(run1.PvcName, run2.PvcName); // Same PVC reused!
+
+        await using (var runner2 = CreateRunnerClient(host.BaseUri, run2.RunId, run2.PodName, run2.AuthToken))
+        {
+            await runner2.ConnectAndReportReadyAsync(cts.Token);
+
+            var start2 = Assert.IsType<StartTaskCommand>(await runner2.Commands.ReadAsync(cts.Token));
+            Assert.Equal("Follow-up waking up new pod", start2.Prompt);
+
+            await runner2.SendStatusChangedAsync(RunStatus.VerifyingProxy, "Checking proxy", cts.Token);
+            await runner2.SendStatusChangedAsync(RunStatus.PreparingWorkspace, "Preparing git", cts.Token);
+            await runner2.SendStatusChangedAsync(RunStatus.Running, "Running mock 2", cts.Token);
+            await runner2.SendAgentMessageAsync(Guid.NewGuid(), "Second pod reply", isFinal: true, cts.Token);
+            await runner2.SendCompletedAsync(RunOutcome.Completed, summary: "Run 2 done", cancellationToken: cts.Token);
+        }
+
+        // 6. Verify full message and run history persisted in PostgreSQL.
+        await using var verifyDb = await host.DbFactory.CreateDbContextAsync(cts.Token);
+        var task = await verifyDb.AgentTasks.SingleAsync(t => t.Id == taskId, cts.Token);
+        Assert.Equal(AgentTaskStatus.Completed, task.Status);
+        Assert.Equal(run1.PvcName, task.PvcName);
+
+        var runs = await verifyDb.TaskRuns.Where(r => r.TaskId == taskId).OrderBy(r => r.StartedAt).ToListAsync(cts.Token);
+        Assert.Equal(2, runs.Count);
+        Assert.All(runs, r => Assert.Equal(RunStatus.Completed, r.Status));
+        Assert.All(runs, r => Assert.Equal(run1.PvcName, r.PvcName));
+
+        var messages = await verifyDb.TaskMessages.Where(m => m.TaskId == taskId).ToListAsync(cts.Token);
+        Assert.Contains(messages, m => m.Kind == TaskMessageKind.UserMessage && m.Content == "Live message while running");
+        Assert.Contains(messages, m => m.Kind == TaskMessageKind.UserMessage && m.Content == "Follow-up waking up new pod");
+        Assert.Contains(messages, m => m.Kind == TaskMessageKind.AgentMessage && m.Content == "Reply to live message");
+        Assert.Contains(messages, m => m.Kind == TaskMessageKind.AgentMessage && m.Content == "Second pod reply");
+        Assert.Contains(messages, m => m.Kind == TaskMessageKind.Log && m.Content == "Handled live message");
+        Assert.Contains(messages, m => m.Kind == TaskMessageKind.StatusChange);
+    }
+
+    [Fact]
+    public async Task RunnerHub_RejectsInvalidToken_AndEnforcesEventIdempotencyAndSequence()
+    {
+        var connString = await postgres.CreateDatabaseAsync();
+        await using var host = await TestControlPlaneHost.StartAsync(connString);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+
+        var taskId = Guid.NewGuid();
+        await using (var db = await host.DbFactory.CreateDbContextAsync(cts.Token))
+        {
+            db.AgentTasks.Add(new AgentTask
+            {
+                Id = taskId,
+                Title = "Security & Sequence Test",
+                Prompt = "test",
+                Status = AgentTaskStatus.Pending,
+                RepositoryUrl = "https://example.invalid/repo.git",
+                BranchName = "main",
+                ProxyProfile = ControlPlaneDatabaseMigrator.DefaultProxyProfileName,
+                HarnessType = HarnessType.Mock
+            });
+            await db.SaveChangesAsync(cts.Token);
+        }
+
+        var dispatched = await host.Dispatcher.DispatchOnceAsync(cts.Token);
+        Assert.NotNull(dispatched);
+
+        // 1. Connecting with an invalid token must fail authentication (401).
+        await using (var badClient = CreateRunnerClient(host.BaseUri, dispatched!.RunId, dispatched.PodName, "invalid.jwt.token"))
+        {
+            await Assert.ThrowsAnyAsync<Exception>(() => badClient.ConnectAndReportReadyAsync(cts.Token));
+        }
+
+        // 2. Verify RunnerEventProcessor enforces sub/pod match, EventId idempotency, SequenceGap, and SequenceConflict.
+        Assert.True(host.TokenService.TryValidateToken(dispatched.AuthToken, out var claims));
+
+        var wrongRunAck = await host.EventProcessor.ProcessEventAsync(
+            claims!,
+            new PodReadyEvent(Guid.NewGuid(), Guid.NewGuid(), 1, DateTimeOffset.UtcNow, dispatched.PodName, "1.0", ProtocolConstants.ProtocolVersion),
+            cts.Token);
+        Assert.False(wrongRunAck.Accepted);
+        Assert.Equal(EventRejectCode.Unauthorized, wrongRunAck.RejectCode);
+
+        var readyEventId = Guid.NewGuid();
+        var readyEvt = new PodReadyEvent(readyEventId, dispatched.RunId, 1, DateTimeOffset.UtcNow, dispatched.PodName, "1.0", ProtocolConstants.ProtocolVersion);
+
+        var ack1 = await host.EventProcessor.ProcessEventAsync(claims!, readyEvt, cts.Token);
+        Assert.True(ack1.Accepted);
+        Assert.False(ack1.Duplicate);
+        Assert.Equal(1, ack1.LastCommittedSequence);
+
+        // Duplicate EventId -> Accepted=true, Duplicate=true.
+        var dupAck = await host.EventProcessor.ProcessEventAsync(claims!, readyEvt, cts.Token);
+        Assert.True(dupAck.Accepted);
+        Assert.True(dupAck.Duplicate);
+
+        // SequenceGap (seq=3 when last=1).
+        var gapAck = await host.EventProcessor.ProcessEventAsync(
+            claims!,
+            new RunLogEvent(Guid.NewGuid(), dispatched.RunId, 3, DateTimeOffset.UtcNow, RunLogLevel.Info, RunLogSource.Runner, "gap"),
+            cts.Token);
+        Assert.False(gapAck.Accepted);
+        Assert.Equal(EventRejectCode.SequenceGap, gapAck.RejectCode);
+        Assert.Equal(1, gapAck.LastCommittedSequence);
+
+        // SequenceConflict (seq=1 with new EventId).
+        var conflictAck = await host.EventProcessor.ProcessEventAsync(
+            claims!,
+            new RunLogEvent(Guid.NewGuid(), dispatched.RunId, 1, DateTimeOffset.UtcNow, RunLogLevel.Info, RunLogSource.Runner, "conflict"),
+            cts.Token);
+        Assert.False(conflictAck.Accepted);
+        Assert.Equal(EventRejectCode.SequenceConflict, conflictAck.RejectCode);
+    }
+
+    private static RunnerChannelClient CreateRunnerClient(Uri baseUri, Guid runId, string podName, string token) =>
+        new(
+            new RunnerChannelOptions
+            {
+                ControlPlaneUrl = baseUri,
+                RunId = runId,
+                PodName = podName,
+                AuthToken = token,
+                HeartbeatInterval = TimeSpan.FromSeconds(30)
+            },
+            NullLogger<RunnerChannelClient>.Instance);
+
+    private sealed class TestControlPlaneHost : IAsyncDisposable
+    {
+        private readonly WebApplication _app;
+
+        private TestControlPlaneHost(WebApplication app, Uri baseUri)
+        {
+            _app = app;
+            BaseUri = baseUri;
+        }
+
+        public Uri BaseUri { get; }
+        public IDbContextFactory<ControlPlaneDbContext> DbFactory => _app.Services.GetRequiredService<IDbContextFactory<ControlPlaneDbContext>>();
+        public TaskDispatcher Dispatcher => _app.Services.GetRequiredService<TaskDispatcher>();
+        public ITaskMessagingService Messaging => _app.Services.GetRequiredService<ITaskMessagingService>();
+        public ISandboxOrchestrator Orchestrator => _app.Services.GetRequiredService<ISandboxOrchestrator>();
+        public IRunnerTokenService TokenService => _app.Services.GetRequiredService<IRunnerTokenService>();
+        public RunnerEventProcessor EventProcessor => _app.Services.GetRequiredService<RunnerEventProcessor>();
+
+        public static async Task<TestControlPlaneHost> StartAsync(string connectionString)
+        {
+            var builder = WebApplication.CreateBuilder();
+            builder.Logging.ClearProviders();
+            builder.WebHost.UseUrls("http://127.0.0.1:0");
+
+            builder.Services.AddSingleton<IDbContextFactory<ControlPlaneDbContext>>(new RetryDbContextFactory(connectionString));
+            builder.Services.AddSingleton<ControlPlaneDatabaseMigrator>();
+            builder.Services.AddSingleton<ITaskQueueService, PostgresTaskQueueService>();
+            builder.Services.AddSingleton<ISandboxOrchestrator, LocalMockSandboxOrchestrator>();
+
+            builder.Services.Configure<RunnerAuthOptions>(o => o.SigningKey = TestSigningKey);
+            builder.Services.Configure<TaskDispatcherOptions>(o => o.Enabled = false);
+
+            builder.Services.AddSingleton<IRunnerTokenService, RunnerTokenService>();
+            builder.Services.AddSingleton<RunnerConnectionRegistry>();
+            builder.Services.AddSingleton<IRunnerCommandDispatcher>(sp => sp.GetRequiredService<RunnerConnectionRegistry>());
+            builder.Services.AddSingleton<RunnerEventProcessor>();
+            builder.Services.AddSingleton<ITaskMessagingService, TaskMessagingService>();
+            builder.Services.AddSingleton<TaskDispatcher>();
+
+            builder.Services
+                .AddAuthentication(RunnerAuthenticationDefaults.Scheme)
+                .AddScheme<AuthenticationSchemeOptions, RunnerBearerAuthenticationHandler>(
+                    RunnerAuthenticationDefaults.Scheme,
+                    _ => { });
+            builder.Services.AddAuthorization();
+
+            builder.Services
+                .AddSignalR(o => o.MaximumReceiveMessageSize = ProtocolConstants.MaxMessageSizeBytes)
+                .AddJsonProtocol(o => ProtocolJson.Configure(o.PayloadSerializerOptions));
+
+            var app = builder.Build();
+            await app.Services.GetRequiredService<ControlPlaneDatabaseMigrator>().MigrateAndSeedAsync();
+
+            app.UseAuthentication();
+            app.UseAuthorization();
+            app.MapHub<RunnerHub>(ProtocolConstants.RunnerHubPath);
+
+            await app.StartAsync();
+            var address = app.Services.GetRequiredService<IServer>()
+                .Features.Get<IServerAddressesFeature>()!
+                .Addresses.First();
+
+            return new TestControlPlaneHost(app, new Uri(address));
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _app.StopAsync();
+            await _app.DisposeAsync();
+        }
+    }
+
+    private sealed class RetryDbContextFactory(string connectionString) : IDbContextFactory<ControlPlaneDbContext>
+    {
+        public ControlPlaneDbContext CreateDbContext()
+        {
+            var options = new DbContextOptionsBuilder<ControlPlaneDbContext>()
+                .UseNpgsql(connectionString, o => o.EnableRetryOnFailure())
+                .Options;
+            return new ControlPlaneDbContext(options);
+        }
+
+        public Task<ControlPlaneDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(CreateDbContext());
+    }
+}

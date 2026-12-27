@@ -1,12 +1,15 @@
 using ControlPlane.Data;
 using ControlPlane.Extensions;
 using ControlPlane.Orchestration;
+using ControlPlane.RunnerChannel;
+using Shared.Protocol;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.AddServiceDefaults();
 builder.AddControlPlaneDatabase("agents-platform");
 builder.AddSandboxOrchestration();
+builder.AddRunnerChannel();
 
 // Add services to the container.
 // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
@@ -50,6 +53,9 @@ if (migrateOnly || autoMigrate)
 }
 
 app.MapDefaultEndpoints();
+app.UseAuthentication();
+app.UseAuthorization();
+app.MapHub<RunnerHub>(ProtocolConstants.RunnerHubPath);
 
 // Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())
