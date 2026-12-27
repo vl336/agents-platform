@@ -134,6 +134,16 @@ public static class KubernetesSandboxSpecBuilder
             throw new ArgumentOutOfRangeException(nameof(request), "ProxyPort must be between 1 and 65535.");
         }
 
+        if (options.RunnerUid <= 0 || options.RunnerGid <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "RunnerUid and RunnerGid must be > 0 (non-root).");
+        }
+
+        if (options.MaxRunDurationSeconds <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "MaxRunDurationSeconds must be > 0.");
+        }
+
         var image = ResolveImage(request.HarnessType, options);
         var proxyUrl = $"http://{options.SingBoxHost}:{request.ProxyPort}";
 
@@ -159,6 +169,8 @@ public static class KubernetesSandboxSpecBuilder
             Spec = new V1PodSpec
             {
                 RestartPolicy = "Never",
+                ActiveDeadlineSeconds = options.MaxRunDurationSeconds,
+                DnsPolicy = "ClusterFirst",
                 AutomountServiceAccountToken = false,
                 EnableServiceLinks = false,
                 SecurityContext = new V1PodSecurityContext
@@ -210,6 +222,8 @@ public static class KubernetesSandboxSpecBuilder
                             new V1EnvVar { Name = "RUNNER_RUN_ID", Value = request.RunId.ToString("D") },
                             new V1EnvVar { Name = "PROXY_URL", Value = proxyUrl },
                             new V1EnvVar { Name = "WORKSPACE_DIR", Value = "/workspace" },
+                            new V1EnvVar { Name = "HOME", Value = "/home/agent" },
+                            new V1EnvVar { Name = "TMPDIR", Value = "/tmp" },
                             new V1EnvVar
                             {
                                 Name = "POD_NAME",
@@ -275,6 +289,6 @@ public static class KubernetesSandboxSpecBuilder
         {
             HarnessType.Mock => options.BaseRunnerImage,
             HarnessType.Agy => options.AgyRunnerImage,
-            _ => options.BaseRunnerImage
+            _ => throw new ArgumentOutOfRangeException(nameof(harnessType), harnessType, "Unsupported harness type.")
         };
 }

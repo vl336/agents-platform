@@ -47,6 +47,11 @@ public sealed class SandboxOrchestrationOptions
 
     public string HomeSizeLimit { get; set; } = "256Mi";
 
+    /// <summary>
+    /// Kubernetes-level upper bound (spec.activeDeadlineSeconds) on sandbox Pod execution time.
+    /// </summary>
+    public long MaxRunDurationSeconds { get; set; } = 3600;
+
     public TimeSpan PvcReleaseTimeout { get; set; } = TimeSpan.FromSeconds(60);
 
     public TimeSpan PvcReleasePollInterval { get; set; } = TimeSpan.FromSeconds(1);
@@ -58,6 +63,16 @@ public sealed class SandboxOrchestrationOptions
     public TimeSpan PodStartupTimeout { get; set; } = TimeSpan.FromSeconds(ProtocolConstants.PodStartupTimeoutSeconds);
 
     public TimeSpan ZombieTimeout { get; set; } = TimeSpan.FromSeconds(ProtocolConstants.ZombieTimeoutSeconds);
+
+    /// <summary>
+    /// Grace window before declaring a newly started run's pod as POD_MISSING.
+    /// </summary>
+    public TimeSpan MissingPodGracePeriod { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Grace window before deleting an unmanaged/orphan pod that may still be committing in DB.
+    /// </summary>
+    public TimeSpan OrphanPodGracePeriod { get; set; } = TimeSpan.FromSeconds(45);
 
     /// <summary>
     /// Optional kubeconfig context override for local integration tests against Minikube.
@@ -87,7 +102,10 @@ public sealed record SandboxPodObservedState(
     string Phase,
     string? TerminationReason,
     int? ExitCode,
-    bool IsDeleting);
+    bool IsDeleting,
+    DateTimeOffset? CreatedAt = null,
+    string? WaitingReason = null,
+    string? WaitingMessage = null);
 
 public interface ISandboxOrchestrator
 {

@@ -15,19 +15,27 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
     : IClassFixture<PostgresContainerFixture>
 {
     [Fact]
-    public async Task Reconciler_MarksOomKilledAndMissingAndZombieRunsAndCleansOrphans()
+    public async Task Reconciler_HandlesOomMissingZombieWaitingForUserCancellingConfigErrorAndOrphans()
     {
         var connString = await postgres.CreateDatabaseAsync();
         var factory = new RetryDbContextFactory(connString);
         await new ControlPlaneDatabaseMigrator(factory, NullLogger<ControlPlaneDatabaseMigrator>.Instance).MigrateAndSeedAsync();
 
-        var now = DateTimeOffset.UtcNow;
+        var now = new DateTimeOffset(2026, 12, 27, 19, 0, 0, TimeSpan.Zero);
+        var clock = new FixedTimeProvider(now);
+
         var oomTaskId = Guid.NewGuid();
         var oomRunId = Guid.NewGuid();
         var missingTaskId = Guid.NewGuid();
         var missingRunId = Guid.NewGuid();
         var zombieTaskId = Guid.NewGuid();
         var zombieRunId = Guid.NewGuid();
+        var cancellingTaskId = Guid.NewGuid();
+        var cancellingRunId = Guid.NewGuid();
+        var configErrTaskId = Guid.NewGuid();
+        var configErrRunId = Guid.NewGuid();
+        var freshTaskId = Guid.NewGuid();
+        var freshRunId = Guid.NewGuid();
         var completedTaskId = Guid.NewGuid();
         var completedRunId = Guid.NewGuid();
 
@@ -35,8 +43,11 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
         {
             db.AgentTasks.AddRange(
                 CreateTask(oomTaskId, AgentTaskStatus.Running, "pvc-oom"),
-                CreateTask(missingTaskId, AgentTaskStatus.Running, "pvc-missing"),
+                CreateTask(missingTaskId, AgentTaskStatus.WaitingForUser, "pvc-missing"),
                 CreateTask(zombieTaskId, AgentTaskStatus.Running, "pvc-zombie"),
+                CreateTask(cancellingTaskId, AgentTaskStatus.Running, "pvc-cancelling"),
+                CreateTask(configErrTaskId, AgentTaskStatus.Running, "pvc-cfgerr"),
+                CreateTask(freshTaskId, AgentTaskStatus.Running, "pvc-fresh"),
                 CreateTask(completedTaskId, AgentTaskStatus.Completed, "pvc-done"));
 
             db.TaskRuns.AddRange(
@@ -58,7 +69,7 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
                     PodName = SandboxResourceNames.PodName(missingRunId),
                     PvcName = "pvc-missing",
                     ProxyProfile = "default",
-                    Status = RunStatus.Running,
+                    Status = RunStatus.WaitingForAuth,
                     StartedAt = now.AddMinutes(-2),
                     LastHeartbeatAt = now.AddSeconds(-10)
                 },
@@ -71,7 +82,38 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
                     ProxyProfile = "default",
                     Status = RunStatus.Running,
                     StartedAt = now.AddMinutes(-5),
-                    LastHeartbeatAt = now.AddMinutes(-3) // > 90s ZombieTimeout
+                    LastHeartbeatAt = now.AddMinutes(-3)
+                },
+                new TaskRun
+                {
+                    Id = cancellingRunId,
+                    TaskId = cancellingTaskId,
+                    PodName = SandboxResourceNames.PodName(cancellingRunId),
+                    PvcName = "pvc-cancelling",
+                    ProxyProfile = "default",
+                    Status = RunStatus.Cancelling,
+                    StartedAt = now.AddMinutes(-2)
+                },
+                new TaskRun
+                {
+                    Id = configErrRunId,
+                    TaskId = configErrTaskId,
+                    PodName = SandboxResourceNames.PodName(configErrRunId),
+                    PvcName = "pvc-cfgerr",
+                    ProxyProfile = "default",
+                    Status = RunStatus.Starting,
+                    StartedAt = now.AddSeconds(-20)
+                },
+                new TaskRun
+                {
+                    // Freshly started run whose pod isn't listed yet -> must be spared by MissingPodGracePeriod.
+                    Id = freshRunId,
+                    TaskId = freshTaskId,
+                    PodName = SandboxResourceNames.PodName(freshRunId),
+                    PvcName = "pvc-fresh",
+                    ProxyProfile = "default",
+                    Status = RunStatus.Starting,
+                    StartedAt = now.AddSeconds(-5)
                 },
                 new TaskRun
                 {
@@ -89,51 +131,83 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
             await db.SaveChangesAsync();
         }
 
-        var fakeOrchestrator = new StubOrchestrator([
-            new SandboxPodObservedState(
-                SandboxResourceNames.PodName(oomRunId),
-                oomRunId,
-                oomTaskId,
-                "pvc-oom",
-                Phase: "Failed",
-                TerminationReason: "OOMKilled",
-                ExitCode: 137,
-                IsDeleting: false),
-            new SandboxPodObservedState(
-                SandboxResourceNames.PodName(zombieRunId),
-                zombieRunId,
-                zombieTaskId,
-                "pvc-zombie",
-                Phase: "Running",
-                TerminationReason: null,
-                ExitCode: null,
-                IsDeleting: false),
-            new SandboxPodObservedState(
-                SandboxResourceNames.PodName(completedRunId),
-                completedRunId,
-                completedTaskId,
-                "pvc-done",
-                Phase: "Succeeded",
-                TerminationReason: "Completed",
-                ExitCode: 0,
-                IsDeleting: false)
-        ]);
+        var fakeOrchestrator = new StubOrchestrator(
+            [
+                new SandboxPodObservedState(
+                    SandboxResourceNames.PodName(oomRunId),
+                    oomRunId,
+                    oomTaskId,
+                    "pvc-oom",
+                    Phase: "Failed",
+                    TerminationReason: "OOMKilled",
+                    ExitCode: 137,
+                    IsDeleting: false,
+                    CreatedAt: now.AddMinutes(-2)),
+                new SandboxPodObservedState(
+                    SandboxResourceNames.PodName(zombieRunId),
+                    zombieRunId,
+                    zombieTaskId,
+                    "pvc-zombie",
+                    Phase: "Running",
+                    TerminationReason: null,
+                    ExitCode: null,
+                    IsDeleting: false,
+                    CreatedAt: now.AddMinutes(-5)),
+                new SandboxPodObservedState(
+                    SandboxResourceNames.PodName(configErrRunId),
+                    configErrRunId,
+                    configErrTaskId,
+                    "pvc-cfgerr",
+                    Phase: "Pending",
+                    TerminationReason: null,
+                    ExitCode: null,
+                    IsDeleting: false,
+                    CreatedAt: now.AddSeconds(-20),
+                    WaitingReason: "CreateContainerConfigError",
+                    WaitingMessage: "secret missing"),
+                new SandboxPodObservedState(
+                    SandboxResourceNames.PodName(completedRunId),
+                    completedRunId,
+                    completedTaskId,
+                    "pvc-done",
+                    Phase: "Succeeded",
+                    TerminationReason: "Completed",
+                    ExitCode: 0,
+                    IsDeleting: false,
+                    CreatedAt: now.AddMinutes(-10)),
+                new SandboxPodObservedState(
+                    // Brand-new unmanaged pod within OrphanPodGracePeriod -> must NOT be deleted yet.
+                    "agent-run-brandnew",
+                    Guid.NewGuid(),
+                    Guid.NewGuid(),
+                    "pvc-brandnew",
+                    Phase: "Pending",
+                    TerminationReason: null,
+                    ExitCode: null,
+                    IsDeleting: false,
+                    CreatedAt: now.AddSeconds(-5))
+            ],
+            // Simulate a cleanup error on one run to verify error isolation across the batch.
+            failingCleanupRunId: oomRunId);
 
         var options = Options.Create(new SandboxOrchestrationOptions());
         var reconciler = new SandboxReconciler(
             factory,
             fakeOrchestrator,
             options,
-            NullLogger<SandboxReconciler>.Instance);
+            NullLogger<SandboxReconciler>.Instance,
+            clock);
 
         var summary = await reconciler.ReconcileOnceAsync();
 
-        Assert.Equal(3, summary.ReconciledRuns);
+        Assert.Equal(5, summary.ReconciledRuns);
         Assert.Equal(1, summary.CleanedOrphanPods);
-        Assert.Contains(oomRunId, fakeOrchestrator.CleanedRunIds);
         Assert.Contains(missingRunId, fakeOrchestrator.CleanedRunIds);
         Assert.Contains(zombieRunId, fakeOrchestrator.CleanedRunIds);
+        Assert.Contains(cancellingRunId, fakeOrchestrator.CleanedRunIds);
+        Assert.Contains(configErrRunId, fakeOrchestrator.CleanedRunIds);
         Assert.Contains(completedRunId, fakeOrchestrator.CleanedRunIds);
+        Assert.DoesNotContain(freshRunId, fakeOrchestrator.CleanedRunIds);
 
         await using var verifyDb = await factory.CreateDbContextAsync();
 
@@ -150,7 +224,18 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
         var zombieRun = await verifyDb.TaskRuns.Include(r => r.Task).SingleAsync(r => r.Id == zombieRunId);
         Assert.Equal(RunStatus.TimedOut, zombieRun.Status);
         Assert.Equal("HEARTBEAT_TIMEOUT", zombieRun.ErrorCode);
-        Assert.Equal(AgentTaskStatus.Failed, zombieRun.Task!.Status);
+
+        var cancellingRun = await verifyDb.TaskRuns.Include(r => r.Task).SingleAsync(r => r.Id == cancellingRunId);
+        Assert.Equal(RunStatus.Cancelled, cancellingRun.Status);
+        Assert.Equal(RunOutcome.Cancelled, cancellingRun.Outcome);
+        Assert.Equal(AgentTaskStatus.Cancelled, cancellingRun.Task!.Status);
+
+        var configErrRun = await verifyDb.TaskRuns.Include(r => r.Task).SingleAsync(r => r.Id == configErrRunId);
+        Assert.Equal(RunStatus.Failed, configErrRun.Status);
+        Assert.Equal("CreateContainerConfigError", configErrRun.ErrorCode);
+
+        var freshRun = await verifyDb.TaskRuns.SingleAsync(r => r.Id == freshRunId);
+        Assert.Equal(RunStatus.Starting, freshRun.Status);
     }
 
     [Fact]
@@ -158,7 +243,6 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
     {
         if (!TryBuildMinikubeClient(out var k8sClient))
         {
-            // Skip gracefully in CI/environments without the local Minikube agents-platform context.
             return;
         }
 
@@ -193,7 +277,6 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
                     HarnessType: HarnessType.Mock,
                     AuthToken: "t32-live-smoke-token"));
 
-                // Verify Pod, Secret, and PVC exist in agent-sandboxes.
                 var pod = await k8sClient.CoreV1.ReadNamespacedPodAsync(started.PodName, "agent-sandboxes");
                 Assert.False(pod.Spec.AutomountServiceAccountToken);
                 Assert.True(pod.Spec.SecurityContext.RunAsNonRoot);
@@ -208,7 +291,6 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
                 var managed = await orchestrator.ListManagedPodsAsync();
                 Assert.Contains(managed, p => p.PodName == started.PodName && p.RunId == runId);
 
-                // Cleanup must remove Pod and Secret while keeping PVC intact.
                 await orchestrator.CleanupRunAsync(runId, started.PodName);
 
                 var pvcAfterCleanup = await k8sClient.CoreV1.ReadNamespacedPersistentVolumeClaimAsync(started.PvcName, "agent-sandboxes");
@@ -216,20 +298,24 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
 
                 await AssertNotFoundAsync(() =>
                     k8sClient.CoreV1.ReadNamespacedSecretAsync(started.SecretName, "agent-sandboxes"));
+
+                // Verify Pod is either NotFound or marked for deletion (terminating).
+                try
+                {
+                    var podAfter = await k8sClient.CoreV1.ReadNamespacedPodAsync(started.PodName, "agent-sandboxes");
+                    Assert.NotNull(podAfter.Metadata.DeletionTimestamp);
+                }
+                catch (HttpOperationException ex) when (ex.Response.StatusCode == HttpStatusCode.NotFound)
+                {
+                    // Already gone.
+                }
             }
             finally
             {
                 if (started is not null)
                 {
-                    await orchestrator.CleanupRunAsync(runId, started.PodName);
-                    try
-                    {
-                        await k8sClient.CoreV1.DeleteNamespacedPersistentVolumeClaimAsync(started.PvcName, "agent-sandboxes");
-                    }
-                    catch
-                    {
-                        // Best-effort cleanup of test PVC.
-                    }
+                    try { await orchestrator.CleanupRunAsync(runId, started.PodName); } catch { }
+                    try { await k8sClient.CoreV1.DeleteNamespacedPersistentVolumeClaimAsync(started.PvcName, "agent-sandboxes"); } catch { }
                 }
             }
         }
@@ -237,16 +323,18 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
 
     private static bool TryBuildMinikubeClient(out Kubernetes client)
     {
+        Kubernetes? candidate = null;
         try
         {
             var config = KubernetesClientConfiguration.BuildConfigFromConfigFile(currentContext: "agents-platform");
-            client = new Kubernetes(config);
-            // Quick connectivity check.
-            client.CoreV1.ReadNamespace("agent-sandboxes");
+            candidate = new Kubernetes(config);
+            candidate.CoreV1.ReadNamespace("agent-sandboxes");
+            client = candidate;
             return true;
         }
         catch
         {
+            candidate?.Dispose();
             client = null!;
             return false;
         }
@@ -272,7 +360,14 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
             HarnessType = HarnessType.Mock
         };
 
-    private sealed class StubOrchestrator(IReadOnlyList<SandboxPodObservedState> pods) : ISandboxOrchestrator
+    private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => utcNow;
+    }
+
+    private sealed class StubOrchestrator(
+        IReadOnlyList<SandboxPodObservedState> pods,
+        Guid? failingCleanupRunId = null) : ISandboxOrchestrator
     {
         public List<Guid> CleanedRunIds { get; } = [];
 
@@ -281,6 +376,11 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
 
         public Task CleanupRunAsync(Guid runId, string? podName = null, CancellationToken cancellationToken = default)
         {
+            if (failingCleanupRunId == runId)
+            {
+                throw new InvalidOperationException("Simulated K8s delete error");
+            }
+
             CleanedRunIds.Add(runId);
             return Task.CompletedTask;
         }

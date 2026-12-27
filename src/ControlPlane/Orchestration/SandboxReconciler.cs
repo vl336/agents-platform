@@ -15,7 +15,7 @@ public sealed record ReconcileSummary(
 /// <summary>
 /// Reconciles active <see cref="TaskRun"/> records in PostgreSQL against actual Kubernetes Pods
 /// in <c>agent-sandboxes</c> so crashed, OOMKilled, evicted, missing, or timed-out pods never
-/// leave tasks stuck in <see cref="AgentTaskStatus.Running"/>.
+/// leave tasks stuck in <see cref="AgentTaskStatus.Running"/> or <see cref="AgentTaskStatus.WaitingForUser"/>.
 /// </summary>
 public sealed class SandboxReconciler(
     IDbContextFactory<ControlPlaneDbContext> dbContextFactory,
@@ -26,6 +26,10 @@ public sealed class SandboxReconciler(
 {
     private static readonly RunStatus[] TerminalStatuses =
         [RunStatus.Completed, RunStatus.Failed, RunStatus.Cancelled, RunStatus.TimedOut];
+
+    private static readonly HashSet<string> FatalWaitingReasons = new(
+        ["InvalidImageName", "CreateContainerConfigError", "ErrImageNeverPull"],
+        StringComparer.OrdinalIgnoreCase);
 
     private readonly IDbContextFactory<ControlPlaneDbContext> _dbContextFactory =
         dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
@@ -39,49 +43,44 @@ public sealed class SandboxReconciler(
 
     public async Task<ReconcileSummary> ReconcileOnceAsync(CancellationToken cancellationToken = default)
     {
+        var now = _timeProvider.GetUtcNow();
+
+        // Read active runs BEFORE listing pods so a newly created pod + run committed concurrently
+        // is never falsely flagged as POD_MISSING.
+        List<TaskRun> activeRuns;
+        await using (var readDb = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false))
+        {
+            activeRuns = await readDb.TaskRuns
+                .AsNoTracking()
+                .Where(r => !TerminalStatuses.Contains(r.Status))
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         var pods = await _orchestrator.ListManagedPodsAsync(cancellationToken).ConfigureAwait(false);
         var podsByRunId = pods
             .Where(p => p.RunId.HasValue)
             .GroupBy(p => p.RunId!.Value)
             .ToDictionary(g => g.Key, g => g.First());
 
-        var now = _timeProvider.GetUtcNow();
+        var activeRunIds = new HashSet<Guid>(activeRuns.Select(r => r.Id));
         var reconciledRuns = 0;
         var runsToCleanup = new List<(Guid RunId, string? PodName)>();
 
-        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        var activeRuns = await db.TaskRuns
-            .Include(r => r.Task)
-            .Where(r => !TerminalStatuses.Contains(r.Status))
-            .ToListAsync(cancellationToken)
-            .ConfigureAwait(false);
-
-        var activeRunIds = new HashSet<Guid>();
-
         foreach (var run in activeRuns)
         {
-            activeRunIds.Add(run.Id);
             podsByRunId.TryGetValue(run.Id, out var pod);
-
             var action = EvaluateRun(run, pod, now);
             if (action is null)
             {
                 continue;
             }
 
-            run.Status = action.TargetStatus;
-            run.Outcome = action.Outcome;
-            run.ErrorCode = action.ErrorCode;
-            run.ErrorMessage = action.ErrorMessage;
-            run.Summary = action.ErrorMessage;
-            run.CompletedAt = now;
-
-            if (run.Task is not null && run.Task.Status == AgentTaskStatus.Running)
+            var updated = await TryTransitionRunAtomicallyAsync(run, action, now, cancellationToken).ConfigureAwait(false);
+            if (!updated)
             {
-                run.Task.Status = action.TargetStatus == RunStatus.Cancelled
-                    ? AgentTaskStatus.Cancelled
-                    : AgentTaskStatus.Failed;
-                run.Task.UpdatedAt = now;
+                // Run already reached a terminal state concurrently (e.g., via SignalR RunCompletedEvent).
+                continue;
             }
 
             reconciledRuns++;
@@ -96,21 +95,22 @@ public sealed class SandboxReconciler(
                 action.ErrorMessage);
         }
 
-        if (reconciledRuns > 0)
-        {
-            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        }
-
         foreach (var (runId, podName) in runsToCleanup)
         {
-            await _orchestrator.CleanupRunAsync(runId, podName, cancellationToken).ConfigureAwait(false);
+            await TryCleanupRunAsync(runId, podName, cancellationToken).ConfigureAwait(false);
         }
 
-        // Clean up any leftover pods in the cluster whose run is already terminal or missing from DB.
+        // Clean up leftover pods in the cluster whose run is already terminal or missing from DB
+        // (respecting OrphanPodGracePeriod so brand-new pods still committing in DB are never killed).
         var cleanedOrphans = 0;
         foreach (var pod in pods)
         {
             if (pod.IsDeleting || !pod.RunId.HasValue || activeRunIds.Contains(pod.RunId.Value))
+            {
+                continue;
+            }
+
+            if (pod.CreatedAt.HasValue && now - pod.CreatedAt.Value < _options.OrphanPodGracePeriod)
             {
                 continue;
             }
@@ -120,19 +120,113 @@ public sealed class SandboxReconciler(
                 pod.PodName,
                 pod.RunId.Value);
 
-            await _orchestrator.CleanupRunAsync(pod.RunId.Value, pod.PodName, cancellationToken).ConfigureAwait(false);
-            cleanedOrphans++;
+            if (await TryCleanupRunAsync(pod.RunId.Value, pod.PodName, cancellationToken).ConfigureAwait(false))
+            {
+                cleanedOrphans++;
+            }
         }
 
         return new ReconcileSummary(reconciledRuns, cleanedOrphans);
     }
 
+    private async Task<bool> TryTransitionRunAtomicallyAsync(
+        TaskRun run,
+        ReconcileAction action,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        await using var probeDb = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var strategy = probeDb.Database.CreateExecutionStrategy();
+
+        return await strategy.ExecuteAsync(
+            async ct =>
+            {
+                await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+                await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    // Guard with !TerminalStatuses so a concurrent SignalR completion is never overwritten.
+                    var affected = await db.TaskRuns
+                        .Where(r => r.Id == run.Id && !TerminalStatuses.Contains(r.Status))
+                        .ExecuteUpdateAsync(
+                            setters => setters
+                                .SetProperty(r => r.Status, action.TargetStatus)
+                                .SetProperty(r => r.Outcome, action.Outcome)
+                                .SetProperty(r => r.ErrorCode, action.ErrorCode)
+                                .SetProperty(r => r.ErrorMessage, action.ErrorMessage)
+                                .SetProperty(r => r.Summary, action.ErrorMessage)
+                                .SetProperty(r => r.CompletedAt, now),
+                            ct)
+                        .ConfigureAwait(false);
+
+                    if (affected == 0)
+                    {
+                        await tx.RollbackAsync(ct).ConfigureAwait(false);
+                        return false;
+                    }
+
+                    var targetTaskStatus = action.TargetStatus == RunStatus.Cancelled
+                        ? AgentTaskStatus.Cancelled
+                        : AgentTaskStatus.Failed;
+
+                    await db.AgentTasks
+                        .Where(t => t.Id == run.TaskId &&
+                                    (t.Status == AgentTaskStatus.Running || t.Status == AgentTaskStatus.WaitingForUser))
+                        .ExecuteUpdateAsync(
+                            setters => setters
+                                .SetProperty(t => t.Status, targetTaskStatus)
+                                .SetProperty(t => t.UpdatedAt, now),
+                            ct)
+                        .ConfigureAwait(false);
+
+                    await tx.CommitAsync(ct).ConfigureAwait(false);
+                    return true;
+                }
+                catch
+                {
+                    try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+                    throw;
+                }
+            },
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<bool> TryCleanupRunAsync(Guid runId, string? podName, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _orchestrator.CleanupRunAsync(runId, podName, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Failed to clean up sandbox run {RunId} (pod '{PodName}').", runId, podName);
+            return false;
+        }
+    }
+
     private ReconcileAction? EvaluateRun(TaskRun run, SandboxPodObservedState? pod, DateTimeOffset now)
     {
+        var isCancelling = run.Status == RunStatus.Cancelling;
+
         if (pod is null)
         {
+            if (isCancelling)
+            {
+                return new ReconcileAction(
+                    RunStatus.Cancelled,
+                    RunOutcome.Cancelled,
+                    "CANCELLED",
+                    "Sandbox pod terminated while cancelling.");
+            }
+
             if (!string.IsNullOrWhiteSpace(run.PodName))
             {
+                if (now - run.StartedAt < _options.MissingPodGracePeriod)
+                {
+                    return null;
+                }
+
                 return new ReconcileAction(
                     RunStatus.Failed,
                     RunOutcome.Failed,
@@ -154,6 +248,15 @@ public sealed class SandboxReconciler(
 
         if (string.Equals(pod.Phase, "Failed", StringComparison.OrdinalIgnoreCase))
         {
+            if (isCancelling)
+            {
+                return new ReconcileAction(
+                    RunStatus.Cancelled,
+                    RunOutcome.Cancelled,
+                    "CANCELLED",
+                    $"Sandbox pod '{pod.PodName}' exited during cancellation.");
+            }
+
             var reason = string.IsNullOrWhiteSpace(pod.TerminationReason) ? "POD_FAILED" : pod.TerminationReason;
             var exitInfo = pod.ExitCode.HasValue ? $" (exit code {pod.ExitCode.Value})" : string.Empty;
             return new ReconcileAction(
@@ -165,11 +268,30 @@ public sealed class SandboxReconciler(
 
         if (string.Equals(pod.Phase, "Succeeded", StringComparison.OrdinalIgnoreCase))
         {
+            if (isCancelling)
+            {
+                return new ReconcileAction(
+                    RunStatus.Cancelled,
+                    RunOutcome.Cancelled,
+                    "CANCELLED",
+                    $"Sandbox pod '{pod.PodName}' exited cleanly during cancellation.");
+            }
+
             return new ReconcileAction(
                 RunStatus.Failed,
                 RunOutcome.Failed,
                 "POD_EXITED_WITHOUT_COMPLETION",
                 $"Sandbox pod '{pod.PodName}' exited with Succeeded without reporting a terminal completion event.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(pod.WaitingReason) && FatalWaitingReasons.Contains(pod.WaitingReason))
+        {
+            var detail = string.IsNullOrWhiteSpace(pod.WaitingMessage) ? string.Empty : $": {pod.WaitingMessage}";
+            return new ReconcileAction(
+                RunStatus.Failed,
+                RunOutcome.Failed,
+                pod.WaitingReason,
+                $"Sandbox pod '{pod.PodName}' cannot start ({pod.WaitingReason}){detail}");
         }
 
         if (run.LastHeartbeatAt.HasValue)
@@ -185,11 +307,14 @@ public sealed class SandboxReconciler(
         }
         else if (now - run.StartedAt > _options.PodStartupTimeout)
         {
+            var waitingDetail = string.IsNullOrWhiteSpace(pod.WaitingReason)
+                ? string.Empty
+                : $" (waiting: {pod.WaitingReason})";
             return new ReconcileAction(
                 RunStatus.TimedOut,
                 RunOutcome.TimedOut,
                 "POD_STARTUP_TIMEOUT",
-                $"Pod '{pod.PodName}' did not become ready within {_options.PodStartupTimeout.TotalSeconds:0}s.");
+                $"Pod '{pod.PodName}' did not become ready within {_options.PodStartupTimeout.TotalSeconds:0}s{waitingDetail}.");
         }
 
         return null;

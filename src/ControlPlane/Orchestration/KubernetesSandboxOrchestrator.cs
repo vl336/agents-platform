@@ -14,13 +14,15 @@ namespace ControlPlane.Orchestration;
 public sealed class KubernetesSandboxOrchestrator(
     IKubernetes kubernetes,
     IOptions<SandboxOrchestrationOptions> optionsAccessor,
-    ILogger<KubernetesSandboxOrchestrator> logger) : ISandboxOrchestrator
+    ILogger<KubernetesSandboxOrchestrator> logger,
+    TimeProvider? timeProvider = null) : ISandboxOrchestrator
 {
     private readonly IKubernetes _kubernetes = kubernetes ?? throw new ArgumentNullException(nameof(kubernetes));
     private readonly SandboxOrchestrationOptions _options =
         (optionsAccessor ?? throw new ArgumentNullException(nameof(optionsAccessor))).Value;
     private readonly ILogger<KubernetesSandboxOrchestrator> _logger =
         logger ?? throw new ArgumentNullException(nameof(logger));
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     public async Task<StartedSandbox> StartSandboxAsync(
         StartSandboxRequest request,
@@ -57,8 +59,19 @@ public sealed class KubernetesSandboxOrchestrator(
         }
         catch
         {
-            // Clean up the per-run secret if pod creation failed so secrets never orphan.
-            await DeleteSecretIgnoreNotFoundAsync(secretName, CancellationToken.None).ConfigureAwait(false);
+            // Best-effort rollback of the per-run secret without masking the original pod creation error.
+            try
+            {
+                await DeleteSecretIgnoreNotFoundAsync(secretName, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception cleanupEx)
+            {
+                _logger.LogWarning(
+                    cleanupEx,
+                    "Failed to roll back Secret '{SecretName}' after Pod creation failure.",
+                    secretName);
+            }
+
             throw;
         }
     }
@@ -73,8 +86,35 @@ public sealed class KubernetesSandboxOrchestrator(
             : podName.Trim();
         var secretName = SandboxResourceNames.SecretName(runId);
 
-        await DeletePodIgnoreNotFoundAsync(effectivePodName, cancellationToken).ConfigureAwait(false);
-        await DeleteSecretIgnoreNotFoundAsync(secretName, cancellationToken).ConfigureAwait(false);
+        List<Exception>? errors = null;
+
+        try
+        {
+            await DeletePodIgnoreNotFoundAsync(effectivePodName, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            (errors ??= []).Add(ex);
+        }
+
+        try
+        {
+            await DeleteSecretIgnoreNotFoundAsync(secretName, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            (errors ??= []).Add(ex);
+        }
+
+        if (errors is { Count: 1 })
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(errors[0]).Throw();
+        }
+
+        if (errors is { Count: > 1 })
+        {
+            throw new AggregateException($"Failed to clean up sandbox run {runId}.", errors);
+        }
     }
 
     public async Task<IReadOnlyList<SandboxPodObservedState>> ListManagedPodsAsync(
@@ -122,7 +162,7 @@ public sealed class KubernetesSandboxOrchestrator(
 
     private async Task WaitForPvcReleaseAsync(string pvcName, CancellationToken cancellationToken)
     {
-        var deadline = DateTimeOffset.UtcNow + _options.PvcReleaseTimeout;
+        var deadline = _timeProvider.GetUtcNow() + _options.PvcReleaseTimeout;
 
         while (true)
         {
@@ -139,7 +179,7 @@ public sealed class KubernetesSandboxOrchestrator(
                 return;
             }
 
-            // Proactively delete any already-finished pods still referencing this RWO PVC.
+            // Proactively delete any already-finished pods (and their per-run secrets) still referencing this RWO PVC.
             foreach (var pod in mountingPods)
             {
                 var phase = pod.Status?.Phase;
@@ -157,17 +197,25 @@ public sealed class KubernetesSandboxOrchestrator(
                     {
                         await DeletePodIgnoreNotFoundAsync(pod.Metadata.Name, cancellationToken).ConfigureAwait(false);
                     }
+
+                    if (pod.Metadata?.Labels is not null &&
+                        pod.Metadata.Labels.TryGetValue(SandboxResourceNames.RunIdLabel, out var runRaw) &&
+                        Guid.TryParse(runRaw, out var oldRunId))
+                    {
+                        await DeleteSecretIgnoreNotFoundAsync(SandboxResourceNames.SecretName(oldRunId), cancellationToken)
+                            .ConfigureAwait(false);
+                    }
                 }
             }
 
-            if (DateTimeOffset.UtcNow >= deadline)
+            if (_timeProvider.GetUtcNow() >= deadline)
             {
                 var blockingNames = string.Join(", ", mountingPods.Select(p => p.Metadata?.Name ?? "unknown"));
                 throw new TimeoutException(
                     $"PVC '{pvcName}' is still mounted by pod(s) [{blockingNames}] after {_options.PvcReleaseTimeout.TotalSeconds:0}s (Multi-Attach guard).");
             }
 
-            await Task.Delay(_options.PvcReleasePollInterval, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(_options.PvcReleasePollInterval, _timeProvider, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -261,6 +309,25 @@ public sealed class KubernetesSandboxOrchestrator(
         var exitCode = containerStatus?.State?.Terminated?.ExitCode
             ?? containerStatus?.LastState?.Terminated?.ExitCode;
 
+        var waitingReason = containerStatus?.State?.Waiting?.Reason;
+        var waitingMessage = containerStatus?.State?.Waiting?.Message;
+
+        if (string.IsNullOrWhiteSpace(waitingReason))
+        {
+            var unschedulable = pod.Status?.Conditions?.FirstOrDefault(c =>
+                string.Equals(c.Type, "PodScheduled", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(c.Status, "False", StringComparison.OrdinalIgnoreCase));
+            if (unschedulable is not null)
+            {
+                waitingReason = unschedulable.Reason;
+                waitingMessage = unschedulable.Message;
+            }
+        }
+
+        DateTimeOffset? createdAt = pod.Metadata?.CreationTimestamp is { } ts
+            ? new DateTimeOffset(DateTime.SpecifyKind(ts, DateTimeKind.Utc))
+            : null;
+
         return new SandboxPodObservedState(
             PodName: pod.Metadata?.Name ?? string.Empty,
             RunId: runId,
@@ -269,6 +336,9 @@ public sealed class KubernetesSandboxOrchestrator(
             Phase: pod.Status?.Phase ?? "Unknown",
             TerminationReason: terminationReason,
             ExitCode: exitCode,
-            IsDeleting: pod.Metadata?.DeletionTimestamp is not null);
+            IsDeleting: pod.Metadata?.DeletionTimestamp is not null,
+            CreatedAt: createdAt,
+            WaitingReason: waitingReason,
+            WaitingMessage: waitingMessage);
     }
 }
