@@ -146,6 +146,97 @@ public sealed class EgressGuardIntegrationTests
         Assert.Contains(signalR.BaseUri.Host, capturedProxyEnv["NO_PROXY"]);
     }
 
+    [Fact]
+    public async Task Orchestrator_WhenProxyUnavailableOrTimesOut_ReportsProxyCheckFailedAndDoesNotStartHarness()
+    {
+        var runId = Guid.NewGuid();
+        await using var hangingProxy = await FakeHttpProxyServer.StartHangingAsync();
+        await using var signalR = await MinimalSignalRServer.StartAsync();
+
+        var channelOptions = new RunnerChannelOptions
+        {
+            ControlPlaneUrl = signalR.BaseUri,
+            RunId = runId,
+            PodName = "agent-egress-timeout",
+            AuthToken = "egress-test-token-3",
+            HeartbeatInterval = TimeSpan.FromSeconds(30)
+        };
+
+        await using var client = new RunnerChannelClient(channelOptions, NullLogger<RunnerChannelClient>.Instance);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await client.ConnectAndReportReadyAsync(cts.Token);
+
+        var egressGuard = new EgressGuard(
+            new EgressGuardOptions
+            {
+                PrimaryCheckUrl = new Uri("http://ip-check.invalid/ip"),
+                FallbackCheckUrl = null,
+                Timeout = TimeSpan.FromMilliseconds(200)
+            },
+            NullLogger<EgressGuard>.Instance);
+
+        var orchestrator = new RunOrchestrator(client, egressGuard, hangingProxy.ProxyUri, signalR.BaseUri);
+
+        var startCmd = new StartTaskCommand(
+            CommandId: Guid.NewGuid(),
+            RunId: runId,
+            TaskId: Guid.NewGuid(),
+            RepositoryUrl: "https://github.com/vl336/agents-platform.git",
+            BranchName: "ershov/test",
+            Prompt: "test",
+            HarnessType: HarnessType.Mock,
+            ProxyProfile: "default",
+            IssuedAt: DateTimeOffset.UtcNow,
+            ExpectedExitIp: "203.0.113.10");
+
+        var harnessInvoked = false;
+        var outcome = await orchestrator.ExecuteWithEgressGuardAsync(
+            startCmd,
+            (_, _, _) =>
+            {
+                harnessInvoked = true;
+                return Task.FromResult(RunOutcome.Completed);
+            },
+            cts.Token);
+
+        Assert.False(harnessInvoked);
+        Assert.Equal(RunOutcome.ProxyCheckFailed, outcome);
+
+        var completed = Assert.Single(signalR.Events.OfType<RunCompletedEvent>());
+        Assert.Equal("PROXY_TIMEOUT", completed.ErrorCode);
+    }
+
+    [Fact]
+    public async Task RunnerChannelClient_ConnectsOverWebSocket_EvenWhenHttpProxyPointsToUnreachablePort()
+    {
+        var previousHttpProxy = Environment.GetEnvironmentVariable("HTTP_PROXY");
+        try
+        {
+            Environment.SetEnvironmentVariable("HTTP_PROXY", "http://127.0.0.1:1");
+            await using var signalR = await MinimalSignalRServer.StartAsync();
+
+            var options = new RunnerChannelOptions
+            {
+                ControlPlaneUrl = signalR.BaseUri,
+                RunId = Guid.NewGuid(),
+                PodName = "agent-ws-bypass",
+                AuthToken = "ws-bypass-token",
+                HeartbeatInterval = TimeSpan.FromSeconds(30)
+            };
+
+            await using var client = new RunnerChannelClient(options, NullLogger<RunnerChannelClient>.Instance);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+            await client.ConnectAndReportReadyAsync(cts.Token);
+            Assert.True(client.IsConnected);
+            Assert.Single(signalR.Events.OfType<PodReadyEvent>());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("HTTP_PROXY", previousHttpProxy);
+        }
+    }
+
     private sealed class FakeHttpProxyServer : IAsyncDisposable
     {
         private readonly WebApplication _app;
@@ -170,6 +261,26 @@ public sealed class EgressGuardIntegrationTests
                 context.Response.StatusCode = 200;
                 context.Response.ContentType = "text/plain";
                 await context.Response.WriteAsync(exitIpToReturn);
+            });
+
+            await app.StartAsync();
+            var address = app.Services.GetRequiredService<IServer>()
+                .Features.Get<IServerAddressesFeature>()!
+                .Addresses.First();
+
+            return new FakeHttpProxyServer(app, new Uri(address));
+        }
+
+        public static async Task<FakeHttpProxyServer> StartHangingAsync()
+        {
+            var builder = WebApplication.CreateBuilder();
+            builder.Logging.ClearProviders();
+            builder.WebHost.UseUrls("http://127.0.0.1:0");
+
+            var app = builder.Build();
+            app.Run(async context =>
+            {
+                await Task.Delay(TimeSpan.FromSeconds(30), context.RequestAborted);
             });
 
             await app.StartAsync();

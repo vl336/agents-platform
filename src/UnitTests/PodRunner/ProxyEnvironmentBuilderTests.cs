@@ -42,6 +42,18 @@ public sealed class ProxyEnvironmentBuilderTests
     }
 
     [Fact]
+    public void Build_Ipv6AndSocks5hProxyUris_FormattedCorrectly()
+    {
+        var cpUri = new Uri("http://control-plane.platform-control.svc.cluster.local:8080");
+
+        var ipv6Env = ProxyEnvironmentBuilder.Build(new Uri("http://[::1]:10801"), cpUri);
+        Assert.Equal("http://[::1]:10801", ipv6Env["HTTP_PROXY"]);
+
+        var socksEnv = ProxyEnvironmentBuilder.Build(new Uri("socks5h://user:pass@proxy.local:1080"), cpUri);
+        Assert.Equal("socks5h://user:pass@proxy.local:1080", socksEnv["ALL_PROXY"]);
+    }
+
+    [Fact]
     public async Task ChildProcess_ReceivesProxyEnvAndNeverReceivesRunnerToken()
     {
         var sentinel = "secret-runner-token-" + Guid.NewGuid().ToString("N");

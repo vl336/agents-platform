@@ -29,9 +29,11 @@ public sealed class RunOrchestrator(
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(runHarness);
 
+        var profileLabel = string.IsNullOrWhiteSpace(command.ProxyProfile) ? "unknown" : command.ProxyProfile;
+
         await _channelClient.SendStatusChangedAsync(
             RunStatus.VerifyingProxy,
-            $"Verifying proxy profile '{command.ProxyProfile}'",
+            $"Verifying proxy profile '{profileLabel}'",
             cancellationToken).ConfigureAwait(false);
 
         var guardResult = await _egressGuard.VerifyAsync(
@@ -45,25 +47,30 @@ public sealed class RunOrchestrator(
             var errorMessage = guardResult.ErrorMessage ?? "Proxy verification failed.";
             var errorCode = guardResult.ErrorCode ?? "PROXY_CHECK_FAILED";
 
+            // Use an independent grace token so a concurrent CancelTaskCommand cannot interrupt
+            // reporting ProxyCheckFailed and trigger a duplicate SendCompletedAsync(Cancelled).
+            using var reportCts = new CancellationTokenSource(
+                TimeSpan.FromSeconds(ProtocolConstants.CancelGracePeriodSeconds));
+
             await _channelClient.SendLogAsync(
                 RunLogLevel.Error,
                 RunLogSource.EgressGuard,
                 $"Egress Guard blocked run ({errorCode}): {errorMessage}",
-                cancellationToken).ConfigureAwait(false);
+                reportCts.Token).ConfigureAwait(false);
 
             await _channelClient.SendCompletedAsync(
                 RunOutcome.ProxyCheckFailed,
                 summary: errorMessage,
                 errorCode: errorCode,
                 errorMessage: errorMessage,
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+                cancellationToken: reportCts.Token).ConfigureAwait(false);
 
             return RunOutcome.ProxyCheckFailed;
         }
 
         var okMessage = guardResult.Skipped
             ? "Egress Guard skipped via explicit dev/mock option."
-            : $"Egress Guard verified exit IP {guardResult.ObservedExitIp} via profile '{command.ProxyProfile}'.";
+            : $"Egress Guard verified exit IP {guardResult.ObservedExitIp} via profile '{profileLabel}'.";
 
         await _channelClient.SendLogAsync(
             RunLogLevel.Info,

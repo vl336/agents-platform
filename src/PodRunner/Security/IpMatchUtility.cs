@@ -32,6 +32,8 @@ internal static class IpMatchUtility
     {
         var normalizedActual = Normalize(actualIp);
 
+        // Fail-closed AND semantics: when both ExpectedExitIp and ExpectedExitCidr are provided,
+        // the observed IP must satisfy both constraints.
         if (!string.IsNullOrWhiteSpace(expectedIp))
         {
             if (!IPAddress.TryParse(expectedIp.Trim(), out var parsedExpected))
@@ -39,9 +41,9 @@ internal static class IpMatchUtility
                 return (false, $"Invalid ExpectedExitIp value: '{expectedIp}'.");
             }
 
-            if (normalizedActual.Equals(Normalize(parsedExpected)))
+            if (!normalizedActual.Equals(Normalize(parsedExpected)))
             {
-                return (true, null);
+                return (false, $"Observed exit IP '{normalizedActual}' does not match expected IP '{expectedIp}'.");
             }
         }
 
@@ -52,18 +54,12 @@ internal static class IpMatchUtility
                 return (false, $"Invalid ExpectedExitCidr value: '{expectedCidr}'.");
             }
 
-            if (network.Contains(normalizedActual))
+            if (!network.Contains(normalizedActual))
             {
-                return (true, null);
+                return (false, $"Observed exit IP '{normalizedActual}' is not within expected CIDR '{expectedCidr}'.");
             }
         }
 
-        var expectedDesc = !string.IsNullOrWhiteSpace(expectedIp) && !string.IsNullOrWhiteSpace(expectedCidr)
-            ? $"IP '{expectedIp}' or CIDR '{expectedCidr}'"
-            : !string.IsNullOrWhiteSpace(expectedIp)
-                ? $"IP '{expectedIp}'"
-                : $"CIDR '{expectedCidr}'";
-
-        return (false, $"Observed exit IP '{normalizedActual}' does not match expected {expectedDesc}.");
+        return (true, null);
     }
 }

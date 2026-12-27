@@ -88,7 +88,10 @@ public static class ProxyEnvironmentBuilder
     private static string FormatProxyUri(Uri proxyUri)
     {
         var userInfo = string.IsNullOrEmpty(proxyUri.UserInfo) ? string.Empty : $"{proxyUri.UserInfo}@";
-        return $"{proxyUri.Scheme.ToLowerInvariant()}://{userInfo}{proxyUri.IdnHost}:{proxyUri.Port}";
+        var host = proxyUri.HostNameType == UriHostNameType.IPv6
+            ? $"[{proxyUri.IdnHost}]"
+            : proxyUri.IdnHost;
+        return $"{proxyUri.Scheme.ToLowerInvariant()}://{userInfo}{host}:{proxyUri.Port}";
     }
 
     private static string BuildNoProxy(Uri controlPlaneUrl, IEnumerable<string>? additionalEntries)

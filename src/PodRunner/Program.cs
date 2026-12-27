@@ -11,11 +11,21 @@ var podName = Environment.GetEnvironmentVariable("POD_NAME")
     ?? Environment.GetEnvironmentVariable("HOSTNAME")
     ?? Environment.MachineName;
 
-var proxyUrlRaw = Environment.GetEnvironmentVariable("PROXY_URL")
-    ?? Environment.GetEnvironmentVariable("HTTP_PROXY");
-Uri? proxyUri = null;
-if (!string.IsNullOrWhiteSpace(proxyUrlRaw) && Uri.TryCreate(proxyUrlRaw, UriKind.Absolute, out var parsedProxyUri))
+var proxyUrlRaw = Environment.GetEnvironmentVariable("PROXY_URL");
+if (string.IsNullOrWhiteSpace(proxyUrlRaw))
 {
+    proxyUrlRaw = Environment.GetEnvironmentVariable("HTTP_PROXY");
+}
+
+Uri? proxyUri = null;
+if (!string.IsNullOrWhiteSpace(proxyUrlRaw))
+{
+    if (!Uri.TryCreate(proxyUrlRaw, UriKind.Absolute, out var parsedProxyUri))
+    {
+        Console.Error.WriteLine($"Invalid PROXY_URL / HTTP_PROXY value: '{proxyUrlRaw}'.");
+        return 2;
+    }
+
     proxyUri = parsedProxyUri;
 }
 
@@ -23,17 +33,53 @@ var egressPrimaryRaw = Environment.GetEnvironmentVariable("EGRESS_CHECK_URL");
 var egressFallbackRaw = Environment.GetEnvironmentVariable("EGRESS_CHECK_FALLBACK_URL");
 var egressTimeoutRaw = Environment.GetEnvironmentVariable("EGRESS_CHECK_TIMEOUT_SECONDS");
 
+var primaryCheckUrl = new Uri("https://api.ipify.org");
+if (!string.IsNullOrWhiteSpace(egressPrimaryRaw))
+{
+    if (!Uri.TryCreate(egressPrimaryRaw, UriKind.Absolute, out var parsedPrimary))
+    {
+        Console.Error.WriteLine($"Invalid EGRESS_CHECK_URL value: '{egressPrimaryRaw}'.");
+        return 2;
+    }
+
+    primaryCheckUrl = parsedPrimary;
+}
+
+Uri? fallbackCheckUrl = new("https://ifconfig.me/ip");
+if (!string.IsNullOrWhiteSpace(egressFallbackRaw))
+{
+    if (string.Equals(egressFallbackRaw.Trim(), "none", StringComparison.OrdinalIgnoreCase))
+    {
+        fallbackCheckUrl = null;
+    }
+    else if (Uri.TryCreate(egressFallbackRaw, UriKind.Absolute, out var parsedFallback))
+    {
+        fallbackCheckUrl = parsedFallback;
+    }
+    else
+    {
+        Console.Error.WriteLine($"Invalid EGRESS_CHECK_FALLBACK_URL value: '{egressFallbackRaw}'.");
+        return 2;
+    }
+}
+
+var checkTimeout = TimeSpan.FromSeconds(ProtocolConstants.ProxyCheckTimeoutSeconds);
+if (!string.IsNullOrWhiteSpace(egressTimeoutRaw))
+{
+    if (!int.TryParse(egressTimeoutRaw, out var timeoutSec) || timeoutSec <= 0)
+    {
+        Console.Error.WriteLine($"Invalid EGRESS_CHECK_TIMEOUT_SECONDS value: '{egressTimeoutRaw}'.");
+        return 2;
+    }
+
+    checkTimeout = TimeSpan.FromSeconds(timeoutSec);
+}
+
 var egressOptions = new EgressGuardOptions
 {
-    PrimaryCheckUrl = !string.IsNullOrWhiteSpace(egressPrimaryRaw) && Uri.TryCreate(egressPrimaryRaw, UriKind.Absolute, out var pUrl)
-        ? pUrl
-        : new Uri("https://api.ipify.org"),
-    FallbackCheckUrl = !string.IsNullOrWhiteSpace(egressFallbackRaw) && Uri.TryCreate(egressFallbackRaw, UriKind.Absolute, out var fUrl)
-        ? fUrl
-        : new Uri("https://ifconfig.me/ip"),
-    Timeout = int.TryParse(egressTimeoutRaw, out var timeoutSec) && timeoutSec > 0
-        ? TimeSpan.FromSeconds(timeoutSec)
-        : TimeSpan.FromSeconds(ProtocolConstants.ProxyCheckTimeoutSeconds)
+    PrimaryCheckUrl = primaryCheckUrl,
+    FallbackCheckUrl = fallbackCheckUrl,
+    Timeout = checkTimeout
 };
 
 if (string.IsNullOrWhiteSpace(controlPlaneUrlRaw) ||
@@ -112,10 +158,18 @@ try
             shutdownCts.Token,
             client.CancellationRequestedToken);
 
+        var taskStarted = false;
         await foreach (var command in client.Commands.ReadAllAsync(linkedCts.Token))
         {
             if (command is StartTaskCommand startCmd)
             {
+                if (taskStarted)
+                {
+                    logger.LogWarning("Ignoring duplicate StartTaskCommand {CommandId} for run {RunId}", startCmd.CommandId, runId);
+                    continue;
+                }
+
+                taskStarted = true;
                 var outcome = await orchestrator.ExecuteWithEgressGuardAsync(
                     startCmd,
                     async (_, _, ct) =>
@@ -136,6 +190,11 @@ try
             {
                 logger.LogInformation("Run {RunId} cancelled: {Reason}", runId, cancel.Reason);
                 using var completeCts = new CancellationTokenSource(TimeSpan.FromSeconds(ProtocolConstants.CancelGracePeriodSeconds));
+                if (client.CurrentStatus != RunStatus.Starting && !client.CurrentStatus.IsTerminal())
+                {
+                    await client.SendStatusChangedAsync(RunStatus.Cancelling, cancel.Reason, completeCts.Token);
+                }
+
                 await client.SendCompletedAsync(RunOutcome.Cancelled, summary: cancel.Reason, cancellationToken: completeCts.Token);
                 break;
             }
@@ -148,6 +207,11 @@ try
         var reason = client.CancellationReason ?? "Cancelled by ControlPlane.";
         logger.LogInformation("Run {RunId} cancelled: {Reason}", runId, reason);
         using var completeCts = new CancellationTokenSource(TimeSpan.FromSeconds(ProtocolConstants.CancelGracePeriodSeconds));
+        if (client.CurrentStatus != RunStatus.Starting && !client.CurrentStatus.IsTerminal())
+        {
+            await client.SendStatusChangedAsync(RunStatus.Cancelling, reason, completeCts.Token);
+        }
+
         await client.SendCompletedAsync(RunOutcome.Cancelled, summary: reason, cancellationToken: completeCts.Token);
         return 0;
     }

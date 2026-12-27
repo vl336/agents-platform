@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using Microsoft.Extensions.Logging;
 using Shared.Protocol;
 
@@ -6,6 +7,8 @@ namespace PodRunner.Security;
 
 public sealed class EgressGuard : IEgressGuard
 {
+    private const int MaxResponseBytes = 512;
+
     private readonly EgressGuardOptions _options;
     private readonly ILogger<EgressGuard> _logger;
     private readonly Func<Uri, HttpMessageHandler> _handlerFactory;
@@ -31,6 +34,7 @@ public sealed class EgressGuard : IEgressGuard
     {
         ArgumentNullException.ThrowIfNull(controlPlaneUrl);
         ArgumentNullException.ThrowIfNull(command);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var hasExpectation = !string.IsNullOrWhiteSpace(command.ExpectedExitIp) ||
                              !string.IsNullOrWhiteSpace(command.ExpectedExitCidr);
@@ -44,15 +48,22 @@ public sealed class EgressGuard : IEgressGuard
                     command.RunId,
                     EgressGuardOptions.AllowSkipOptionKey);
 
-                var env = proxyUri is not null
-                    ? ProxyEnvironmentBuilder.Build(proxyUri, controlPlaneUrl)
-                    : ProxyEnvironmentBuilder.BuildNoProxyOnly(controlPlaneUrl);
+                try
+                {
+                    var env = proxyUri is not null
+                        ? ProxyEnvironmentBuilder.Build(proxyUri, controlPlaneUrl)
+                        : ProxyEnvironmentBuilder.BuildNoProxyOnly(controlPlaneUrl);
 
-                return new EgressGuardResult(
-                    Succeeded: true,
-                    Skipped: true,
-                    ObservedExitIp: null,
-                    ProxyEnvironment: env);
+                    return new EgressGuardResult(
+                        Succeeded: true,
+                        Skipped: true,
+                        ObservedExitIp: null,
+                        ProxyEnvironment: env);
+                }
+                catch (ArgumentException ex)
+                {
+                    return Fail("INVALID_PROXY_CONFIG", ex.Message);
+                }
             }
 
             return Fail(
@@ -83,12 +94,13 @@ public sealed class EgressGuard : IEgressGuard
             return Fail("INVALID_PROXY_CONFIG", ex.Message);
         }
 
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(_options.Timeout);
-
         var checkUrls = _options.FallbackCheckUrl is not null
             ? new[] { _options.PrimaryCheckUrl, _options.FallbackCheckUrl }
             : new[] { _options.PrimaryCheckUrl };
+
+        var deadline = DateTimeOffset.UtcNow + _options.Timeout;
+        using var totalTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        totalTimeoutCts.CancelAfter(_options.Timeout);
 
         using var handler = _handlerFactory(proxyUri);
         using var httpClient = new HttpClient(handler, disposeHandler: false)
@@ -101,17 +113,30 @@ public sealed class EgressGuard : IEgressGuard
 
         for (var i = 0; i < checkUrls.Length; i++)
         {
-            var checkUrl = checkUrls[i];
-            if (timeoutCts.IsCancellationRequested)
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var remaining = deadline - DateTimeOffset.UtcNow;
+            if (remaining <= TimeSpan.Zero || totalTimeoutCts.IsCancellationRequested)
             {
+                lastErrorCode ??= "PROXY_TIMEOUT";
+                lastErrorMessage ??= $"Proxy egress check timed out after {_options.Timeout.TotalSeconds:0.#}s.";
                 break;
             }
 
+            // Split remaining budget across remaining URLs so a blackholed primary URL
+            // still leaves time for the fallback URL to run.
+            var remainingAttempts = checkUrls.Length - i;
+            var attemptTimeout = TimeSpan.FromTicks(Math.Max(1, remaining.Ticks / remainingAttempts));
+
+            using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(totalTimeoutCts.Token);
+            attemptCts.CancelAfter(attemptTimeout);
+
+            var checkUrl = checkUrls[i];
             try
             {
                 using var request = new HttpRequestMessage(HttpMethod.Get, checkUrl);
                 using var response = await httpClient
-                    .SendAsync(request, HttpCompletionOption.ResponseContentRead, timeoutCts.Token)
+                    .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, attemptCts.Token)
                     .ConfigureAwait(false);
 
                 if (!response.IsSuccessStatusCode)
@@ -127,16 +152,20 @@ public sealed class EgressGuard : IEgressGuard
                     continue;
                 }
 
-                var rawBody = (await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false)).Trim();
-                if (!IPAddress.TryParse(rawBody, out var parsedIp))
+                var (rawBody, exceededLimit) = await ReadBoundedBodyAsync(response.Content, MaxResponseBytes, attemptCts.Token)
+                    .ConfigureAwait(false);
+                if (exceededLimit || !IPAddress.TryParse(rawBody.Trim(), out var parsedIp))
                 {
                     lastErrorCode = "INVALID_CHECK_RESPONSE";
-                    lastErrorMessage = $"IP check endpoint '{checkUrl}' returned a non-IP response.";
+                    lastErrorMessage = exceededLimit
+                        ? $"IP check endpoint '{checkUrl}' exceeded maximum response size ({MaxResponseBytes} bytes)."
+                        : $"IP check endpoint '{checkUrl}' returned a non-IP response.";
                     _logger.LogWarning(
-                        "Egress Guard attempt {Attempt}/{Total} returned invalid IP for run {RunId}",
+                        "Egress Guard attempt {Attempt}/{Total} returned invalid response for run {RunId}: {Error}",
                         i + 1,
                         checkUrls.Length,
-                        command.RunId);
+                        command.RunId,
+                        lastErrorMessage);
                     continue;
                 }
 
@@ -169,33 +198,33 @@ public sealed class EgressGuard : IEgressGuard
                     ObservedExitIp: normalizedIp,
                     ProxyEnvironment: proxyEnv);
             }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                lastErrorCode = "PROXY_TIMEOUT";
-                lastErrorMessage = $"Proxy egress check timed out after {_options.Timeout.TotalSeconds:0.#}s.";
-                break;
+                throw;
             }
             catch (OperationCanceledException)
             {
-                throw;
+                lastErrorCode = "PROXY_TIMEOUT";
+                lastErrorMessage = $"Proxy egress check timed out on '{checkUrl}'.";
+                _logger.LogWarning(
+                    "Egress Guard attempt {Attempt}/{Total} timed out for run {RunId} on {CheckUrl}",
+                    i + 1,
+                    checkUrls.Length,
+                    command.RunId,
+                    checkUrl);
+                // Continue to fallback URL if total timeout budget remains.
             }
             catch (Exception ex)
             {
                 lastErrorCode = "PROXY_UNAVAILABLE";
-                lastErrorMessage = $"Proxy request to '{checkUrl}' failed: {ex.Message}";
+                lastErrorMessage = $"Proxy request to '{checkUrl}' failed: {SanitizeMessage(ex.Message, proxyUri)}";
                 _logger.LogWarning(
-                    ex,
-                    "Egress Guard attempt {Attempt}/{Total} failed for run {RunId}",
+                    "Egress Guard attempt {Attempt}/{Total} failed for run {RunId}: {Error}",
                     i + 1,
                     checkUrls.Length,
-                    command.RunId);
+                    command.RunId,
+                    lastErrorMessage);
             }
-        }
-
-        if (timeoutCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested && lastErrorCode is null)
-        {
-            lastErrorCode = "PROXY_TIMEOUT";
-            lastErrorMessage = $"Proxy egress check timed out after {_options.Timeout.TotalSeconds:0.#}s.";
         }
 
         return Fail(
@@ -203,14 +232,92 @@ public sealed class EgressGuard : IEgressGuard
             lastErrorMessage ?? "Proxy egress check failed.");
     }
 
-    private static HttpMessageHandler CreateDefaultProxyHandler(Uri proxyUri) =>
-        new SocketsHttpHandler
+    internal static HttpMessageHandler CreateDefaultProxyHandler(Uri proxyUri)
+    {
+        var (sanitizedUri, credentials) = SplitProxyCredentials(proxyUri);
+        var proxy = new WebProxy(sanitizedUri)
+        {
+            BypassProxyOnLocal = false,
+            Credentials = credentials
+        };
+
+        return new SocketsHttpHandler
         {
             UseProxy = true,
-            Proxy = new WebProxy(proxyUri) { BypassProxyOnLocal = false },
+            Proxy = proxy,
             AllowAutoRedirect = false,
             PooledConnectionLifetime = TimeSpan.FromMinutes(1)
         };
+    }
+
+    internal static (Uri SanitizedUri, ICredentials? Credentials) SplitProxyCredentials(Uri proxyUri)
+    {
+        if (string.IsNullOrEmpty(proxyUri.UserInfo))
+        {
+            return (proxyUri, null);
+        }
+
+        var parts = proxyUri.UserInfo.Split(':', 2);
+        var user = Uri.UnescapeDataString(parts[0]);
+        var pass = parts.Length > 1 ? Uri.UnescapeDataString(parts[1]) : string.Empty;
+
+        var builder = new UriBuilder(proxyUri)
+        {
+            UserName = string.Empty,
+            Password = string.Empty
+        };
+
+        return (builder.Uri, new NetworkCredential(user, pass));
+    }
+
+    private static async Task<(string Body, bool ExceededLimit)> ReadBoundedBodyAsync(
+        HttpContent content,
+        int maxBytes,
+        CancellationToken ct)
+    {
+        await using var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        var buffer = new byte[maxBytes + 1];
+        var totalRead = 0;
+
+        while (totalRead < buffer.Length)
+        {
+            var read = await stream.ReadAsync(buffer.AsMemory(totalRead, buffer.Length - totalRead), ct).ConfigureAwait(false);
+            if (read == 0)
+            {
+                break;
+            }
+
+            totalRead += read;
+        }
+
+        if (totalRead > maxBytes)
+        {
+            return (string.Empty, true);
+        }
+
+        return (Encoding.UTF8.GetString(buffer, 0, totalRead), false);
+    }
+
+    private static string SanitizeMessage(string message, Uri proxyUri)
+    {
+        if (string.IsNullOrEmpty(proxyUri.UserInfo))
+        {
+            return message;
+        }
+
+        var sanitized = message.Replace(proxyUri.UserInfo, "***", StringComparison.Ordinal);
+        var parts = proxyUri.UserInfo.Split(':', 2);
+        if (parts.Length > 1 && !string.IsNullOrEmpty(parts[1]))
+        {
+            var unescapedPass = Uri.UnescapeDataString(parts[1]);
+            if (!string.IsNullOrEmpty(unescapedPass))
+            {
+                sanitized = sanitized.Replace(unescapedPass, "***", StringComparison.Ordinal);
+            }
+        }
+
+        return sanitized;
+    }
 
     private static bool IsSkipAllowed(IReadOnlyDictionary<string, string>? options) =>
         options is not null &&
