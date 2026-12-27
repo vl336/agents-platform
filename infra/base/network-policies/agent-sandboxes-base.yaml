@@ -12,6 +12,11 @@ spec:
     Allows only intra-cluster DNS (*.svc.cluster.local) via kube-dns
     and ControlPlane HTTP/WebSocket API in platform-control.
   endpointSelector: {}
+  enableDefaultDeny:
+    ingress: true
+    egress: true
+  # В CiliumNetworkPolicy непустой ingress: [{}] (в отличие от K8s NetworkPolicy)
+  # включает default-deny на входящий трафик и не открывает ни одного источника.
   ingress:
     - {}
   egress:

@@ -62,7 +62,7 @@
 - **Что делаем:**
   - Убираем шаблонный `/weatherforecast` из `src/ControlPlane/Program.cs` и настраиваем работу внутреннего HTTP/WebSocket в кластере (отключаем принудительный `UseHttpsRedirection()` для внутреннего in-cluster трафика без TLS).
   - Добавляем минимальные HTTP-эндпоинты для ручной проверки: создать задачу, отправить сообщение в чат задачи, передать код авторизации, отменить задачу, получить историю и статус. Доступ к API — только внутри кластера (`ClusterIP` + `kubectl port-forward`).
-  - Добавляем манифесты `ControlPlane` в `infra/base/apps/` и собираем `src/ControlPlane/Dockerfile`.
+  - Добавляем манифесты `ControlPlane` в `infra/base/apps/` (метка пода `app.kubernetes.io/name: control-plane` и внутренний порт `8080/TCP` в `platform-control`, синхронизированные с `infra/base/network-policies/agent-sandboxes-base.yaml`) и собираем `src/ControlPlane/Dockerfile`.
   - Прогоняем полный сквозной сценарий в Minikube с заглушкой харнесса.
 - **DoD:**
   - [ ] В Minikube пройдена полная цепочка без ручных костылей: *создание задачи → создание PVC и Pod → проверка Egress Guard через `sing-box` → живой обмен сообщениями → завершение и удаление Pod + временного Secret → отправка нового сообщения → новый Pod видит файл, созданный на PVC в прошлом запуске*.
