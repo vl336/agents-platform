@@ -12,6 +12,20 @@ builder.Services.AddOpenApi();
 
 var app = builder.Build();
 
+var migrateOnly = args.Any(a => string.Equals(a, "--migrate-only", StringComparison.OrdinalIgnoreCase));
+var autoMigrate = builder.Configuration.GetValue("Database:AutoMigrate", defaultValue: true);
+
+if (migrateOnly || autoMigrate)
+{
+    var migrator = app.Services.GetRequiredService<ControlPlaneDatabaseMigrator>();
+    await migrator.MigrateAndSeedAsync(app.Lifetime.ApplicationStopping);
+
+    if (migrateOnly)
+    {
+        return;
+    }
+}
+
 app.MapDefaultEndpoints();
 
 // Configure the HTTP request pipeline.

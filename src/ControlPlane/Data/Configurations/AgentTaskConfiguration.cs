@@ -37,13 +37,24 @@ public class AgentTaskConfiguration : IEntityTypeConfiguration<AgentTask>
             .HasMaxLength(100)
             .IsRequired();
 
+        builder.Property(t => t.HarnessType)
+            .HasConversion<string>()
+            .HasMaxLength(32)
+            .IsRequired();
+
         builder.Property(t => t.CreatedAt)
             .HasDefaultValueSql("now()");
 
         builder.Property(t => t.UpdatedAt)
             .HasDefaultValueSql("now()");
 
+        builder.HasOne(t => t.HarnessProfile)
+            .WithMany()
+            .HasForeignKey(t => t.HarnessProfileId)
+            .OnDelete(DeleteBehavior.SetNull);
+
         builder.HasIndex(t => t.Status);
         builder.HasIndex(t => t.CreatedAt);
+        builder.HasIndex(t => t.PvcName);
     }
 }
