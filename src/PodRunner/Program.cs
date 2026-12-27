@@ -1,5 +1,7 @@
 ﻿using Microsoft.Extensions.Logging;
 using PodRunner.Client;
+using PodRunner.Security;
+using PodRunner.Services;
 using Shared.Protocol;
 
 var controlPlaneUrlRaw = Environment.GetEnvironmentVariable("CONTROL_PLANE_URL");
@@ -8,6 +10,31 @@ var authToken = Environment.GetEnvironmentVariable(ProtocolConstants.TokenEnviro
 var podName = Environment.GetEnvironmentVariable("POD_NAME")
     ?? Environment.GetEnvironmentVariable("HOSTNAME")
     ?? Environment.MachineName;
+
+var proxyUrlRaw = Environment.GetEnvironmentVariable("PROXY_URL")
+    ?? Environment.GetEnvironmentVariable("HTTP_PROXY");
+Uri? proxyUri = null;
+if (!string.IsNullOrWhiteSpace(proxyUrlRaw) && Uri.TryCreate(proxyUrlRaw, UriKind.Absolute, out var parsedProxyUri))
+{
+    proxyUri = parsedProxyUri;
+}
+
+var egressPrimaryRaw = Environment.GetEnvironmentVariable("EGRESS_CHECK_URL");
+var egressFallbackRaw = Environment.GetEnvironmentVariable("EGRESS_CHECK_FALLBACK_URL");
+var egressTimeoutRaw = Environment.GetEnvironmentVariable("EGRESS_CHECK_TIMEOUT_SECONDS");
+
+var egressOptions = new EgressGuardOptions
+{
+    PrimaryCheckUrl = !string.IsNullOrWhiteSpace(egressPrimaryRaw) && Uri.TryCreate(egressPrimaryRaw, UriKind.Absolute, out var pUrl)
+        ? pUrl
+        : new Uri("https://api.ipify.org"),
+    FallbackCheckUrl = !string.IsNullOrWhiteSpace(egressFallbackRaw) && Uri.TryCreate(egressFallbackRaw, UriKind.Absolute, out var fUrl)
+        ? fUrl
+        : new Uri("https://ifconfig.me/ip"),
+    Timeout = int.TryParse(egressTimeoutRaw, out var timeoutSec) && timeoutSec > 0
+        ? TimeSpan.FromSeconds(timeoutSec)
+        : TimeSpan.FromSeconds(ProtocolConstants.ProxyCheckTimeoutSeconds)
+};
 
 if (string.IsNullOrWhiteSpace(controlPlaneUrlRaw) ||
     !Uri.TryCreate(controlPlaneUrlRaw, UriKind.Absolute, out var controlPlaneUrl) ||
@@ -73,6 +100,9 @@ try
         options,
         loggerFactory.CreateLogger<RunnerChannelClient>());
 
+    var egressGuard = new EgressGuard(egressOptions, loggerFactory.CreateLogger<EgressGuard>());
+    var orchestrator = new RunOrchestrator(client, egressGuard, proxyUri, controlPlaneUrl);
+
     try
     {
         await client.ConnectAndReportReadyAsync(shutdownCts.Token);
@@ -84,7 +114,25 @@ try
 
         await foreach (var command in client.Commands.ReadAllAsync(linkedCts.Token))
         {
-            if (command is CancelTaskCommand cancel)
+            if (command is StartTaskCommand startCmd)
+            {
+                var outcome = await orchestrator.ExecuteWithEgressGuardAsync(
+                    startCmd,
+                    async (_, _, ct) =>
+                    {
+                        logger.LogInformation("Egress Guard passed for run {RunId}; harness execution will be wired in T2.3", runId);
+                        await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                        return RunOutcome.Completed;
+                    },
+                    linkedCts.Token);
+
+                if (outcome == RunOutcome.ProxyCheckFailed)
+                {
+                    logger.LogError("Run {RunId} aborted by Egress Guard", runId);
+                    return 1;
+                }
+            }
+            else if (command is CancelTaskCommand cancel)
             {
                 logger.LogInformation("Run {RunId} cancelled: {Reason}", runId, cancel.Reason);
                 using var completeCts = new CancellationTokenSource(TimeSpan.FromSeconds(ProtocolConstants.CancelGracePeriodSeconds));
