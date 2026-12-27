@@ -28,10 +28,10 @@ dotnet build AgentsPlatform.sln
 ## Локальный Kubernetes (Minikube + Cilium)
 
 ### Требования
-- Docker Desktop (WSL2 backend) **или** Hyper-V (один из целевых драйверов Minikube)
+- Docker Desktop (WSL2 backend, запущен) **или** Hyper-V (для `--driver=hyperv` запускайте PowerShell от имени администратора)
 - `minikube`
 - `kubectl` (с поддержкой Kustomize)
-- `cilium` CLI
+- `cilium` CLI (на Windows можно поставить через `winget install --id Cilium.CiliumCLI`, `scoop install cilium` или скачать с GitHub Releases)
 
 ### 1. Запуск Minikube без встроенного CNI
 
@@ -76,16 +76,18 @@ kubectl kustomize infra/clusters/minikube
 Временный smoke-test (после проверки удалить тестовые поды и политику):
 
 ```powershell
-kubectl run cnp-server -n agent-sandboxes --image=busybox:1.36 --port=8080 --command -- httpd -f -p 8080
+kubectl run cnp-server -n agent-sandboxes --image=busybox:1.36 --port=8080 --command -- sh -c "echo ok > index.html && exec httpd -f -p 8080"
 kubectl run cnp-client -n agent-sandboxes --image=busybox:1.36 --command -- sleep 3600
 kubectl wait -n agent-sandboxes --for=condition=Ready pod/cnp-server pod/cnp-client --timeout=60s
 
 $serverIp = kubectl get pod cnp-server -n agent-sandboxes -o jsonpath='{.status.podIP}'
+if (-not $serverIp) { throw "Failed to get cnp-server pod IP" }
 
-# До политики запрос проходит
+# До политики запрос проходит (выводит "ok", exit code 0)
 kubectl exec -n agent-sandboxes cnp-client -- wget -qO- --timeout=3 "http://${serverIp}:8080" 2>&1
+"Before policy exit code: $LASTEXITCODE"
 
-# Применяем запрещающую ingress-политику на cnp-server
+# Применяем запрещающую ingress-политику на cnp-server (default-deny в Cilium)
 @"
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
@@ -97,13 +99,17 @@ spec:
     matchLabels:
       run: cnp-server
   ingress:
-    - fromEntities: []
+    - {}
 "@ | kubectl apply -f -
 
-# После политики запрос должен завершиться по таймауту (заблокирован Cilium)
+# Даём Cilium время применить eBPF-правила
+Start-Sleep -Seconds 2
+
+# После политики запрос должен завершиться по таймауту (exit code != 0)
 kubectl exec -n agent-sandboxes cnp-client -- wget -qO- --timeout=3 "http://${serverIp}:8080" 2>&1
+"After policy exit code: $LASTEXITCODE"
 
 # Очистка
-kubectl delete cnp deny-cnp-server-test -n agent-sandboxes
-kubectl delete pod cnp-server cnp-client -n agent-sandboxes
+kubectl delete cnp deny-cnp-server-test -n agent-sandboxes --ignore-not-found
+kubectl delete pod cnp-server cnp-client -n agent-sandboxes --ignore-not-found
 ```
