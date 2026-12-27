@@ -1,7 +1,12 @@
 .git
 .gitignore
-.env
-.env.*
+**/.env
+**/.env.*
+**/*.secret.*
+sing-box.config.json
+sing-box.config.*.json
+**/*.pem
+**/*.key
 **/.vs
 **/.vscode
 **/.idea
@@ -11,5 +16,5 @@
 docs
 infra
 scripts
-*.md
-!src/PodRunner/README.md
+**/*.md
+**/Dockerfile*
