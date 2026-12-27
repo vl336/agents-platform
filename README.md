@@ -56,7 +56,7 @@ cilium install --version 1.20.6
 cilium status --wait
 ```
 
-### 3. Применение базовых манифестов (неймспейсы и `sing-box`)
+### 3. Применение базовых манифестов (неймспейсы, `sing-box` и `CiliumNetworkPolicy`)
 
 ```powershell
 kubectl --context agents-platform apply -k infra/clusters/minikube
@@ -164,3 +164,32 @@ kubectl --context agents-platform run proxy-check -n agent-sandboxes --rm -i --r
 ```
 
 Схема добавления новых профилей прокси, пример цепочек (`detour`) и контракт синхронизации портов с `ControlPlane` (`T3.1`) и `CiliumNetworkPolicy` (`T1.4`) описаны в [`infra/base/proxy/README.md`](infra/base/proxy/README.md).
+
+### 7. Проверка сетевой изоляции песочницы (`agent-sandboxes`)
+
+Базовые политики `CiliumNetworkPolicy` из [`infra/base/network-policies/`](infra/base/network-policies/README.md) применяются вместе с `kubectl --context agents-platform apply -k infra/clusters/minikube`. Проверить применённые политики:
+
+```powershell
+kubectl --context agents-platform get cnp -n agent-sandboxes
+```
+
+Ожидаемые политики:
+- `agent-sandboxes-base` — default-deny ingress/egress для всех подов в `agent-sandboxes`; разрешены только внутрикластерный DNS (`*.svc.cluster.local` через `kube-dns`) и `ControlPlane` (`app.kubernetes.io/name: control-plane`, порт `8080/TCP`) в `platform-control`.
+- `agent-sandboxes-proxy-default` — доступ подов с меткой `proxy-profile: default` строго к `sing-box` в `proxy-system` на порт `10801/TCP`.
+
+Быстрая проверка из тестового пода с меткой `proxy-profile=default` (прямой интернет, прямой DNS `8.8.8.8:53`, внешний DNS через `kube-dns`, `kubernetes.default.svc` и `169.254.169.254` должны блокироваться, а резолв и запрос через `sing-box.proxy-system.svc:10801` — работать):
+
+```powershell
+kubectl --context agents-platform run net-test -n agent-sandboxes -l proxy-profile=default --image=curlimages/curl:8.12.1 --command -- sleep 3600
+kubectl --context agents-platform wait -n agent-sandboxes --for=condition=Ready pod/net-test --timeout=60s
+
+# Прямой выход в интернет -> должен быть заблокирован (exit code != 0)
+kubectl --context agents-platform exec -n agent-sandboxes net-test -- curl -fsS --max-time 3 https://ifconfig.me
+
+# Резолв внешнего домена -> должен быть заблокирован; sing-box.proxy-system.svc.cluster.local -> работает
+kubectl --context agents-platform exec -n agent-sandboxes net-test -- sh -c "nslookup -timeout=2 example.com; echo external_dns=\$?"
+kubectl --context agents-platform exec -n agent-sandboxes net-test -- sh -c "nslookup -timeout=2 sing-box.proxy-system.svc.cluster.local; echo internal_dns=\$?"
+
+# Очистка
+kubectl --context agents-platform delete pod net-test -n agent-sandboxes --ignore-not-found
+```

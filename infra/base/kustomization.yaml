@@ -4,3 +4,4 @@ kind: Kustomization
 resources:
   - namespaces
   - proxy
+  - network-policies
