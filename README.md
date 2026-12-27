@@ -37,16 +37,16 @@ dotnet build AgentsPlatform.sln
 
 Используем `--network-plugin=cni --cni=false` вместо встроенного `--cni=cilium`, чтобы гарантированно установить нужную версию Cilium с рабочей фильтрацией `CiliumNetworkPolicy`.
 
-Для **Docker Desktop + WSL2** (рекомендуется):
+Для **Docker Desktop + WSL2** (рекомендуется; указываем `--container-runtime=docker`, так как с дефолтным `containerd` в Minikube 1.39+ `--cni=false` завершается с ошибкой `MK_USAGE`):
 
 ```powershell
-minikube start --driver=docker --network-plugin=cni --cni=false --cpus=4 --memory=6144
+minikube start --profile agents-platform --driver=docker --container-runtime=docker --network-plugin=cni --cni=false --cpus=4 --memory=6144
 ```
 
 Для **Hyper-V**:
 
 ```powershell
-minikube start --driver=hyperv --network-plugin=cni --cni=false --cpus=4 --memory=6144
+minikube start --profile agents-platform --driver=hyperv --container-runtime=docker --network-plugin=cni --cni=false --cpus=4 --memory=6144
 ```
 
 ### 2. Установка Cilium (зафиксированная версия)

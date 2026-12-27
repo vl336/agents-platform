@@ -4,7 +4,7 @@
 
 ---
 
-## T1.1 — Кластер Minikube с Cilium и три неймспейса
+## T1.1 — Кластер Minikube с Cilium и три неймспейса `[Выполнено]`
 
 - **Цель:** Поднять воспроизводимый локальный кластер с реально работающими `CiliumNetworkPolicy` и разделить его на 3 изолированные зоны.
 - **Зависимости:** `T0.2`.
@@ -13,9 +13,9 @@
   - Создаём в `infra/base/namespaces/` манифесты для `platform-control`, `proxy-system`, `agent-sandboxes`.
   - Настраиваем базовый `kustomization.yaml` в `infra/base/` и оверлей `infra/clusters/minikube/`.
 - **DoD:**
-  - [ ] Minikube поднимается по инструкции из `README.md`, `cilium status --wait` завершается успешно.
-  - [ ] `kubectl apply -k infra/clusters/minikube` создаёт все 3 неймспейса без ошибок.
-  - [ ] Тестовая `CiliumNetworkPolicy` реально применяется и фильтрует трафик (проверено, что политики не игнорируются CNI).
+  - [x] Minikube поднимается по инструкции из `README.md`, `cilium status --wait` завершается успешно.
+  - [x] `kubectl apply -k infra/clusters/minikube` создаёт все 3 неймспейса без ошибок.
+  - [x] Тестовая `CiliumNetworkPolicy` реально применяется и фильтрует трафик (проверено, что политики не игнорируются CNI).
 
 ---
 
