@@ -1,3 +1,4 @@
+using System.Net;
 using Microsoft.AspNetCore.SignalR.Client;
 using PodRunner.Client;
 using Shared.Protocol;
@@ -12,7 +13,7 @@ public sealed class RunnerReconnectPolicyTests
         var delays = ProtocolConstants.ReconnectDelaysSeconds
             .Select(s => TimeSpan.FromSeconds(s))
             .ToArray();
-        var policy = new RunnerReconnectPolicy(delays, () => false);
+        var policy = new RunnerReconnectPolicy(delays, _ => false);
 
         var actual = Enumerable.Range(0, 8)
             .Select(i => policy.NextRetryDelay(new RetryContext { PreviousRetryCount = i }))
@@ -36,11 +37,27 @@ public sealed class RunnerReconnectPolicyTests
     public void NextRetryDelay_WhenShouldStopIsTrue_ReturnsNull()
     {
         var stopped = false;
-        var policy = new RunnerReconnectPolicy([TimeSpan.FromSeconds(1)], () => stopped);
+        var policy = new RunnerReconnectPolicy([TimeSpan.FromSeconds(1)], _ => stopped);
 
         Assert.Equal(TimeSpan.FromSeconds(1), policy.NextRetryDelay(new RetryContext { PreviousRetryCount = 0 }));
 
         stopped = true;
         Assert.Null(policy.NextRetryDelay(new RetryContext { PreviousRetryCount = 1 }));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    public void NextRetryDelay_WhenAuthFailureInRetryReason_ReturnsNull(HttpStatusCode statusCode)
+    {
+        var policy = new RunnerReconnectPolicy(
+            [TimeSpan.FromSeconds(1)],
+            ctx => RunnerChannelClient.IsAuthFailure(ctx.RetryReason));
+
+        var authEx = new HttpRequestException("Auth failed", null, statusCode);
+        var wrapped = new AggregateException(authEx);
+
+        Assert.Null(policy.NextRetryDelay(new RetryContext { PreviousRetryCount = 0, RetryReason = authEx }));
+        Assert.Null(policy.NextRetryDelay(new RetryContext { PreviousRetryCount = 0, RetryReason = wrapped }));
     }
 }

@@ -55,6 +55,31 @@ public sealed class ChildProcessEnvironmentTests
     }
 
     [Fact]
+    public void Build_CaseInsensitiveAndTrimmedForbiddenKeys_AreBlocked()
+    {
+        var parentEnv = new Dictionary<string, string?>
+        {
+            ["runner_auth_token"] = "lower-secret",
+            [" RUNNER_AUTH_TOKEN "] = "spaced-secret",
+            ["PATH"] = "/usr/bin"
+        };
+
+        var result = ChildProcessEnvironment.Build(parentEnvironment: parentEnv);
+        Assert.Single(result);
+        Assert.Equal("/usr/bin", result["PATH"]);
+
+        Assert.Throws<ArgumentException>(() =>
+            ChildProcessEnvironment.Build(
+                parentEnvironment: new Dictionary<string, string?>(),
+                extraVariables: new Dictionary<string, string> { [" runner_auth_token "] = "leaked" }));
+
+        Assert.Throws<ArgumentException>(() =>
+            ChildProcessEnvironment.Build(
+                parentEnvironment: new Dictionary<string, string?>(),
+                additionalAllowedKeys: ["Runner_Auth_Token"]));
+    }
+
+    [Fact]
     public async Task CreateStartInfo_RealChildProcess_DoesNotSeeRunnerAuthTokenInEnvironment()
     {
         var sentinelSecret = "test-secret-token-" + Guid.NewGuid().ToString("N");

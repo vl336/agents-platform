@@ -9,6 +9,8 @@ public interface IRunnerChannelClient : IAsyncDisposable
 
     CancellationToken CancellationRequestedToken { get; }
 
+    string? CancellationReason { get; }
+
     RunStatus CurrentStatus { get; }
 
     bool IsConnected { get; }

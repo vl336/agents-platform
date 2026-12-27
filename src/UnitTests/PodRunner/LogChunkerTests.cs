@@ -54,4 +54,23 @@ public sealed class LogChunkerTests
         });
         Assert.Equal(text, string.Concat(chunks));
     }
+
+    [Fact]
+    public void Split_ThreeByteCharsAndUnpairedSurrogates_AtMinimumChunkSize_DoesNotLoopOrExceedLimit()
+    {
+        var text = "€€中文\uD800a\uDC00🚀";
+
+        var chunks = LogChunker.Split(text, maxChunkBytes: 4);
+
+        Assert.True(chunks.Count > 1);
+        Assert.All(chunks, chunk => Assert.True(Encoding.UTF8.GetByteCount(chunk) <= 4));
+        Assert.Equal(text, string.Concat(chunks));
+    }
+
+    [Fact]
+    public void Split_InvalidArguments_Throws()
+    {
+        Assert.Throws<ArgumentNullException>(() => LogChunker.Split(null!));
+        Assert.Throws<ArgumentOutOfRangeException>(() => LogChunker.Split("abc", maxChunkBytes: 3));
+    }
 }

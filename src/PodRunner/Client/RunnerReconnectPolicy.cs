@@ -4,17 +4,17 @@ namespace PodRunner.Client;
 
 internal sealed class RunnerReconnectPolicy(
     IReadOnlyList<TimeSpan> delays,
-    Func<bool> shouldStop) : IRetryPolicy
+    Func<RetryContext, bool> shouldStop) : IRetryPolicy
 {
     private readonly IReadOnlyList<TimeSpan> _delays = delays.Count > 0
         ? delays
         : throw new ArgumentException("Delays must not be empty.", nameof(delays));
 
-    private readonly Func<bool> _shouldStop = shouldStop ?? throw new ArgumentNullException(nameof(shouldStop));
+    private readonly Func<RetryContext, bool> _shouldStop = shouldStop ?? throw new ArgumentNullException(nameof(shouldStop));
 
     public TimeSpan? NextRetryDelay(RetryContext retryContext)
     {
-        if (_shouldStop())
+        if (_shouldStop(retryContext))
         {
             return null;
         }

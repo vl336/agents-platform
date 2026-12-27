@@ -33,7 +33,8 @@ public sealed class RunnerChannelClientTests
             ReconnectDelays = [TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(100)]
         };
 
-        await using var client = new RunnerChannelClient(options, NullLogger<RunnerChannelClient>.Instance);
+        var capturingLogger = new CapturingLogger<RunnerChannelClient>();
+        await using var client = new RunnerChannelClient(options, capturingLogger);
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
 
@@ -120,10 +121,118 @@ public sealed class RunnerChannelClientTests
         Assert.Equal(cancelCmd, receivedCancel);
         Assert.True(client.CancellationRequestedToken.IsCancellationRequested);
 
-        // 8. Complete run cleanly
+        // 8. Complete run cleanly & verify AuthCodeCommand.Code was never logged (ADR-002 §2)
         await client.SendCompletedAsync(RunOutcome.Cancelled, summary: "Cancelled cleanly", cancellationToken: cts.Token);
         Assert.Equal(RunStatus.Cancelled, client.CurrentStatus);
+        Assert.Equal("User requested cancel", client.CancellationReason);
         Assert.Contains(server.State.ReceivedEvents.OfType<RunCompletedEvent>(), e => e.Outcome == RunOutcome.Cancelled);
+        Assert.DoesNotContain(capturingLogger.Messages, m => m.Contains("SECRET-AUTH-CODE-123", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LogBufferOverflow_DuringDisconnect_DropsLogsBeforeSequenceAndEmitsTruncationMarker()
+    {
+        var runId = Guid.NewGuid();
+        const string token = "runner-token-overflow";
+
+        await using var server = await TestSignalRServer.StartAsync(token);
+        var options = new RunnerChannelOptions
+        {
+            ControlPlaneUrl = server.BaseUri,
+            RunId = runId,
+            PodName = "agent-pod-overflow",
+            AuthToken = token,
+            MaxPendingEvents = 3,
+            HeartbeatInterval = TimeSpan.FromSeconds(30),
+            ReconnectDelays = [TimeSpan.FromMilliseconds(150)]
+        };
+
+        await using var client = new RunnerChannelClient(options, NullLogger<RunnerChannelClient>.Instance);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+
+        await client.ConnectAndReportReadyAsync(cts.Token);
+
+        // Force disconnect and flood logs beyond MaxPendingEvents (3)
+        server.State.AbortActiveConnection();
+        await WaitUntilAsync(() => !client.IsConnected, cts.Token);
+
+        for (var i = 0; i < 10; i++)
+        {
+            await client.SendLogAsync(RunLogLevel.Info, RunLogSource.Harness, $"log-{i}", cts.Token);
+        }
+
+        // Wait for reconnect + flush + truncation marker + completion
+        await client.SendCompletedAsync(RunOutcome.Completed, summary: "done", cancellationToken: cts.Token);
+
+        var events = server.State.ReceivedEvents;
+        var sequences = events.Select(e => e.Sequence).ToArray();
+        Assert.Equal(Enumerable.Range(1, sequences.Length).Select(i => (long)i).ToArray(), sequences);
+        Assert.Contains(
+            events.OfType<RunLogEvent>(),
+            e => e.Level == RunLogLevel.Warning && e.Text.Contains("truncated", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task UnrecoverableSequenceGap_FailsPendingEventsWithoutTightLoop()
+    {
+        var runId = Guid.NewGuid();
+        const string token = "runner-token-gap";
+
+        await using var server = await TestSignalRServer.StartAsync(token);
+        var options = new RunnerChannelOptions
+        {
+            ControlPlaneUrl = server.BaseUri,
+            RunId = runId,
+            PodName = "agent-pod-gap",
+            AuthToken = token,
+            HeartbeatInterval = TimeSpan.FromSeconds(30)
+        };
+
+        await using var client = new RunnerChannelClient(options, NullLogger<RunnerChannelClient>.Instance);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        await client.ConnectAndReportReadyAsync(cts.Token);
+
+        // Simulate server reporting an unrecoverable SequenceGap on the next event
+        server.State.ForceSequenceGapOnNextEvent = true;
+
+        var ex = await Assert.ThrowsAsync<RunnerProtocolException>(
+            () => client.SendCompletedAsync(RunOutcome.Completed, cancellationToken: cts.Token));
+
+        Assert.Equal(EventRejectCode.SequenceGap, ex.RejectCode);
+    }
+
+    [Fact]
+    public async Task Reconnect_WithRevokedToken401_StopsReconnectingAndFailsPending()
+    {
+        var runId = Guid.NewGuid();
+        const string token = "runner-token-revoked";
+
+        await using var server = await TestSignalRServer.StartAsync(token);
+        var options = new RunnerChannelOptions
+        {
+            ControlPlaneUrl = server.BaseUri,
+            RunId = runId,
+            PodName = "agent-pod-401",
+            AuthToken = token,
+            HeartbeatInterval = TimeSpan.FromSeconds(30),
+            ReconnectDelays = [TimeSpan.FromMilliseconds(50)]
+        };
+
+        await using var client = new RunnerChannelClient(options, NullLogger<RunnerChannelClient>.Instance);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        await client.ConnectAndReportReadyAsync(cts.Token);
+
+        // Revoke token on server and drop connection -> reconnect gets 401 and must stop
+        server.State.ValidTokens.Clear();
+        server.State.AbortActiveConnection();
+
+        await WaitUntilAsync(() => !client.IsConnected, cts.Token);
+        await Task.Delay(300, cts.Token);
+
+        Assert.False(client.IsConnected);
+        Assert.Equal(1, server.State.ConnectionCount);
     }
 
     [Fact]
@@ -144,7 +253,8 @@ public sealed class RunnerChannelClientTests
             ProtocolVersion = "2.0"
         };
 
-        await using var client = new RunnerChannelClient(options, NullLogger<RunnerChannelClient>.Instance);
+        var capturingLogger = new CapturingLogger<RunnerChannelClient>();
+        await using var client = new RunnerChannelClient(options, capturingLogger);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 
         var ex = await Assert.ThrowsAsync<RunnerProtocolException>(() => client.ConnectAndReportReadyAsync(cts.Token));
@@ -177,7 +287,8 @@ public sealed class RunnerChannelClientTests
             ReconnectDelays = [TimeSpan.FromMilliseconds(50)]
         };
 
-        await using var client = new RunnerChannelClient(options, NullLogger<RunnerChannelClient>.Instance);
+        var capturingLogger = new CapturingLogger<RunnerChannelClient>();
+        await using var client = new RunnerChannelClient(options, capturingLogger);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 
         await client.ConnectAndReportReadyAsync(cts.Token);
@@ -214,6 +325,7 @@ public sealed class RunnerChannelClientTests
         public ConcurrentQueue<CommandAck> CommandAcks { get; } = new();
         public int ConnectionCount;
         public EventRejectCode? RejectPodReadyWith { get; set; }
+        public bool ForceSequenceGapOnNextEvent { get; set; }
         public HeartbeatAck? NextHeartbeatAck { get; set; }
 
         public IReadOnlyList<IRunnerEvent> ReceivedEvents
@@ -253,6 +365,12 @@ public sealed class RunnerChannelClientTests
                 if (evt is PodReadyEvent && RejectPodReadyWith is { } rejectCode)
                 {
                     return new EventAck(evt.EventId, evt.Sequence, Accepted: false, Duplicate: false, _lastCommittedSequence, rejectCode, "Rejected by test server");
+                }
+
+                if (ForceSequenceGapOnNextEvent)
+                {
+                    ForceSequenceGapOnNextEvent = false;
+                    return new EventAck(evt.EventId, evt.Sequence, Accepted: false, Duplicate: false, 0, EventRejectCode.SequenceGap, "Simulated unrecoverable gap");
                 }
 
                 if (evt.Sequence > _lastCommittedSequence + 1)
@@ -393,6 +511,25 @@ public sealed class RunnerChannelClientTests
         {
             await _app.StopAsync();
             await _app.DisposeAsync();
+        }
+    }
+
+    private sealed class CapturingLogger<T> : ILogger<T>
+    {
+        public ConcurrentBag<string> Messages { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            Messages.Add(formatter(state, exception));
         }
     }
 }

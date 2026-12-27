@@ -32,58 +32,90 @@ using var loggerFactory = LoggerFactory.Create(builder =>
 var logger = loggerFactory.CreateLogger("PodRunner");
 
 using var shutdownCts = new CancellationTokenSource();
-Console.CancelKeyPress += (_, e) =>
+ConsoleCancelEventHandler cancelKeyHandler = (_, e) =>
 {
     e.Cancel = true;
-    shutdownCts.Cancel();
+    try
+    {
+        shutdownCts.Cancel();
+    }
+    catch (ObjectDisposedException)
+    {
+        // Process already exiting.
+    }
 };
-AppDomain.CurrentDomain.ProcessExit += (_, _) => shutdownCts.Cancel();
-
-var options = new RunnerChannelOptions
+EventHandler processExitHandler = (_, _) =>
 {
-    ControlPlaneUrl = controlPlaneUrl,
-    RunId = runId,
-    PodName = podName,
-    AuthToken = authToken
+    try
+    {
+        shutdownCts.Cancel();
+    }
+    catch (ObjectDisposedException)
+    {
+        // Process already exiting.
+    }
 };
 
-await using var client = new RunnerChannelClient(
-    options,
-    loggerFactory.CreateLogger<RunnerChannelClient>());
+Console.CancelKeyPress += cancelKeyHandler;
+AppDomain.CurrentDomain.ProcessExit += processExitHandler;
 
 try
 {
-    await client.ConnectAndReportReadyAsync(shutdownCts.Token);
-    logger.LogInformation("PodRunner ready for run {RunId}; waiting for commands", runId);
-
-    using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
-        shutdownCts.Token,
-        client.CancellationRequestedToken);
-
-    await foreach (var command in client.Commands.ReadAllAsync(linkedCts.Token))
+    var options = new RunnerChannelOptions
     {
-        if (command is CancelTaskCommand cancel)
-        {
-            logger.LogInformation("Run {RunId} cancelled: {Reason}", runId, cancel.Reason);
-            await client.SendCompletedAsync(RunOutcome.Cancelled, summary: cancel.Reason, cancellationToken: CancellationToken.None);
-            break;
-        }
-    }
+        ControlPlaneUrl = controlPlaneUrl,
+        RunId = runId,
+        PodName = podName,
+        AuthToken = authToken
+    };
 
-    return 0;
+    await using var client = new RunnerChannelClient(
+        options,
+        loggerFactory.CreateLogger<RunnerChannelClient>());
+
+    try
+    {
+        await client.ConnectAndReportReadyAsync(shutdownCts.Token);
+        logger.LogInformation("PodRunner ready for run {RunId}; waiting for commands", runId);
+
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
+            shutdownCts.Token,
+            client.CancellationRequestedToken);
+
+        await foreach (var command in client.Commands.ReadAllAsync(linkedCts.Token))
+        {
+            if (command is CancelTaskCommand cancel)
+            {
+                logger.LogInformation("Run {RunId} cancelled: {Reason}", runId, cancel.Reason);
+                using var completeCts = new CancellationTokenSource(TimeSpan.FromSeconds(ProtocolConstants.CancelGracePeriodSeconds));
+                await client.SendCompletedAsync(RunOutcome.Cancelled, summary: cancel.Reason, cancellationToken: completeCts.Token);
+                break;
+            }
+        }
+
+        return 0;
+    }
+    catch (OperationCanceledException) when (client.CancellationRequestedToken.IsCancellationRequested)
+    {
+        var reason = client.CancellationReason ?? "Cancelled by ControlPlane.";
+        logger.LogInformation("Run {RunId} cancelled: {Reason}", runId, reason);
+        using var completeCts = new CancellationTokenSource(TimeSpan.FromSeconds(ProtocolConstants.CancelGracePeriodSeconds));
+        await client.SendCompletedAsync(RunOutcome.Cancelled, summary: reason, cancellationToken: completeCts.Token);
+        return 0;
+    }
+    catch (OperationCanceledException)
+    {
+        logger.LogInformation("PodRunner shutting down for run {RunId}", runId);
+        return 0;
+    }
+    catch (RunnerProtocolException ex)
+    {
+        logger.LogError(ex, "Fatal protocol error ({RejectCode}) for run {RunId}", ex.RejectCode, runId);
+        return 1;
+    }
 }
-catch (OperationCanceledException) when (client.CancellationRequestedToken.IsCancellationRequested)
+finally
 {
-    await client.SendCompletedAsync(RunOutcome.Cancelled, summary: "Cancelled by ControlPlane.", cancellationToken: CancellationToken.None);
-    return 0;
-}
-catch (OperationCanceledException)
-{
-    logger.LogInformation("PodRunner shutting down for run {RunId}", runId);
-    return 0;
-}
-catch (RunnerProtocolException ex)
-{
-    logger.LogError(ex, "Fatal protocol error ({RejectCode}) for run {RunId}", ex.RejectCode, runId);
-    return 1;
+    Console.CancelKeyPress -= cancelKeyHandler;
+    AppDomain.CurrentDomain.ProcessExit -= processExitHandler;
 }

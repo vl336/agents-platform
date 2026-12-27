@@ -92,14 +92,15 @@ public static class ChildProcessEnvironment
                     continue;
                 }
 
-                if (ForbiddenKeys.Contains(key))
+                var trimmed = key.Trim();
+                if (ForbiddenKeys.Contains(trimmed))
                 {
                     throw new ArgumentException(
-                        $"Environment variable '{key}' is forbidden from being exposed to child processes.",
+                        $"Environment variable '{trimmed}' is forbidden from being exposed to child processes.",
                         nameof(additionalAllowedKeys));
                 }
 
-                allowedKeys.Add(key);
+                allowedKeys.Add(trimmed);
             }
         }
 
@@ -108,7 +109,7 @@ public static class ChildProcessEnvironment
 
         foreach (var (key, value) in source)
         {
-            if (value is null || ForbiddenKeys.Contains(key) || !allowedKeys.Contains(key))
+            if (value is null || ForbiddenKeys.Contains(key.Trim()) || !allowedKeys.Contains(key))
             {
                 continue;
             }
@@ -120,19 +121,20 @@ public static class ChildProcessEnvironment
         {
             foreach (var (key, value) in extraVariables)
             {
-                if (string.IsNullOrWhiteSpace(key))
+                if (string.IsNullOrWhiteSpace(key) || value is null)
                 {
                     continue;
                 }
 
-                if (ForbiddenKeys.Contains(key))
+                var trimmed = key.Trim();
+                if (ForbiddenKeys.Contains(trimmed))
                 {
                     throw new ArgumentException(
-                        $"Environment variable '{key}' is forbidden from being exposed to child processes.",
+                        $"Environment variable '{trimmed}' is forbidden from being exposed to child processes.",
                         nameof(extraVariables));
                 }
 
-                result[key] = value;
+                result[trimmed] = value;
             }
         }
 
