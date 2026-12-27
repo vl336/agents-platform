@@ -43,6 +43,12 @@ public sealed class RunOrchestrator(
         ArgumentNullException.ThrowIfNull(command);
 
         string? cancelReason = null;
+        var terminalReported = false;
+
+        // Link CancellationRequestedToken up front so CancelTaskCommand aborts VerifyingProxy and PreparingWorkspace too.
+        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            _channelClient.CancellationRequestedToken);
 
         try
         {
@@ -58,6 +64,7 @@ public sealed class RunOrchestrator(
                     var harness = _harnessFactory.Resolve(cmd.HarnessType);
                     if (harness is null)
                     {
+                        terminalReported = true;
                         return await ReportFailureAsync(
                             RunLogSource.Runner,
                             "UNSUPPORTED_HARNESS",
@@ -69,17 +76,20 @@ public sealed class RunOrchestrator(
                                   cmd.Options.TryGetValue("workspace.skipGit", out var skipRaw) &&
                                   string.Equals(skipRaw, "true", StringComparison.OrdinalIgnoreCase);
 
+                    // Always transition VerifyingProxy -> PreparingWorkspace per ADR-002 state machine.
+                    await _channelClient.SendStatusChangedAsync(
+                        RunStatus.PreparingWorkspace,
+                        skipGit
+                            ? "Skipping git preparation; ensuring workspace directory."
+                            : $"Preparing workspace for branch '{cmd.BranchName}'",
+                        ct).ConfigureAwait(false);
+
                     if (!skipGit)
                     {
                         if (_workspacePreparer is null)
                         {
                             throw new InvalidOperationException("GitWorkspacePreparer must be configured unless workspace.skipGit=true.");
                         }
-
-                        await _channelClient.SendStatusChangedAsync(
-                            RunStatus.PreparingWorkspace,
-                            $"Preparing workspace for branch '{cmd.BranchName}'",
-                            ct).ConfigureAwait(false);
 
                         var prepResult = await _workspacePreparer.PrepareAsync(
                             new WorkspacePrepareRequest(
@@ -92,6 +102,7 @@ public sealed class RunOrchestrator(
 
                         if (!prepResult.Succeeded)
                         {
+                            terminalReported = true;
                             return await ReportFailureAsync(
                                 RunLogSource.Git,
                                 prepResult.ErrorCode ?? "WORKSPACE_PREPARE_FAILED",
@@ -125,9 +136,6 @@ public sealed class RunOrchestrator(
                         _loggerFactory.CreateLogger<RunnerInteractiveAuthHandler>());
                     var eventSink = new RunnerHarnessEventSink(_channelClient);
 
-                    using var runCts = CancellationTokenSource.CreateLinkedTokenSource(
-                        ct,
-                        _channelClient.CancellationRequestedToken);
                     using var pumpCts = new CancellationTokenSource();
 
                     var pumpTask = PumpCommandsAsync(
@@ -153,7 +161,7 @@ public sealed class RunOrchestrator(
                             AuthHandler: authHandler,
                             Events: eventSink);
 
-                        result = await harness.RunAsync(harnessContext, runCts.Token).ConfigureAwait(false);
+                        result = await harness.RunAsync(harnessContext, ct).ConfigureAwait(false);
                     }
                     finally
                     {
@@ -170,7 +178,19 @@ public sealed class RunOrchestrator(
                         }
                     }
 
+                    terminalReported = true;
                     using var reportCts = CreateGraceCts();
+
+                    if (result.Outcome == RunOutcome.Cancelled &&
+                        _channelClient.CurrentStatus != RunStatus.Starting &&
+                        !_channelClient.CurrentStatus.IsTerminal())
+                    {
+                        await _channelClient.SendStatusChangedAsync(
+                            RunStatus.Cancelling,
+                            result.Summary ?? "Cancelled.",
+                            reportCts.Token).ConfigureAwait(false);
+                    }
+
                     await _channelClient.SendCompletedAsync(
                         result.Outcome,
                         summary: result.Summary,
@@ -180,37 +200,47 @@ public sealed class RunOrchestrator(
 
                     return result.Outcome;
                 },
-                cancellationToken).ConfigureAwait(false);
+                runCts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (_channelClient.CancellationRequestedToken.IsCancellationRequested || cancelReason is not null)
         {
             var reason = cancelReason ?? _channelClient.CancellationReason ?? "Cancelled by ControlPlane.";
             _logger.LogInformation("Run {RunId} cancelled: {Reason}", command.RunId, reason);
 
-            using var reportCts = CreateGraceCts();
-            if (_channelClient.CurrentStatus != RunStatus.Starting && !_channelClient.CurrentStatus.IsTerminal())
+            if (!terminalReported && !_channelClient.CurrentStatus.IsTerminal())
             {
-                await _channelClient.SendStatusChangedAsync(
-                    RunStatus.Cancelling,
-                    reason,
-                    reportCts.Token).ConfigureAwait(false);
-            }
+                terminalReported = true;
+                using var reportCts = CreateGraceCts();
+                if (_channelClient.CurrentStatus != RunStatus.Starting)
+                {
+                    await _channelClient.SendStatusChangedAsync(
+                        RunStatus.Cancelling,
+                        reason,
+                        reportCts.Token).ConfigureAwait(false);
+                }
 
-            await _channelClient.SendCompletedAsync(
-                RunOutcome.Cancelled,
-                summary: reason,
-                cancellationToken: reportCts.Token).ConfigureAwait(false);
+                await _channelClient.SendCompletedAsync(
+                    RunOutcome.Cancelled,
+                    summary: reason,
+                    cancellationToken: reportCts.Token).ConfigureAwait(false);
+            }
 
             return RunOutcome.Cancelled;
         }
         catch (TimeoutException ex)
         {
             _logger.LogWarning(ex, "Run {RunId} timed out", command.RunId);
-            return await ReportFailureAsync(
-                RunLogSource.Harness,
-                "RUN_TIMEOUT",
-                ex.Message,
-                RunOutcome.TimedOut).ConfigureAwait(false);
+            if (!terminalReported && !_channelClient.CurrentStatus.IsTerminal())
+            {
+                terminalReported = true;
+                return await ReportFailureAsync(
+                    RunLogSource.Harness,
+                    "RUN_TIMEOUT",
+                    ex.Message,
+                    RunOutcome.TimedOut).ConfigureAwait(false);
+            }
+
+            return RunOutcome.TimedOut;
         }
         catch (RunnerProtocolException)
         {
@@ -223,11 +253,17 @@ public sealed class RunOrchestrator(
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unhandled exception during run {RunId}", command.RunId);
-            return await ReportFailureAsync(
-                RunLogSource.Harness,
-                "HARNESS_EXCEPTION",
-                ex.Message,
-                RunOutcome.Failed).ConfigureAwait(false);
+            if (!terminalReported && !_channelClient.CurrentStatus.IsTerminal())
+            {
+                terminalReported = true;
+                return await ReportFailureAsync(
+                    RunLogSource.Harness,
+                    "HARNESS_EXCEPTION",
+                    ex.Message,
+                    RunOutcome.Failed).ConfigureAwait(false);
+            }
+
+            return RunOutcome.Failed;
         }
     }
 

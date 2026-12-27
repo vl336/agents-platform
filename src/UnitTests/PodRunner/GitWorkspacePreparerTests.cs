@@ -25,7 +25,12 @@ public sealed class GitWorkspacePreparerTests : IDisposable
     [InlineData("")]
     [InlineData("   ")]
     [InlineData("--upload-pack=evil")]
-    public async Task PrepareAsync_InvalidRepositoryUrl_FailsValidation(string repoUrl)
+    [InlineData("ssh://git@github.com/vl336/agents-platform.git")]
+    [InlineData("git://github.com/vl336/agents-platform.git")]
+    [InlineData("file:///tmp/repo.git")]
+    [InlineData("git@github.com:vl336/agents-platform.git")]
+    [InlineData("/local/path/repo")]
+    public async Task PrepareAsync_InvalidOrNonHttpRepositoryUrl_FailsValidation(string repoUrl)
     {
         var preparer = new GitWorkspacePreparer(NullLogger<GitWorkspacePreparer>.Instance);
         var result = await preparer.PrepareAsync(new WorkspacePrepareRequest(
@@ -40,10 +45,15 @@ public sealed class GitWorkspacePreparerTests : IDisposable
 
     [Theory]
     [InlineData("")]
+    [InlineData("@")]
     [InlineData("-c")]
     [InlineData("feature..bad")]
     [InlineData("feature bad")]
     [InlineData("feature:bad")]
+    [InlineData(".hidden")]
+    [InlineData("foo/.bar")]
+    [InlineData("main.lock")]
+    [InlineData("feature/sub.lock")]
     public async Task PrepareAsync_InvalidBranchName_FailsValidation(string branchName)
     {
         var preparer = new GitWorkspacePreparer(NullLogger<GitWorkspacePreparer>.Instance);
@@ -81,5 +91,26 @@ public sealed class GitWorkspacePreparerTests : IDisposable
         Assert.DoesNotContain("ghp_secret123", sanitized, StringComparison.Ordinal);
         Assert.DoesNotContain("user", sanitized, StringComparison.Ordinal);
         Assert.Contains("github.com/vl336/agents-platform.git", sanitized, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SanitizeLine_RedactsRepoAndProxyCredentials()
+    {
+        var line = "fatal: unable to access 'https://bot:ghp_topsecret@github.com/org/repo.git/': Failed to connect to proxy http://proxyuser:proxypass@sing-box:10801 (token ghp_topsecret)";
+        var sanitized = GitWorkspacePreparer.SanitizeLine(line, ["bot:ghp_topsecret", "ghp_topsecret", "proxypass"]);
+
+        Assert.DoesNotContain("ghp_topsecret", sanitized, StringComparison.Ordinal);
+        Assert.DoesNotContain("proxypass", sanitized, StringComparison.Ordinal);
+        Assert.DoesNotContain("proxyuser", sanitized, StringComparison.Ordinal);
+        Assert.Contains("github.com/org/repo.git", sanitized, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("https://github.com/vl336/agents-platform.git", "https://github.com/vl336/agents-platform", true)]
+    [InlineData("https://user:tok1@github.com/vl336/agents-platform.git/", "https://user:tok2@github.com/vl336/agents-platform.git", true)]
+    [InlineData("https://github.com/vl336/repo-a.git", "https://github.com/vl336/repo-b.git", false)]
+    public void AreEquivalentRepoUrls_HandlesDotGitSuffixAndCredentials(string left, string right, bool expected)
+    {
+        Assert.Equal(expected, GitWorkspacePreparer.AreEquivalentRepoUrls(left, right));
     }
 }

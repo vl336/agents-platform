@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 using PodRunner.Security;
 using Shared.Protocol;
@@ -35,16 +36,23 @@ public interface IGitWorkspacePreparer
 
 /// <summary>
 /// Prepares the git repository inside the pod's PVC workspace before launching a harness.
-/// Runs all git commands via <see cref="ChildProcessEnvironment"/> with the validated proxy
-/// environment so git traffic goes through sing-box and never sees RUNNER_AUTH_TOKEN.
+/// Enforces HTTP(S) transport and runs all git commands via <see cref="ChildProcessEnvironment"/>
+/// with the validated proxy environment so git traffic always goes through sing-box and never
+/// sees RUNNER_AUTH_TOKEN.
 /// </summary>
-public sealed class GitWorkspacePreparer(
+public sealed partial class GitWorkspacePreparer(
     ILogger<GitWorkspacePreparer> logger,
     TimeSpan? commandTimeout = null) : IGitWorkspacePreparer
 {
+    private const int MaxCapturedChars = 64 * 1024;
+    private static readonly TimeSpan KillWaitTimeout = TimeSpan.FromSeconds(2);
+
     private readonly ILogger<GitWorkspacePreparer> _logger =
         logger ?? throw new ArgumentNullException(nameof(logger));
     private readonly TimeSpan _commandTimeout = commandTimeout ?? TimeSpan.FromMinutes(5);
+
+    [GeneratedRegex(@"://[^/@\s]+@", RegexOptions.Compiled)]
+    private static partial Regex UrlCredentialsRegex();
 
     public async Task<WorkspacePrepareResult> PrepareAsync(
         WorkspacePrepareRequest request,
@@ -64,9 +72,14 @@ public sealed class GitWorkspacePreparer(
         }
 
         var repoUrl = request.RepositoryUrl.Trim();
-        if (repoUrl.StartsWith('-'))
+        if (repoUrl.StartsWith('-') ||
+            !Uri.TryCreate(repoUrl, UriKind.Absolute, out var parsedRepoUri) ||
+            (!string.Equals(parsedRepoUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
+             !string.Equals(parsedRepoUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)))
         {
-            return WorkspacePrepareResult.Fail("REPOSITORY_URL_INVALID", "RepositoryUrl must not start with '-'.");
+            return WorkspacePrepareResult.Fail(
+                "REPOSITORY_URL_INVALID",
+                "RepositoryUrl must be an absolute http:// or https:// URL so all git traffic routes through the HTTP proxy.");
         }
 
         if (string.IsNullOrWhiteSpace(request.BranchName))
@@ -85,6 +98,8 @@ public sealed class GitWorkspacePreparer(
         var workspaceDir = Path.GetFullPath(request.WorkspaceDirectory);
         var safeRepoUrl = SanitizeUrl(repoUrl);
         var gitEnv = BuildGitEnvironment(request.ProxyEnvironment);
+        var secretTokens = CollectSensitiveTokens(repoUrl, gitEnv);
+        var proxyConfigArgs = BuildProxyConfigArgs(gitEnv);
 
         Directory.CreateDirectory(workspaceDir);
 
@@ -99,6 +114,8 @@ public sealed class GitWorkspacePreparer(
                 safeRepoUrl,
                 branchName,
                 gitEnv,
+                proxyConfigArgs,
+                secretTokens,
                 logAsync,
                 cancellationToken).ConfigureAwait(false);
         }
@@ -109,6 +126,8 @@ public sealed class GitWorkspacePreparer(
             safeRepoUrl,
             branchName,
             gitEnv,
+            proxyConfigArgs,
+            secretTokens,
             logAsync,
             cancellationToken).ConfigureAwait(false);
     }
@@ -119,6 +138,8 @@ public sealed class GitWorkspacePreparer(
         string safeRepoUrl,
         string branchName,
         IReadOnlyDictionary<string, string> gitEnv,
+        IReadOnlyList<string> proxyConfigArgs,
+        IReadOnlyList<string> secretTokens,
         Func<RunLogLevel, string, CancellationToken, Task>? logAsync,
         CancellationToken cancellationToken)
     {
@@ -144,10 +165,10 @@ public sealed class GitWorkspacePreparer(
         {
             var clone = await RunGitAsync(
                 workspaceDir,
+                proxyConfigArgs,
                 ["clone", "--", repoUrl, "."],
                 gitEnv,
-                repoUrl,
-                safeRepoUrl,
+                secretTokens,
                 logAsync,
                 cancellationToken).ConfigureAwait(false);
 
@@ -161,32 +182,44 @@ public sealed class GitWorkspacePreparer(
         else
         {
             // PVC root contains ext4 'lost+found': initialize in place and fetch origin.
-            var init = await RunGitAsync(workspaceDir, ["init"], gitEnv, repoUrl, safeRepoUrl, logAsync, cancellationToken).ConfigureAwait(false);
+            // Clean up .git if any step fails before origin is fetched so retries do not see a broken repo.
+            var init = await RunGitAsync(workspaceDir, proxyConfigArgs, ["init"], gitEnv, secretTokens, logAsync, cancellationToken).ConfigureAwait(false);
             if (init.ExitCode != 0)
             {
+                TryDeleteDotGit(workspaceDir);
                 return WorkspacePrepareResult.Fail("GIT_INIT_FAILED", $"git init failed (exit {init.ExitCode}): {init.Summary}");
             }
 
-            var remoteAdd = await RunGitAsync(workspaceDir, ["remote", "add", "origin", "--", repoUrl], gitEnv, repoUrl, safeRepoUrl, logAsync, cancellationToken).ConfigureAwait(false);
-            if (remoteAdd.ExitCode != 0)
+            try
             {
-                return WorkspacePrepareResult.Fail("GIT_REMOTE_FAILED", $"git remote add origin failed (exit {remoteAdd.ExitCode}): {remoteAdd.Summary}");
-            }
+                var remoteAdd = await RunGitAsync(workspaceDir, proxyConfigArgs, ["remote", "add", "origin", "--", repoUrl], gitEnv, secretTokens, logAsync, cancellationToken).ConfigureAwait(false);
+                if (remoteAdd.ExitCode != 0)
+                {
+                    TryDeleteDotGit(workspaceDir);
+                    return WorkspacePrepareResult.Fail("GIT_REMOTE_FAILED", $"git remote add origin failed (exit {remoteAdd.ExitCode}): {remoteAdd.Summary}");
+                }
 
-            var fetch = await RunGitAsync(workspaceDir, ["fetch", "--prune", "origin"], gitEnv, repoUrl, safeRepoUrl, logAsync, cancellationToken).ConfigureAwait(false);
-            if (fetch.ExitCode != 0)
+                var fetch = await RunGitAsync(workspaceDir, proxyConfigArgs, ["fetch", "--prune", "origin"], gitEnv, secretTokens, logAsync, cancellationToken).ConfigureAwait(false);
+                if (fetch.ExitCode != 0)
+                {
+                    TryDeleteDotGit(workspaceDir);
+                    return WorkspacePrepareResult.Fail("GIT_FETCH_FAILED", $"git fetch origin failed (exit {fetch.ExitCode}): {fetch.Summary}");
+                }
+            }
+            catch
             {
-                return WorkspacePrepareResult.Fail("GIT_FETCH_FAILED", $"git fetch origin failed (exit {fetch.ExitCode}): {fetch.Summary}");
+                TryDeleteDotGit(workspaceDir);
+                throw;
             }
         }
 
         var checkoutResult = await EnsureBranchCheckedOutAsync(
             workspaceDir,
             branchName,
-            pullIfRemoteExists: false,
+            fastForwardFromOrigin: false,
             gitEnv,
-            repoUrl,
-            safeRepoUrl,
+            proxyConfigArgs,
+            secretTokens,
             logAsync,
             cancellationToken).ConfigureAwait(false);
 
@@ -210,6 +243,8 @@ public sealed class GitWorkspacePreparer(
         string safeRepoUrl,
         string branchName,
         IReadOnlyDictionary<string, string> gitEnv,
+        IReadOnlyList<string> proxyConfigArgs,
+        IReadOnlyList<string> secretTokens,
         Func<RunLogLevel, string, CancellationToken, Task>? logAsync,
         CancellationToken cancellationToken)
     {
@@ -221,10 +256,10 @@ public sealed class GitWorkspacePreparer(
 
         var remoteUrl = await RunGitAsync(
             workspaceDir,
+            proxyConfigArgs,
             ["remote", "get-url", "origin"],
             gitEnv,
-            repoUrl,
-            safeRepoUrl,
+            secretTokens,
             logAsync: null,
             cancellationToken).ConfigureAwait(false);
 
@@ -236,6 +271,8 @@ public sealed class GitWorkspacePreparer(
         }
 
         var existingOrigin = remoteUrl.StandardOutput.Trim();
+        var extendedSecrets = AppendSensitiveTokens(secretTokens, existingOrigin);
+
         if (!AreEquivalentRepoUrls(existingOrigin, repoUrl))
         {
             return WorkspacePrepareResult.Fail(
@@ -243,12 +280,32 @@ public sealed class GitWorkspacePreparer(
                 $"Workspace origin '{SanitizeUrl(existingOrigin)}' does not match requested repository '{safeRepoUrl}'.");
         }
 
+        if (!string.Equals(existingOrigin, repoUrl, StringComparison.Ordinal))
+        {
+            // Refresh origin URL when credentials rotated or .git suffix normalized.
+            var setUrl = await RunGitAsync(
+                workspaceDir,
+                proxyConfigArgs,
+                ["remote", "set-url", "origin", "--", repoUrl],
+                gitEnv,
+                extendedSecrets,
+                logAsync: null,
+                cancellationToken).ConfigureAwait(false);
+
+            if (setUrl.ExitCode != 0)
+            {
+                return WorkspacePrepareResult.Fail(
+                    "GIT_REMOTE_FAILED",
+                    $"Failed to update origin remote URL (exit {setUrl.ExitCode}): {setUrl.Summary}");
+            }
+        }
+
         var status = await RunGitAsync(
             workspaceDir,
+            proxyConfigArgs,
             ["status", "--short", "--branch"],
             gitEnv,
-            repoUrl,
-            safeRepoUrl,
+            extendedSecrets,
             logAsync,
             cancellationToken).ConfigureAwait(false);
 
@@ -261,10 +318,10 @@ public sealed class GitWorkspacePreparer(
 
         var fetch = await RunGitAsync(
             workspaceDir,
+            proxyConfigArgs,
             ["fetch", "--prune", "origin"],
             gitEnv,
-            repoUrl,
-            safeRepoUrl,
+            extendedSecrets,
             logAsync,
             cancellationToken).ConfigureAwait(false);
 
@@ -278,10 +335,10 @@ public sealed class GitWorkspacePreparer(
         var checkoutResult = await EnsureBranchCheckedOutAsync(
             workspaceDir,
             branchName,
-            pullIfRemoteExists: true,
+            fastForwardFromOrigin: true,
             gitEnv,
-            repoUrl,
-            safeRepoUrl,
+            proxyConfigArgs,
+            extendedSecrets,
             logAsync,
             cancellationToken).ConfigureAwait(false);
 
@@ -302,52 +359,53 @@ public sealed class GitWorkspacePreparer(
     private async Task<WorkspacePrepareResult> EnsureBranchCheckedOutAsync(
         string workspaceDir,
         string branchName,
-        bool pullIfRemoteExists,
+        bool fastForwardFromOrigin,
         IReadOnlyDictionary<string, string> gitEnv,
-        string repoUrl,
-        string safeRepoUrl,
+        IReadOnlyList<string> proxyConfigArgs,
+        IReadOnlyList<string> secretTokens,
         Func<RunLogLevel, string, CancellationToken, Task>? logAsync,
         CancellationToken cancellationToken)
     {
-        var hasLocalBranch = await RefExistsAsync(workspaceDir, $"refs/heads/{branchName}", gitEnv, repoUrl, safeRepoUrl, cancellationToken)
+        var hasLocalBranch = await RefExistsAsync(workspaceDir, $"refs/heads/{branchName}", gitEnv, proxyConfigArgs, secretTokens, cancellationToken)
             .ConfigureAwait(false);
-        var hasRemoteBranch = await RefExistsAsync(workspaceDir, $"refs/remotes/origin/{branchName}", gitEnv, repoUrl, safeRepoUrl, cancellationToken)
+        var hasRemoteBranch = await RefExistsAsync(workspaceDir, $"refs/remotes/origin/{branchName}", gitEnv, proxyConfigArgs, secretTokens, cancellationToken)
             .ConfigureAwait(false);
 
         if (hasLocalBranch)
         {
-            var checkout = await RunGitAsync(
+            var switchCmd = await RunGitAsync(
                 workspaceDir,
-                ["checkout", branchName],
+                proxyConfigArgs,
+                ["switch", branchName],
                 gitEnv,
-                repoUrl,
-                safeRepoUrl,
+                secretTokens,
                 logAsync,
                 cancellationToken).ConfigureAwait(false);
 
-            if (checkout.ExitCode != 0)
+            if (switchCmd.ExitCode != 0)
             {
                 return WorkspacePrepareResult.Fail(
                     "GIT_CHECKOUT_FAILED",
-                    $"git checkout '{branchName}' failed (exit {checkout.ExitCode}): {checkout.Summary}");
+                    $"git switch '{branchName}' failed (exit {switchCmd.ExitCode}): {switchCmd.Summary}");
             }
 
-            if (pullIfRemoteExists && hasRemoteBranch)
+            if (fastForwardFromOrigin && hasRemoteBranch)
             {
-                var pull = await RunGitAsync(
+                // Use the already-fetched remote ref instead of issuing a second network round-trip.
+                var merge = await RunGitAsync(
                     workspaceDir,
-                    ["pull", "--ff-only", "origin", branchName],
+                    proxyConfigArgs,
+                    ["merge", "--ff-only", $"refs/remotes/origin/{branchName}"],
                     gitEnv,
-                    repoUrl,
-                    safeRepoUrl,
+                    secretTokens,
                     logAsync,
                     cancellationToken).ConfigureAwait(false);
 
-                if (pull.ExitCode != 0)
+                if (merge.ExitCode != 0)
                 {
                     return WorkspacePrepareResult.Fail(
                         "GIT_PULL_FAILED",
-                        $"git pull --ff-only origin '{branchName}' failed (exit {pull.ExitCode}): {pull.Summary}");
+                        $"git merge --ff-only 'origin/{branchName}' failed (exit {merge.ExitCode}): {merge.Summary}");
                 }
             }
 
@@ -356,20 +414,20 @@ public sealed class GitWorkspacePreparer(
 
         if (hasRemoteBranch)
         {
-            var checkoutTrack = await RunGitAsync(
+            var switchTrack = await RunGitAsync(
                 workspaceDir,
-                ["checkout", "-B", branchName, "--track", $"origin/{branchName}"],
+                proxyConfigArgs,
+                ["switch", "-C", branchName, "--track", $"origin/{branchName}"],
                 gitEnv,
-                repoUrl,
-                safeRepoUrl,
+                secretTokens,
                 logAsync,
                 cancellationToken).ConfigureAwait(false);
 
-            if (checkoutTrack.ExitCode != 0)
+            if (switchTrack.ExitCode != 0)
             {
                 return WorkspacePrepareResult.Fail(
                     "GIT_CHECKOUT_FAILED",
-                    $"git checkout -B '{branchName}' --track 'origin/{branchName}' failed (exit {checkoutTrack.ExitCode}): {checkoutTrack.Summary}");
+                    $"git switch -C '{branchName}' --track 'origin/{branchName}' failed (exit {switchTrack.ExitCode}): {switchTrack.Summary}");
             }
 
             return WorkspacePrepareResult.Ok(wasCloned: false);
@@ -377,13 +435,13 @@ public sealed class GitWorkspacePreparer(
 
         // Branch does not exist yet locally or on origin: create a new local branch.
         // If HEAD is unborn (e.g. git init + fetch on a PVC with lost+found), base it on origin's default branch.
-        var hasHead = await RefExistsAsync(workspaceDir, "HEAD", gitEnv, repoUrl, safeRepoUrl, cancellationToken)
+        var hasHead = await RefExistsAsync(workspaceDir, "HEAD", gitEnv, proxyConfigArgs, secretTokens, cancellationToken)
             .ConfigureAwait(false);
 
-        List<string> createArgs = ["checkout", "-b", branchName];
+        List<string> createArgs = ["switch", "-c", branchName];
         if (!hasHead)
         {
-            var startPoint = await ResolveDefaultOriginRefAsync(workspaceDir, gitEnv, repoUrl, safeRepoUrl, cancellationToken)
+            var startPoint = await ResolveDefaultOriginRefAsync(workspaceDir, gitEnv, proxyConfigArgs, secretTokens, cancellationToken)
                 .ConfigureAwait(false);
             if (startPoint is not null)
             {
@@ -394,10 +452,10 @@ public sealed class GitWorkspacePreparer(
 
         var createBranch = await RunGitAsync(
             workspaceDir,
+            proxyConfigArgs,
             createArgs,
             gitEnv,
-            repoUrl,
-            safeRepoUrl,
+            secretTokens,
             logAsync,
             cancellationToken).ConfigureAwait(false);
 
@@ -405,7 +463,7 @@ public sealed class GitWorkspacePreparer(
         {
             return WorkspacePrepareResult.Fail(
                 "GIT_CHECKOUT_FAILED",
-                $"git checkout -b '{branchName}' failed (exit {createBranch.ExitCode}): {createBranch.Summary}");
+                $"git switch -c '{branchName}' failed (exit {createBranch.ExitCode}): {createBranch.Summary}");
         }
 
         return WorkspacePrepareResult.Ok(wasCloned: false);
@@ -414,33 +472,32 @@ public sealed class GitWorkspacePreparer(
     private async Task<string?> ResolveDefaultOriginRefAsync(
         string workspaceDir,
         IReadOnlyDictionary<string, string> gitEnv,
-        string repoUrl,
-        string safeRepoUrl,
+        IReadOnlyList<string> proxyConfigArgs,
+        IReadOnlyList<string> secretTokens,
         CancellationToken cancellationToken)
     {
-        if (await RefExistsAsync(workspaceDir, "refs/remotes/origin/HEAD", gitEnv, repoUrl, safeRepoUrl, cancellationToken).ConfigureAwait(false))
+        if (await RefExistsAsync(workspaceDir, "refs/remotes/origin/HEAD", gitEnv, proxyConfigArgs, secretTokens, cancellationToken).ConfigureAwait(false))
         {
             return "origin/HEAD";
         }
 
-        // Ask git to resolve remote HEAD automatically (creates refs/remotes/origin/HEAD when supported).
         await RunGitAsync(
             workspaceDir,
+            proxyConfigArgs,
             ["remote", "set-head", "origin", "--auto"],
             gitEnv,
-            repoUrl,
-            safeRepoUrl,
+            secretTokens,
             logAsync: null,
             cancellationToken).ConfigureAwait(false);
 
-        if (await RefExistsAsync(workspaceDir, "refs/remotes/origin/HEAD", gitEnv, repoUrl, safeRepoUrl, cancellationToken).ConfigureAwait(false))
+        if (await RefExistsAsync(workspaceDir, "refs/remotes/origin/HEAD", gitEnv, proxyConfigArgs, secretTokens, cancellationToken).ConfigureAwait(false))
         {
             return "origin/HEAD";
         }
 
         foreach (var candidate in new[] { "main", "master" })
         {
-            if (await RefExistsAsync(workspaceDir, $"refs/remotes/origin/{candidate}", gitEnv, repoUrl, safeRepoUrl, cancellationToken).ConfigureAwait(false))
+            if (await RefExistsAsync(workspaceDir, $"refs/remotes/origin/{candidate}", gitEnv, proxyConfigArgs, secretTokens, cancellationToken).ConfigureAwait(false))
             {
                 return $"origin/{candidate}";
             }
@@ -448,10 +505,10 @@ public sealed class GitWorkspacePreparer(
 
         var refs = await RunGitAsync(
             workspaceDir,
+            proxyConfigArgs,
             ["for-each-ref", "--format=%(refname:short)", "refs/remotes/origin"],
             gitEnv,
-            repoUrl,
-            safeRepoUrl,
+            secretTokens,
             logAsync: null,
             cancellationToken).ConfigureAwait(false);
 
@@ -473,16 +530,16 @@ public sealed class GitWorkspacePreparer(
         string workspaceDir,
         string refName,
         IReadOnlyDictionary<string, string> gitEnv,
-        string repoUrl,
-        string safeRepoUrl,
+        IReadOnlyList<string> proxyConfigArgs,
+        IReadOnlyList<string> secretTokens,
         CancellationToken cancellationToken)
     {
         var result = await RunGitAsync(
             workspaceDir,
+            proxyConfigArgs,
             ["rev-parse", "--verify", "--quiet", refName],
             gitEnv,
-            repoUrl,
-            safeRepoUrl,
+            secretTokens,
             logAsync: null,
             cancellationToken).ConfigureAwait(false);
 
@@ -491,16 +548,20 @@ public sealed class GitWorkspacePreparer(
 
     private async Task<GitCommandResult> RunGitAsync(
         string workingDirectory,
+        IReadOnlyList<string> proxyConfigArgs,
         IReadOnlyList<string> arguments,
         IReadOnlyDictionary<string, string> gitEnv,
-        string rawRepoUrl,
-        string safeRepoUrl,
+        IReadOnlyList<string> secretTokens,
         Func<RunLogLevel, string, CancellationToken, Task>? logAsync,
         CancellationToken cancellationToken)
     {
+        var fullArgs = proxyConfigArgs.Count > 0
+            ? [.. proxyConfigArgs, .. arguments]
+            : arguments;
+
         var startInfo = ChildProcessEnvironment.CreateStartInfo(
             "git",
-            arguments,
+            fullArgs,
             workingDirectory,
             extraVariables: gitEnv);
 
@@ -522,8 +583,7 @@ public sealed class GitWorkspacePreparer(
             process.StandardOutput,
             stdoutBuilder,
             RunLogLevel.Info,
-            rawRepoUrl,
-            safeRepoUrl,
+            secretTokens,
             logAsync,
             linkedCts.Token);
 
@@ -531,8 +591,7 @@ public sealed class GitWorkspacePreparer(
             process.StandardError,
             stderrBuilder,
             RunLogLevel.Info,
-            rawRepoUrl,
-            safeRepoUrl,
+            secretTokens,
             logAsync,
             linkedCts.Token);
 
@@ -544,6 +603,8 @@ public sealed class GitWorkspacePreparer(
         catch (OperationCanceledException)
         {
             TryKillProcess(process);
+            await AwaitTerminatedProcessAsync(process, stdoutTask, stderrTask).ConfigureAwait(false);
+
             if (timeoutCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
             {
                 return new GitCommandResult(-1, stdoutBuilder.ToString(), $"git command timed out after {_commandTimeout.TotalSeconds:0}s.");
@@ -555,12 +616,40 @@ public sealed class GitWorkspacePreparer(
         return new GitCommandResult(process.ExitCode, stdoutBuilder.ToString(), stderrBuilder.ToString());
     }
 
+    private static async Task AwaitTerminatedProcessAsync(
+        Process process,
+        Task stdoutTask,
+        Task stderrTask)
+    {
+        try
+        {
+            using var killWaitCts = new CancellationTokenSource(KillWaitTimeout);
+            await process.WaitForExitAsync(killWaitCts.Token).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Best-effort wait after kill.
+        }
+
+        try
+        {
+            await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected on cancellation/timeout.
+        }
+        catch (IOException)
+        {
+            // Pipe closed when process was killed.
+        }
+    }
+
     private static async Task ReadStreamAsync(
         StreamReader reader,
         StringBuilder buffer,
         RunLogLevel level,
-        string rawRepoUrl,
-        string safeRepoUrl,
+        IReadOnlyList<string> secretTokens,
         Func<RunLogLevel, string, CancellationToken, Task>? logAsync,
         CancellationToken cancellationToken)
     {
@@ -572,8 +661,19 @@ public sealed class GitWorkspacePreparer(
                 break;
             }
 
-            var sanitized = SanitizeLine(line, rawRepoUrl, safeRepoUrl);
-            buffer.AppendLine(sanitized);
+            var sanitized = SanitizeLine(line, secretTokens);
+            if (buffer.Length < MaxCapturedChars)
+            {
+                var remaining = MaxCapturedChars - buffer.Length;
+                if (sanitized.Length + Environment.NewLine.Length <= remaining)
+                {
+                    buffer.AppendLine(sanitized);
+                }
+                else
+                {
+                    buffer.Append(sanitized.AsSpan(0, Math.Max(0, remaining)));
+                }
+            }
 
             if (logAsync is not null && !string.IsNullOrWhiteSpace(sanitized))
             {
@@ -597,6 +697,29 @@ public sealed class GitWorkspacePreparer(
         }
     }
 
+    private void TryDeleteDotGit(string workspaceDir)
+    {
+        var dotGitPath = Path.Combine(workspaceDir, ".git");
+        if (!Directory.Exists(dotGitPath))
+        {
+            return;
+        }
+
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(dotGitPath, "*", SearchOption.AllDirectories))
+            {
+                File.SetAttributes(file, FileAttributes.Normal);
+            }
+
+            Directory.Delete(dotGitPath, recursive: true);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to clean up partial .git directory in '{WorkspaceDir}'.", workspaceDir);
+        }
+    }
+
     private static Dictionary<string, string> BuildGitEnvironment(IReadOnlyDictionary<string, string> proxyEnvironment)
     {
         var env = new Dictionary<string, string>(
@@ -611,7 +734,21 @@ public sealed class GitWorkspacePreparer(
         }
 
         env["GIT_TERMINAL_PROMPT"] = "0";
+        // Restrict git (and any submodules/redirects) to HTTP(S) so traffic cannot bypass sing-box via ssh/git/file.
+        env["GIT_ALLOW_PROTOCOL"] = "http:https";
         return env;
+    }
+
+    private static IReadOnlyList<string> BuildProxyConfigArgs(IReadOnlyDictionary<string, string> gitEnv)
+    {
+        // Pass -c http.proxy=<proxy> explicitly so a tampered .git/config on a reused PVC cannot disable proxy.
+        if ((gitEnv.TryGetValue("HTTPS_PROXY", out var proxy) || gitEnv.TryGetValue("HTTP_PROXY", out proxy)) &&
+            !string.IsNullOrWhiteSpace(proxy))
+        {
+            return ["-c", $"http.proxy={proxy}"];
+        }
+
+        return [];
     }
 
     private static async Task EmitLogAsync(
@@ -626,9 +763,10 @@ public sealed class GitWorkspacePreparer(
         }
     }
 
-    private static bool IsValidBranchName(string branchName)
+    internal static bool IsValidBranchName(string branchName)
     {
         if (string.IsNullOrWhiteSpace(branchName) ||
+            branchName == "@" ||
             branchName.StartsWith('-') ||
             branchName.StartsWith('/') ||
             branchName.EndsWith('/') ||
@@ -643,6 +781,16 @@ public sealed class GitWorkspacePreparer(
         foreach (var ch in branchName)
         {
             if (char.IsControl(ch) || char.IsWhiteSpace(ch) || ch is '~' or '^' or ':' or '?' or '*' or '[' or '\\')
+            {
+                return false;
+            }
+        }
+
+        foreach (var segment in branchName.Split('/'))
+        {
+            if (segment.Length == 0 ||
+                segment.StartsWith('.') ||
+                segment.EndsWith(".lock", StringComparison.Ordinal))
             {
                 return false;
             }
@@ -663,15 +811,80 @@ public sealed class GitWorkspacePreparer(
             return builder.Uri.AbsoluteUri;
         }
 
-        return url;
+        return UrlCredentialsRegex().Replace(url, "://***@");
     }
 
-    private static string SanitizeLine(string line, string rawRepoUrl, string safeRepoUrl) =>
-        !string.Equals(rawRepoUrl, safeRepoUrl, StringComparison.Ordinal)
-            ? line.Replace(rawRepoUrl, safeRepoUrl, StringComparison.Ordinal)
-            : line;
+    private static List<string> CollectSensitiveTokens(string repoUrl, IReadOnlyDictionary<string, string> gitEnv)
+    {
+        var tokens = new List<string>();
+        AddUriSecrets(tokens, repoUrl);
 
-    private static bool AreEquivalentRepoUrls(string left, string right)
+        foreach (var key in new[] { "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY" })
+        {
+            if (gitEnv.TryGetValue(key, out var proxyVal))
+            {
+                AddUriSecrets(tokens, proxyVal);
+            }
+        }
+
+        return tokens;
+    }
+
+    private static IReadOnlyList<string> AppendSensitiveTokens(IReadOnlyList<string> existing, string additionalUrl)
+    {
+        var list = new List<string>(existing);
+        AddUriSecrets(list, additionalUrl);
+        return list;
+    }
+
+    private static void AddUriSecrets(List<string> tokens, string? rawUrl)
+    {
+        if (string.IsNullOrWhiteSpace(rawUrl) ||
+            !Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri) ||
+            string.IsNullOrEmpty(uri.UserInfo))
+        {
+            return;
+        }
+
+        tokens.Add(uri.UserInfo);
+        var unescapedUserInfo = Uri.UnescapeDataString(uri.UserInfo);
+        if (!string.Equals(unescapedUserInfo, uri.UserInfo, StringComparison.Ordinal))
+        {
+            tokens.Add(unescapedUserInfo);
+        }
+
+        var colonIndex = uri.UserInfo.IndexOf(':');
+        if (colonIndex >= 0 && colonIndex + 1 < uri.UserInfo.Length)
+        {
+            var rawPassword = uri.UserInfo[(colonIndex + 1)..];
+            if (rawPassword.Length >= 3)
+            {
+                tokens.Add(rawPassword);
+                var unescapedPassword = Uri.UnescapeDataString(rawPassword);
+                if (!string.Equals(unescapedPassword, rawPassword, StringComparison.Ordinal))
+                {
+                    tokens.Add(unescapedPassword);
+                }
+            }
+        }
+    }
+
+    internal static string SanitizeLine(string line, IReadOnlyList<string> secretTokens)
+    {
+        var sanitized = UrlCredentialsRegex().Replace(line, "://***@");
+
+        foreach (var token in secretTokens)
+        {
+            if (!string.IsNullOrEmpty(token))
+            {
+                sanitized = sanitized.Replace(token, "***", StringComparison.Ordinal);
+            }
+        }
+
+        return sanitized;
+    }
+
+    internal static bool AreEquivalentRepoUrls(string left, string right)
     {
         static string Normalize(string value)
         {
@@ -683,7 +896,19 @@ public sealed class GitWorkspacePreparer(
                     UserName = string.Empty,
                     Password = string.Empty
                 };
-                return builder.Uri.AbsoluteUri.TrimEnd('/');
+
+                var normalized = builder.Uri.AbsoluteUri.TrimEnd('/');
+                if (normalized.EndsWith(".git", StringComparison.OrdinalIgnoreCase))
+                {
+                    normalized = normalized[..^4];
+                }
+
+                return normalized;
+            }
+
+            if (trimmed.EndsWith(".git", StringComparison.OrdinalIgnoreCase))
+            {
+                trimmed = trimmed[..^4];
             }
 
             return trimmed;

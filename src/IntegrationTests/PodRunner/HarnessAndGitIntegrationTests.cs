@@ -318,6 +318,152 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
             m => m.Content.Contains(secretAuthCode, StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task EndToEnd_InteractiveAuthTimeout_ReportsTimedOut()
+    {
+        var workspaceDir = Path.Combine(_rootTempDir, "auth-timeout-workspace");
+        var runId = Guid.NewGuid();
+
+        await using var proxy = await FakeGitAndIpProxyServer.StartAsync("203.0.113.10", bareRepoDir: null);
+        await using var controlPlane = await TestControlPlaneServer.StartAsync();
+        await using var client = CreateChannelClient(controlPlane.BaseUri, runId);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await client.ConnectAndReportReadyAsync(cts.Token);
+
+        var orchestrator = CreateOrchestrator(client, proxy.ProxyUri, controlPlane.BaseUri, workspaceDir);
+        var startCmd = new StartTaskCommand(
+            CommandId: Guid.NewGuid(),
+            RunId: runId,
+            TaskId: Guid.NewGuid(),
+            RepositoryUrl: "http://git-origin.invalid/repo.git",
+            BranchName: "main",
+            Prompt: "Auth timeout task",
+            HarnessType: HarnessType.Mock,
+            ProxyProfile: "default",
+            IssuedAt: DateTimeOffset.UtcNow,
+            ExpectedExitIp: "203.0.113.10",
+            Options: new Dictionary<string, string>
+            {
+                ["workspace.skipGit"] = "true",
+                ["mock.requireAuth"] = "true",
+                ["mock.authTimeoutSeconds"] = "1"
+            });
+
+        var outcome = await orchestrator.ExecuteRunAsync(startCmd, cts.Token);
+        Assert.Equal(RunOutcome.TimedOut, outcome);
+
+        var completed = Assert.Single(controlPlane.Events.OfType<RunCompletedEvent>(), e => e.RunId == runId);
+        Assert.Equal(RunOutcome.TimedOut, completed.Outcome);
+        Assert.Equal("RUN_TIMEOUT", completed.ErrorCode);
+    }
+
+    [Fact]
+    public async Task EndToEnd_CancelWhileWaitingForAuth_TransitionsToCancellingAndCancelled()
+    {
+        var workspaceDir = Path.Combine(_rootTempDir, "auth-cancel-workspace");
+        var runId = Guid.NewGuid();
+
+        await using var proxy = await FakeGitAndIpProxyServer.StartAsync("203.0.113.10", bareRepoDir: null);
+        await using var controlPlane = await TestControlPlaneServer.StartAsync();
+        await using var client = CreateChannelClient(controlPlane.BaseUri, runId);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await client.ConnectAndReportReadyAsync(cts.Token);
+
+        var orchestrator = CreateOrchestrator(client, proxy.ProxyUri, controlPlane.BaseUri, workspaceDir);
+        var startCmd = new StartTaskCommand(
+            CommandId: Guid.NewGuid(),
+            RunId: runId,
+            TaskId: Guid.NewGuid(),
+            RepositoryUrl: "http://git-origin.invalid/repo.git",
+            BranchName: "main",
+            Prompt: "Cancel during auth",
+            HarnessType: HarnessType.Mock,
+            ProxyProfile: "default",
+            IssuedAt: DateTimeOffset.UtcNow,
+            ExpectedExitIp: "203.0.113.10",
+            Options: new Dictionary<string, string>
+            {
+                ["workspace.skipGit"] = "true",
+                ["mock.requireAuth"] = "true"
+            });
+
+        var runTask = orchestrator.ExecuteRunAsync(startCmd, cts.Token);
+        await controlPlane.WaitForAuthRequestAsync(runId, cts.Token);
+        await controlPlane.SendCancelAsync(runId, "Cancelled during auth", cts.Token);
+
+        var outcome = await runTask;
+        Assert.Equal(RunOutcome.Cancelled, outcome);
+
+        var statuses = controlPlane.Events
+            .OfType<RunStatusChangedEvent>()
+            .Where(e => e.RunId == runId)
+            .Select(e => e.Status)
+            .ToArray();
+        Assert.Contains(RunStatus.WaitingForAuth, statuses);
+        Assert.Contains(RunStatus.Cancelling, statuses);
+    }
+
+    [Fact]
+    public async Task EndToEnd_UnsupportedHarness_ReportsFailed()
+    {
+        var workspaceDir = Path.Combine(_rootTempDir, "unsupported-harness-workspace");
+        var runId = Guid.NewGuid();
+
+        await using var proxy = await FakeGitAndIpProxyServer.StartAsync("203.0.113.10", bareRepoDir: null);
+        await using var controlPlane = await TestControlPlaneServer.StartAsync();
+        await using var client = CreateChannelClient(controlPlane.BaseUri, runId);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await client.ConnectAndReportReadyAsync(cts.Token);
+
+        var orchestrator = CreateOrchestrator(client, proxy.ProxyUri, controlPlane.BaseUri, workspaceDir);
+        var startCmd = new StartTaskCommand(
+            CommandId: Guid.NewGuid(),
+            RunId: runId,
+            TaskId: Guid.NewGuid(),
+            RepositoryUrl: "http://git-origin.invalid/repo.git",
+            BranchName: "main",
+            Prompt: "Unsupported harness",
+            HarnessType: HarnessType.Agy,
+            ProxyProfile: "default",
+            IssuedAt: DateTimeOffset.UtcNow,
+            ExpectedExitIp: "203.0.113.10");
+
+        var outcome = await orchestrator.ExecuteRunAsync(startCmd, cts.Token);
+        Assert.Equal(RunOutcome.Failed, outcome);
+
+        var completed = Assert.Single(controlPlane.Events.OfType<RunCompletedEvent>(), e => e.RunId == runId);
+        Assert.Equal("UNSUPPORTED_HARNESS", completed.ErrorCode);
+    }
+
+    [Fact]
+    public async Task GitWorkspacePreparer_ReusedPvcWithDifferentRepo_FailsWithRepoMismatch()
+    {
+        var bareRepoDir = await CreateBareGitRepoAsync("a.txt", "hello");
+        var pvcWorkspaceDir = Path.Combine(_rootTempDir, "pvc-mismatch");
+
+        await using var proxy = await FakeGitAndIpProxyServer.StartAsync("203.0.113.10", bareRepoDir);
+        var proxyEnv = ProxyEnvironmentBuilder.Build(proxy.ProxyUri, new Uri("http://control-plane.platform-control.svc.cluster.local:8080"));
+        var preparer = new GitWorkspacePreparer(NullLogger<GitWorkspacePreparer>.Instance);
+
+        var first = await preparer.PrepareAsync(new WorkspacePrepareRequest(
+            pvcWorkspaceDir,
+            "http://git-origin.invalid/repo.git",
+            "main",
+            proxyEnv));
+        Assert.True(first.Succeeded, first.ErrorMessage);
+
+        var second = await preparer.PrepareAsync(new WorkspacePrepareRequest(
+            pvcWorkspaceDir,
+            "http://git-origin.invalid/other-repo.git",
+            "main",
+            proxyEnv));
+        Assert.False(second.Succeeded);
+        Assert.Equal("WORKSPACE_REPO_MISMATCH", second.ErrorCode);
+    }
+
     private static RunnerChannelClient CreateChannelClient(Uri controlPlaneUri, Guid runId) =>
         new(
             new RunnerChannelOptions
@@ -455,20 +601,21 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
     private sealed class FakeGitAndIpProxyServer : IAsyncDisposable
     {
         private readonly WebApplication _app;
-        private int _gitRequestCount;
+        private readonly ProxyCounters _counters;
 
-        private FakeGitAndIpProxyServer(WebApplication app, Uri proxyUri)
+        private FakeGitAndIpProxyServer(WebApplication app, Uri proxyUri, ProxyCounters counters)
         {
             _app = app;
             ProxyUri = proxyUri;
+            _counters = counters;
         }
 
         public Uri ProxyUri { get; }
-        public int GitRequestCount => Volatile.Read(ref _gitRequestCount);
+        public int GitRequestCount => Volatile.Read(ref _counters.GitRequests);
 
         public static async Task<FakeGitAndIpProxyServer> StartAsync(string exitIp, string? bareRepoDir)
         {
-            FakeGitAndIpProxyServer? instance = null;
+            var counters = new ProxyCounters();
 
             var builder = WebApplication.CreateBuilder();
             builder.Logging.ClearProviders();
@@ -493,7 +640,7 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
                     string.Equals(host, "git-origin.invalid", StringComparison.OrdinalIgnoreCase) &&
                     path.StartsWith("/repo.git/", StringComparison.OrdinalIgnoreCase))
                 {
-                    Interlocked.Increment(ref instance!._gitRequestCount);
+                    Interlocked.Increment(ref counters.GitRequests);
 
                     var relative = path["/repo.git/".Length..].Replace('/', Path.DirectorySeparatorChar);
                     var fullRepoRoot = Path.GetFullPath(bareRepoDir) + Path.DirectorySeparatorChar;
@@ -518,14 +665,18 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
                 .Features.Get<IServerAddressesFeature>()!
                 .Addresses.First();
 
-            instance = new FakeGitAndIpProxyServer(app, new Uri(address));
-            return instance;
+            return new FakeGitAndIpProxyServer(app, new Uri(address), counters);
         }
 
         public async ValueTask DisposeAsync()
         {
             await _app.StopAsync();
             await _app.DisposeAsync();
+        }
+
+        private sealed class ProxyCounters
+        {
+            public int GitRequests;
         }
     }
 
@@ -632,6 +783,7 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
         {
             public ConcurrentQueue<IRunnerEvent> Events { get; } = new();
             public ConcurrentDictionary<Guid, string> RunConnections { get; } = new();
+            public ConcurrentDictionary<Guid, RunStatus> RunStatuses { get; } = new();
         }
 
         private sealed class TestControlPlaneHub(HubState state) : Hub<IRunnerClient>, IControlPlaneHub
@@ -643,16 +795,71 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
                 return Task.FromResult(new EventAck(evt.EventId, evt.Sequence, Accepted: true, Duplicate: false, evt.Sequence));
             }
 
-            public Task<EventAck> ReportPodReadyAsync(PodReadyEvent evt) => Accept(evt);
-            public Task<EventAck> ReportStatusChangedAsync(RunStatusChangedEvent evt) => Accept(evt);
+            public Task<EventAck> ReportPodReadyAsync(PodReadyEvent evt)
+            {
+                state.RunStatuses.TryAdd(evt.RunId, RunStatus.Starting);
+                return Accept(evt);
+            }
+
+            public Task<EventAck> ReportStatusChangedAsync(RunStatusChangedEvent evt)
+            {
+                var current = state.RunStatuses.GetOrAdd(evt.RunId, RunStatus.Starting);
+                if (!IsValidTransition(current, evt.Status))
+                {
+                    return Task.FromResult(new EventAck(
+                        evt.EventId,
+                        evt.Sequence,
+                        Accepted: false,
+                        Duplicate: false,
+                        evt.Sequence - 1,
+                        EventRejectCode.InvalidTransition,
+                        $"Invalid transition {current} -> {evt.Status}"));
+                }
+
+                state.RunStatuses[evt.RunId] = evt.Status;
+                return Accept(evt);
+            }
+
             public Task<EventAck> ReportLogAsync(RunLogEvent evt) => Accept(evt);
             public Task<EventAck> ReportAgentMessageAsync(AgentMessageEvent evt) => Accept(evt);
             public Task<EventAck> RequestAuthAsync(AuthRequiredEvent evt) => Accept(evt);
             public Task<EventAck> RequestUserInputAsync(UserInputRequiredEvent evt) => Accept(evt);
-            public Task<EventAck> ReportCompletedAsync(RunCompletedEvent evt) => Accept(evt);
+
+            public Task<EventAck> ReportCompletedAsync(RunCompletedEvent evt)
+            {
+                var current = state.RunStatuses.GetOrAdd(evt.RunId, RunStatus.Starting);
+                var target = evt.Outcome.ToRunStatus();
+                if (!IsValidTransition(current, target))
+                {
+                    return Task.FromResult(new EventAck(
+                        evt.EventId,
+                        evt.Sequence,
+                        Accepted: false,
+                        Duplicate: false,
+                        evt.Sequence - 1,
+                        EventRejectCode.InvalidTransition,
+                        $"Invalid terminal transition {current} -> {target}"));
+                }
+
+                state.RunStatuses[evt.RunId] = target;
+                return Accept(evt);
+            }
+
             public Task AckCommandAsync(CommandAck ack) => Task.CompletedTask;
             public Task<HeartbeatAck> HeartbeatAsync(HeartbeatMessage message) =>
                 Task.FromResult(new HeartbeatAck(DateTimeOffset.UtcNow));
+
+            private static bool IsValidTransition(RunStatus from, RunStatus to) => (from, to) switch
+            {
+                (RunStatus.Starting, RunStatus.VerifyingProxy or RunStatus.Failed or RunStatus.Cancelled or RunStatus.TimedOut) => true,
+                (RunStatus.VerifyingProxy, RunStatus.PreparingWorkspace or RunStatus.Cancelling or RunStatus.Failed or RunStatus.TimedOut) => true,
+                (RunStatus.PreparingWorkspace, RunStatus.Running or RunStatus.Cancelling or RunStatus.Failed or RunStatus.TimedOut) => true,
+                (RunStatus.Running, RunStatus.WaitingForAuth or RunStatus.WaitingForInput or RunStatus.Cancelling or RunStatus.Completed or RunStatus.Failed or RunStatus.TimedOut) => true,
+                (RunStatus.WaitingForAuth, RunStatus.Running or RunStatus.Cancelling or RunStatus.Failed or RunStatus.TimedOut) => true,
+                (RunStatus.WaitingForInput, RunStatus.Running or RunStatus.Cancelling or RunStatus.Failed or RunStatus.TimedOut) => true,
+                (RunStatus.Cancelling, RunStatus.Cancelled or RunStatus.Failed or RunStatus.TimedOut) => true,
+                _ => false
+            };
         }
     }
 }
