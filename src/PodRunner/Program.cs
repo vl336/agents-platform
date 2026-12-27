@@ -1,5 +1,6 @@
 ﻿using Microsoft.Extensions.Logging;
 using PodRunner.Client;
+using PodRunner.Harness;
 using PodRunner.Security;
 using PodRunner.Services;
 using Shared.Protocol;
@@ -146,8 +147,19 @@ try
         options,
         loggerFactory.CreateLogger<RunnerChannelClient>());
 
+    var workspaceDir = Environment.GetEnvironmentVariable("WORKSPACE_DIR");
     var egressGuard = new EgressGuard(egressOptions, loggerFactory.CreateLogger<EgressGuard>());
-    var orchestrator = new RunOrchestrator(client, egressGuard, proxyUri, controlPlaneUrl);
+    var workspacePreparer = new GitWorkspacePreparer(loggerFactory.CreateLogger<GitWorkspacePreparer>());
+    var harnessFactory = new HarnessRegistry([new MockAgentHarness()]);
+    var orchestrator = new RunOrchestrator(
+        client,
+        egressGuard,
+        proxyUri,
+        controlPlaneUrl,
+        workspacePreparer,
+        harnessFactory,
+        workspaceDir,
+        loggerFactory);
 
     try
     {
@@ -158,33 +170,13 @@ try
             shutdownCts.Token,
             client.CancellationRequestedToken);
 
-        var taskStarted = false;
         await foreach (var command in client.Commands.ReadAllAsync(linkedCts.Token))
         {
             if (command is StartTaskCommand startCmd)
             {
-                if (taskStarted)
-                {
-                    logger.LogWarning("Ignoring duplicate StartTaskCommand {CommandId} for run {RunId}", startCmd.CommandId, runId);
-                    continue;
-                }
-
-                taskStarted = true;
-                var outcome = await orchestrator.ExecuteWithEgressGuardAsync(
-                    startCmd,
-                    async (_, _, ct) =>
-                    {
-                        logger.LogInformation("Egress Guard passed for run {RunId}; harness execution will be wired in T2.3", runId);
-                        await Task.Delay(Timeout.InfiniteTimeSpan, ct);
-                        return RunOutcome.Completed;
-                    },
-                    linkedCts.Token);
-
-                if (outcome == RunOutcome.ProxyCheckFailed)
-                {
-                    logger.LogError("Run {RunId} aborted by Egress Guard", runId);
-                    return 1;
-                }
+                var outcome = await orchestrator.ExecuteRunAsync(startCmd, linkedCts.Token);
+                logger.LogInformation("Run {RunId} finished with outcome {Outcome}", runId, outcome);
+                return outcome is RunOutcome.Completed or RunOutcome.Cancelled ? 0 : 1;
             }
             else if (command is CancelTaskCommand cancel)
             {
@@ -196,7 +188,7 @@ try
                 }
 
                 await client.SendCompletedAsync(RunOutcome.Cancelled, summary: cancel.Reason, cancellationToken: completeCts.Token);
-                break;
+                return 0;
             }
         }
 
