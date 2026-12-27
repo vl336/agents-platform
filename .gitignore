@@ -39,6 +39,10 @@ ScaffoldingReadMe.txt
 # dotenv environment variables file
 .env
 
+# Local secrets and proxy config (never commit real values)
+sing-box.config.json
+*.secret.*
+
 # Others
 ~$*
 *~

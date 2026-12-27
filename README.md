@@ -113,3 +113,22 @@ kubectl exec -n agent-sandboxes cnp-client -- wget -qO- --timeout=3 "http://${se
 kubectl delete cnp deny-cnp-server-test -n agent-sandboxes --ignore-not-found
 kubectl delete pod cnp-server cnp-client -n agent-sandboxes --ignore-not-found
 ```
+
+### 5. Загрузка секретов в кластер (вне Git)
+
+Требуется **PowerShell 5.1 или 7+**. Реальные секреты никогда не коммитятся в репозиторий (заблокированы в `.gitignore`: `.env`, `sing-box.config.json`, `*.secret.*`).
+
+1. Скопируйте шаблоны и заполните реальные значения:
+   ```powershell
+   Copy-Item .env.example .env
+   Copy-Item sing-box.config.example.json sing-box.config.json
+   ```
+2. Загрузите (или обновите) Kubernetes Secrets идемпотентным скриптом:
+   ```powershell
+   .\scripts\bootstrap-secrets.ps1
+   ```
+   Скрипт создаёт/обновляет:
+   - `platform-control-secrets` в `platform-control` (ключи из `.env`);
+   - `sing-box-config` в `proxy-system` (ключ `config.json` из `sing-box.config.json`).
+
+   Повторный запуск безопасен и обновляет значения существующих секретов. Значения секретов в консоль не выводятся.
