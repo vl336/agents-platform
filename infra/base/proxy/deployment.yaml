@@ -1,0 +1,80 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sing-box
+  namespace: proxy-system
+  labels:
+    app.kubernetes.io/name: sing-box
+    app.kubernetes.io/part-of: agents-platform
+    app.kubernetes.io/component: proxy
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sing-box
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sing-box
+        app.kubernetes.io/part-of: agents-platform
+        app.kubernetes.io/component: proxy
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: sing-box
+          image: ghcr.io/sagernet/sing-box:v1.12.23
+          imagePullPolicy: IfNotPresent
+          args:
+            - run
+            - -c
+            - /etc/sing-box/config.json
+          ports:
+            # Контракт профилей прокси (см. infra/base/proxy/README.md и T3.1):
+            # каждый профиль представлен отдельным входным портом (10801, 10802, ...).
+            - name: profile-default
+              containerPort: 10801
+              protocol: TCP
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          readinessProbe:
+            tcpSocket:
+              port: profile-default
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            timeoutSeconds: 2
+          livenessProbe:
+            tcpSocket:
+              port: profile-default
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 2
+          volumeMounts:
+            - name: config
+              mountPath: /etc/sing-box
+              readOnly: true
+      volumes:
+        - name: config
+          secret:
+            secretName: sing-box-config
+            defaultMode: 0440
+            items:
+              - key: config.json
+                path: config.json

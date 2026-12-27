@@ -56,7 +56,7 @@ cilium install --version 1.20.6
 cilium status --wait
 ```
 
-### 3. Применение базовых манифестов (3 неймспейса)
+### 3. Применение базовых манифестов (неймспейсы и `sing-box`)
 
 ```powershell
 kubectl apply -k infra/clusters/minikube
@@ -64,6 +64,8 @@ kubectl get namespaces -l app.kubernetes.io/part-of=agents-platform
 ```
 
 Ожидаемые неймспейсы: `platform-control`, `proxy-system`, `agent-sandboxes`.
+
+> Под `sing-box` в `proxy-system` монтирует Secret `sing-box-config` и перейдёт в `Running` после выполнения шага 5 (загрузки секретов).
 
 Проверить рендер Kustomize локально (без подключения к кластеру):
 
@@ -144,3 +146,20 @@ kubectl delete pod cnp-server cnp-client -n agent-sandboxes --ignore-not-found
    kubectl get secret platform-control-secrets -n platform-control
    kubectl get secret sing-box-config -n proxy-system
    ```
+
+### 6. Проверка прокси-шлюза `sing-box` в `proxy-system`
+
+После загрузки секрета `sing-box-config` (шаг 5) убедитесь, что под `sing-box` стабильно работает (`Running`, `0` рестартов). Если вы обновили конфиг уже после запуска пода, выполните `rollout restart`:
+
+```powershell
+kubectl --context agents-platform rollout status deployment/sing-box -n proxy-system --timeout=60s
+kubectl --context agents-platform get pods,svc -n proxy-system -l app.kubernetes.io/name=sing-box
+```
+
+Проверка выхода в интернет через профиль `default` (`:10801`, внешний IP должен совпасть с IP настроенного прокси, а не IP ноды):
+
+```powershell
+kubectl --context agents-platform run proxy-check -n agent-sandboxes --rm -i --restart=Never --image=curlimages/curl:8.12.1 -- curl -fsS --max-time 10 -x http://sing-box.proxy-system.svc.cluster.local:10801 https://ifconfig.me
+```
+
+Схема добавления новых профилей прокси, пример цепочек (`detour`) и контракт синхронизации портов с `ControlPlane` (`T3.1`) и `CiliumNetworkPolicy` (`T1.4`) описаны в [`infra/base/proxy/README.md`](infra/base/proxy/README.md).
