@@ -118,17 +118,29 @@ kubectl delete pod cnp-server cnp-client -n agent-sandboxes --ignore-not-found
 
 Требуется **PowerShell 5.1 или 7+**. Реальные секреты никогда не коммитятся в репозиторий (заблокированы в `.gitignore`: `.env`, `sing-box.config.json`, `*.secret.*`).
 
-1. Скопируйте шаблоны и заполните реальные значения:
+1. Скопируйте шаблоны и заполните реальные значения (для `RUNNER_TOKEN_SIGNING_KEY` используйте случайный ключ ≥ 32 байт):
    ```powershell
    Copy-Item .env.example .env
    Copy-Item sing-box.config.example.json sing-box.config.json
+
+   # Генерация ключа подписи токенов (пример для PowerShell 5.1 / 7+)
+   $bytes = New-Object byte[] 32
+   $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+   $rng.GetBytes($bytes)
+   $rng.Dispose()
+   [Convert]::ToBase64String($bytes)
    ```
-2. Загрузите (или обновите) Kubernetes Secrets идемпотентным скриптом:
+   В `sing-box.config.json` используйте схему `sing-box 1.12+` (IP-адрес в `proxy-default.server` или отдельный bootstrap DNS, чтобы избежать DNS-цикла при старте).
+2. Загрузите (или обновите) Kubernetes Secrets идемпотентным скриптом (явно укажите контекст, чтобы не задеть другой кластер):
    ```powershell
-   .\scripts\bootstrap-secrets.ps1
+   .\scripts\bootstrap-secrets.ps1 -KubeContext agents-platform
    ```
-   Скрипт создаёт/обновляет:
+   Скрипт использует server-side apply (без дублирования секретов в `last-applied-configuration`) и создаёт/обновляет:
    - `platform-control-secrets` в `platform-control` (ключи из `.env`);
    - `sing-box-config` в `proxy-system` (ключ `config.json` из `sing-box.config.json`).
 
-   Повторный запуск безопасен и обновляет значения существующих секретов. Значения секретов в консоль не выводятся.
+   Повторный запуск безопасен и обновляет значения существующих секретов. Значения секретов в консоль не выводятся. Безопасная проверка без вывода значений:
+   ```powershell
+   kubectl get secret platform-control-secrets -n platform-control
+   kubectl get secret sing-box-config -n proxy-system
+   ```

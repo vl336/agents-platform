@@ -7,7 +7,8 @@
     "servers": [
       {
         "tag": "remote-dns",
-        "address": "https://1.1.1.1/dns-query",
+        "type": "https",
+        "server": "1.1.1.1",
         "detour": "proxy-default"
       }
     ],
@@ -25,15 +26,11 @@
     {
       "type": "socks",
       "tag": "proxy-default",
-      "server": "proxy.example.com",
+      "server": "203.0.113.10",
       "server_port": 1080,
       "version": "5",
       "username": "change-me",
       "password": "change-me"
-    },
-    {
-      "type": "block",
-      "tag": "block"
     }
   ],
   "route": {
@@ -43,8 +40,10 @@
           "profile-default"
         ],
         "outbound": "proxy-default"
+      },
+      {
+        "action": "reject"
       }
-    ],
-    "final": "block"
+    ]
   }
 }

@@ -36,11 +36,14 @@ ScaffoldingReadMe.txt
 # NuGet Symbol Packages
 *.snupkg
 
-# dotenv environment variables file
-.env
-
 # Local secrets and proxy config (never commit real values)
+.env
+.env.*
+!.env.example
+
 sing-box.config.json
+sing-box.config.*.json
+!sing-box.config.example.json
 *.secret.*
 
 # Others

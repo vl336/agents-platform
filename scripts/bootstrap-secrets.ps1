@@ -6,6 +6,7 @@
 .DESCRIPTION
     Compatible with Windows PowerShell 5.1 and PowerShell 7+.
     Never prints secret values to stdout.
+    Uses server-side apply so secrets are not duplicated in last-applied-configuration.
 #>
 [CmdletBinding()]
 param(
@@ -18,6 +19,7 @@ param(
     [string]$KubeContext = ""
 )
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 function Invoke-KubectlApplySecret {
@@ -30,14 +32,22 @@ function Invoke-KubectlApplySecret {
         $baseArgs += @("--context", $KubeContext)
     }
 
-    $manifest = & kubectl @baseArgs create secret generic @CreateArgs --dry-run=client -o yaml
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to render secret manifest with kubectl create secret (exit code $LASTEXITCODE)."
-    }
+    $previousOutputEncoding = $OutputEncoding
+    try {
+        $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
-    $manifest | & kubectl @baseArgs apply -f -
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to apply secret manifest with kubectl apply (exit code $LASTEXITCODE)."
+        $manifest = & kubectl @baseArgs create secret generic @CreateArgs --dry-run=client -o yaml
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to render secret manifest with kubectl create secret (exit code $LASTEXITCODE)."
+        }
+
+        $manifest | & kubectl @baseArgs apply --server-side --force-conflicts -f -
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to apply secret manifest with kubectl apply (exit code $LASTEXITCODE)."
+        }
+    }
+    finally {
+        $OutputEncoding = $previousOutputEncoding
     }
 }
 
@@ -59,14 +69,17 @@ function Read-DotEnvFile {
         }
 
         $key = $line.Substring(0, $eqIndex).Trim()
+        if ($key -match '^export\s+(.+)$') {
+            $key = $Matches[1].Trim()
+        }
+
         $val = $line.Substring($eqIndex + 1).Trim()
 
-        if ($val.Length -ge 2) {
-            $first = $val[0]
-            $last = $val[$val.Length - 1]
-            if (($first -eq '"' -and $last -eq '"') -or ($first -eq "'" -and $last -eq "'")) {
-                $val = $val.Substring(1, $val.Length - 2)
-            }
+        if ($val.Length -ge 2 -and (($val[0] -eq '"' -and $val[$val.Length - 1] -eq '"') -or ($val[0] -eq "'" -and $val[$val.Length - 1] -eq "'"))) {
+            $val = $val.Substring(1, $val.Length - 2)
+        }
+        elseif ($val -match '^(.*?)\s+#.*$') {
+            $val = $Matches[1].TrimEnd()
         }
 
         $values[$key] = $val
@@ -110,10 +123,22 @@ foreach ($reqKey in $requiredKeys) {
     if (-not $envMap.Contains($reqKey) -or [string]::IsNullOrWhiteSpace($envMap[$reqKey])) {
         throw "Missing or empty required key '$reqKey' in '$EnvFile'."
     }
+    if ($envMap[$reqKey] -like "change-me*") {
+        throw "Placeholder value detected for '$reqKey' in '$EnvFile'. Replace it with a real value."
+    }
+}
+
+$signingKeyBytes = [System.Text.Encoding]::UTF8.GetByteCount($envMap["RUNNER_TOKEN_SIGNING_KEY"])
+if ($signingKeyBytes -lt 32) {
+    throw "'RUNNER_TOKEN_SIGNING_KEY' must be at least 32 bytes (got $signingKeyBytes)."
 }
 
 $tempEnvFile = [System.IO.Path]::GetTempFileName()
 try {
+    if ($PSVersionTable.PSEdition -eq "Core" -and ($IsLinux -or $IsMacOS)) {
+        & chmod 600 $tempEnvFile | Out-Null
+    }
+
     $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
     $lines = New-Object System.Collections.Generic.List[string]
     foreach ($entry in $envMap.GetEnumerator()) {
@@ -130,6 +155,15 @@ try {
 }
 finally {
     if (Test-Path -LiteralPath $tempEnvFile) {
+        try {
+            $length = (Get-Item -LiteralPath $tempEnvFile).Length
+            if ($length -gt 0) {
+                [System.IO.File]::WriteAllBytes($tempEnvFile, (New-Object byte[] $length))
+            }
+        }
+        catch {
+            # Best-effort wipe before delete
+        }
         Remove-Item -LiteralPath $tempEnvFile -Force -ErrorAction SilentlyContinue
     }
 }
