@@ -69,6 +69,21 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
             .WithUrl(hubUri, httpOptions =>
             {
                 httpOptions.AccessTokenProvider = () => Task.FromResult<string?>(Volatile.Read(ref _currentToken));
+                // ADR-002 §1 / T2.2: ControlPlane SignalR traffic (HTTP + WebSocket) must always bypass HTTP_PROXY/HTTPS_PROXY.
+                httpOptions.HttpMessageHandlerFactory = handler =>
+                {
+                    if (handler is HttpClientHandler httpClientHandler)
+                    {
+                        httpClientHandler.UseProxy = false;
+                    }
+                    else if (handler is SocketsHttpHandler socketsHandler)
+                    {
+                        socketsHandler.UseProxy = false;
+                    }
+
+                    return handler;
+                };
+                httpOptions.WebSocketConfiguration = ws => ws.Proxy = null;
                 options.ConfigureHttpConnection?.Invoke(httpOptions);
             })
             .AddJsonProtocol(protocol => ProtocolJson.Configure(protocol.PayloadSerializerOptions))
