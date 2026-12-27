@@ -85,11 +85,19 @@ namespace ControlPlane.Data.Migrations
 
                     b.HasIndex("HarnessProfileId");
 
+                    b.HasIndex("ProxyProfile");
+
                     b.HasIndex("PvcName");
 
                     b.HasIndex("Status");
 
-                    b.ToTable("AgentTasks");
+                    b.HasIndex(new[] { "CreatedAt", "Id" }, "IX_AgentTasks_PendingQueue")
+                        .HasFilter("\"Status\" = 'Pending'");
+
+                    b.ToTable("AgentTasks", t =>
+                        {
+                            t.HasCheckConstraint("CK_AgentTasks_PvcName_NotBlank", "\"PvcName\" IS NULL OR btrim(\"PvcName\") <> ''");
+                        });
                 });
 
             modelBuilder.Entity("ControlPlane.Data.Entities.HarnessAccountProfile", b =>
@@ -211,7 +219,7 @@ namespace ControlPlane.Data.Migrations
                         .HasColumnType("character varying(32)");
 
                     b.Property<string>("MetadataJson")
-                        .HasColumnType("text");
+                        .HasColumnType("jsonb");
 
                     b.Property<Guid?>("RunId")
                         .HasColumnType("uuid");
@@ -228,9 +236,11 @@ namespace ControlPlane.Data.Migrations
                         .IsUnique()
                         .HasFilter("\"EventId\" IS NOT NULL");
 
-                    b.HasIndex("RunId", "Sequence");
-
                     b.HasIndex("TaskId", "CreatedAt");
+
+                    b.HasIndex(new[] { "RunId", "Sequence" }, "IX_TaskMessages_RunId_Sequence")
+                        .IsUnique()
+                        .HasFilter("\"RunId\" IS NOT NULL AND \"Sequence\" IS NOT NULL");
 
                     b.ToTable("TaskMessages");
                 });
@@ -308,19 +318,24 @@ namespace ControlPlane.Data.Migrations
 
                     b.HasIndex("PodName");
 
-                    b.HasIndex("PvcName")
-                        .IsUnique()
-                        .HasDatabaseName("IX_TaskRuns_ActivePvcName")
-                        .HasFilter("\"PvcName\" IS NOT NULL AND \"Status\" NOT IN ('Completed', 'Failed', 'Cancelled', 'TimedOut')");
+                    b.HasIndex("ProxyProfile");
 
                     b.HasIndex("Status");
 
-                    b.HasIndex("TaskId")
+                    b.HasIndex(new[] { "PvcName" }, "IX_TaskRuns_ActivePvcName")
                         .IsUnique()
-                        .HasDatabaseName("IX_TaskRuns_ActiveTaskId")
+                        .HasFilter("\"PvcName\" IS NOT NULL AND \"Status\" NOT IN ('Completed', 'Failed', 'Cancelled', 'TimedOut')");
+
+                    b.HasIndex(new[] { "TaskId" }, "IX_TaskRuns_ActiveTaskId")
+                        .IsUnique()
                         .HasFilter("\"Status\" NOT IN ('Completed', 'Failed', 'Cancelled', 'TimedOut')");
 
-                    b.ToTable("TaskRuns");
+                    b.HasIndex(new[] { "TaskId", "StartedAt" }, "IX_TaskRuns_TaskId_StartedAt");
+
+                    b.ToTable("TaskRuns", t =>
+                        {
+                            t.HasCheckConstraint("CK_TaskRuns_PvcName_NotBlank", "\"PvcName\" IS NULL OR btrim(\"PvcName\") <> ''");
+                        });
                 });
 
             modelBuilder.Entity("ControlPlane.Data.Entities.AgentTask", b =>
@@ -328,7 +343,13 @@ namespace ControlPlane.Data.Migrations
                     b.HasOne("ControlPlane.Data.Entities.HarnessAccountProfile", "HarnessProfile")
                         .WithMany()
                         .HasForeignKey("HarnessProfileId")
-                        .OnDelete(DeleteBehavior.SetNull);
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("ControlPlane.Data.Entities.ProxyProfileEntity", null)
+                        .WithMany()
+                        .HasForeignKey("ProxyProfile")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
 
                     b.Navigation("HarnessProfile");
                 });
@@ -357,6 +378,12 @@ namespace ControlPlane.Data.Migrations
                         .WithMany()
                         .HasForeignKey("HarnessProfileId")
                         .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("ControlPlane.Data.Entities.ProxyProfileEntity", null)
+                        .WithMany()
+                        .HasForeignKey("ProxyProfile")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
 
                     b.HasOne("ControlPlane.Data.Entities.AgentTask", "Task")
                         .WithMany("Runs")

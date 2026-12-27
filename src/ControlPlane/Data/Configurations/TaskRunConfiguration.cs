@@ -14,6 +14,10 @@ public class TaskRunConfiguration : IEntityTypeConfiguration<TaskRun>
 
     public void Configure(EntityTypeBuilder<TaskRun> builder)
     {
+        builder.ToTable(t => t.HasCheckConstraint(
+            "CK_TaskRuns_PvcName_NotBlank",
+            "\"PvcName\" IS NULL OR btrim(\"PvcName\") <> ''"));
+
         builder.HasKey(r => r.Id);
 
         builder.Property(r => r.PodName)
@@ -54,23 +58,27 @@ public class TaskRunConfiguration : IEntityTypeConfiguration<TaskRun>
             .HasForeignKey(r => r.TaskId)
             .OnDelete(DeleteBehavior.Cascade);
 
+        builder.HasOne<ProxyProfileEntity>()
+            .WithMany()
+            .HasForeignKey(r => r.ProxyProfile)
+            .HasPrincipalKey(p => p.Name)
+            .OnDelete(DeleteBehavior.Restrict);
+
         builder.HasOne(r => r.HarnessProfile)
             .WithMany()
             .HasForeignKey(r => r.HarnessProfileId)
             .OnDelete(DeleteBehavior.SetNull);
 
-        builder.HasIndex(r => r.TaskId);
+        builder.HasIndex(r => new { r.TaskId, r.StartedAt }, "IX_TaskRuns_TaskId_StartedAt");
         builder.HasIndex(r => r.Status);
         builder.HasIndex(r => r.PodName);
 
         // Enforce at the database level: at most one active run per Task and per PVC.
-        builder.HasIndex(r => r.TaskId)
-            .HasDatabaseName("IX_TaskRuns_ActiveTaskId")
+        builder.HasIndex(r => r.TaskId, "IX_TaskRuns_ActiveTaskId")
             .IsUnique()
             .HasFilter(ActiveRunSqlFilter);
 
-        builder.HasIndex(r => r.PvcName)
-            .HasDatabaseName("IX_TaskRuns_ActivePvcName")
+        builder.HasIndex(r => r.PvcName, "IX_TaskRuns_ActivePvcName")
             .IsUnique()
             .HasFilter(ActivePvcSqlFilter);
     }

@@ -68,12 +68,19 @@ namespace ControlPlane.Data.Migrations
                 constraints: table =>
                 {
                     table.PrimaryKey("PK_AgentTasks", x => x.Id);
+                    table.CheckConstraint("CK_AgentTasks_PvcName_NotBlank", "\"PvcName\" IS NULL OR btrim(\"PvcName\") <> ''");
                     table.ForeignKey(
                         name: "FK_AgentTasks_HarnessAccountProfiles_HarnessProfileId",
                         column: x => x.HarnessProfileId,
                         principalTable: "HarnessAccountProfiles",
                         principalColumn: "Id",
-                        onDelete: ReferentialAction.SetNull);
+                        onDelete: ReferentialAction.Restrict);
+                    table.ForeignKey(
+                        name: "FK_AgentTasks_ProxyProfiles_ProxyProfile",
+                        column: x => x.ProxyProfile,
+                        principalTable: "ProxyProfiles",
+                        principalColumn: "Name",
+                        onDelete: ReferentialAction.Restrict);
                 });
 
             migrationBuilder.CreateTable(
@@ -101,6 +108,7 @@ namespace ControlPlane.Data.Migrations
                 constraints: table =>
                 {
                     table.PrimaryKey("PK_TaskRuns", x => x.Id);
+                    table.CheckConstraint("CK_TaskRuns_PvcName_NotBlank", "\"PvcName\" IS NULL OR btrim(\"PvcName\") <> ''");
                     table.ForeignKey(
                         name: "FK_TaskRuns_AgentTasks_TaskId",
                         column: x => x.TaskId,
@@ -113,6 +121,12 @@ namespace ControlPlane.Data.Migrations
                         principalTable: "HarnessAccountProfiles",
                         principalColumn: "Id",
                         onDelete: ReferentialAction.SetNull);
+                    table.ForeignKey(
+                        name: "FK_TaskRuns_ProxyProfiles_ProxyProfile",
+                        column: x => x.ProxyProfile,
+                        principalTable: "ProxyProfiles",
+                        principalColumn: "Name",
+                        onDelete: ReferentialAction.Restrict);
                 });
 
             migrationBuilder.CreateTable(
@@ -126,7 +140,7 @@ namespace ControlPlane.Data.Migrations
                     Sequence = table.Column<long>(type: "bigint", nullable: true),
                     EventId = table.Column<Guid>(type: "uuid", nullable: true),
                     Content = table.Column<string>(type: "text", nullable: false),
-                    MetadataJson = table.Column<string>(type: "text", nullable: true),
+                    MetadataJson = table.Column<string>(type: "jsonb", nullable: true),
                     CreatedAt = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false, defaultValueSql: "now()")
                 },
                 constraints: table =>
@@ -155,6 +169,17 @@ namespace ControlPlane.Data.Migrations
                 name: "IX_AgentTasks_HarnessProfileId",
                 table: "AgentTasks",
                 column: "HarnessProfileId");
+
+            migrationBuilder.CreateIndex(
+                name: "IX_AgentTasks_PendingQueue",
+                table: "AgentTasks",
+                columns: new[] { "CreatedAt", "Id" },
+                filter: "\"Status\" = 'Pending'");
+
+            migrationBuilder.CreateIndex(
+                name: "IX_AgentTasks_ProxyProfile",
+                table: "AgentTasks",
+                column: "ProxyProfile");
 
             migrationBuilder.CreateIndex(
                 name: "IX_AgentTasks_PvcName",
@@ -193,7 +218,9 @@ namespace ControlPlane.Data.Migrations
             migrationBuilder.CreateIndex(
                 name: "IX_TaskMessages_RunId_Sequence",
                 table: "TaskMessages",
-                columns: new[] { "RunId", "Sequence" });
+                columns: new[] { "RunId", "Sequence" },
+                unique: true,
+                filter: "\"RunId\" IS NOT NULL AND \"Sequence\" IS NOT NULL");
 
             migrationBuilder.CreateIndex(
                 name: "IX_TaskMessages_TaskId_CreatedAt",
@@ -225,17 +252,24 @@ namespace ControlPlane.Data.Migrations
                 column: "PodName");
 
             migrationBuilder.CreateIndex(
+                name: "IX_TaskRuns_ProxyProfile",
+                table: "TaskRuns",
+                column: "ProxyProfile");
+
+            migrationBuilder.CreateIndex(
                 name: "IX_TaskRuns_Status",
                 table: "TaskRuns",
                 column: "Status");
+
+            migrationBuilder.CreateIndex(
+                name: "IX_TaskRuns_TaskId_StartedAt",
+                table: "TaskRuns",
+                columns: new[] { "TaskId", "StartedAt" });
         }
 
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
-            migrationBuilder.DropTable(
-                name: "ProxyProfiles");
-
             migrationBuilder.DropTable(
                 name: "TaskMessages");
 
@@ -247,6 +281,9 @@ namespace ControlPlane.Data.Migrations
 
             migrationBuilder.DropTable(
                 name: "HarnessAccountProfiles");
+
+            migrationBuilder.DropTable(
+                name: "ProxyProfiles");
         }
     }
 }

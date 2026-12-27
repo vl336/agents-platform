@@ -19,42 +19,52 @@ public sealed class ControlPlaneDatabaseMigrator(
 
     public async Task MigrateAndSeedAsync(CancellationToken cancellationToken = default)
     {
-        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        await db.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var strategyProbeDb = await dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var strategy = strategyProbeDb.Database.CreateExecutionStrategy();
 
-        var lockAcquired = false;
-        try
-        {
-            logger.LogInformation("Acquiring PostgreSQL migration advisory lock ({LockKey})...", MigrationLockKey);
-            await db.Database.ExecuteSqlInterpolatedAsync(
-                $"SELECT pg_advisory_lock({MigrationLockKey})",
-                cancellationToken).ConfigureAwait(false);
-            lockAcquired = true;
-
-            logger.LogInformation("Applying EF Core migrations for ControlPlaneDbContext...");
-            await db.Database.MigrateAsync(cancellationToken).ConfigureAwait(false);
-
-            await SeedDefaultProxyProfileAsync(db, cancellationToken).ConfigureAwait(false);
-            logger.LogInformation("Database migrations and seed completed.");
-        }
-        finally
-        {
-            if (lockAcquired)
+        // Execute the entire Open -> Lock -> Migrate -> Seed -> Unlock unit inside the execution strategy
+        // with a fresh DbContext per attempt so a transient disconnect never silently loses the advisory lock.
+        await strategy.ExecuteAsync(
+            async ct =>
             {
+                await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+                await db.Database.OpenConnectionAsync(ct).ConfigureAwait(false);
+
+                var lockAcquired = false;
                 try
                 {
+                    logger.LogInformation("Acquiring PostgreSQL migration advisory lock ({LockKey})...", MigrationLockKey);
                     await db.Database.ExecuteSqlInterpolatedAsync(
-                        $"SELECT pg_advisory_unlock({MigrationLockKey})",
-                        CancellationToken.None).ConfigureAwait(false);
-                }
-                catch (Exception ex)
-                {
-                    logger.LogWarning(ex, "Failed to release PostgreSQL migration advisory lock.");
-                }
-            }
+                        $"SELECT pg_advisory_lock({MigrationLockKey})",
+                        ct).ConfigureAwait(false);
+                    lockAcquired = true;
 
-            await db.Database.CloseConnectionAsync().ConfigureAwait(false);
-        }
+                    logger.LogInformation("Applying EF Core migrations for ControlPlaneDbContext...");
+                    await db.Database.MigrateAsync(ct).ConfigureAwait(false);
+
+                    await SeedDefaultProxyProfileAsync(db, ct).ConfigureAwait(false);
+                    logger.LogInformation("Database migrations and seed completed.");
+                }
+                finally
+                {
+                    if (lockAcquired)
+                    {
+                        try
+                        {
+                            await db.Database.ExecuteSqlInterpolatedAsync(
+                                $"SELECT pg_advisory_unlock({MigrationLockKey})",
+                                CancellationToken.None).ConfigureAwait(false);
+                        }
+                        catch (Exception ex)
+                        {
+                            logger.LogWarning(ex, "Failed to release PostgreSQL migration advisory lock.");
+                        }
+                    }
+
+                    await db.Database.CloseConnectionAsync().ConfigureAwait(false);
+                }
+            },
+            cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task SeedDefaultProxyProfileAsync(

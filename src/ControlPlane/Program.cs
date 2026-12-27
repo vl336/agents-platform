@@ -10,15 +10,36 @@ builder.AddControlPlaneDatabase("agents-platform");
 // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
 builder.Services.AddOpenApi();
 
-var app = builder.Build();
+await using var app = builder.Build();
 
 var migrateOnly = args.Any(a => string.Equals(a, "--migrate-only", StringComparison.OrdinalIgnoreCase));
-var autoMigrate = builder.Configuration.GetValue("Database:AutoMigrate", defaultValue: true);
+var autoMigrate = builder.Configuration.GetValue("Database:AutoMigrate", defaultValue: false);
 
 if (migrateOnly || autoMigrate)
 {
-    var migrator = app.Services.GetRequiredService<ControlPlaneDatabaseMigrator>();
-    await migrator.MigrateAndSeedAsync(app.Lifetime.ApplicationStopping);
+    using var migrationCts = new CancellationTokenSource();
+    ConsoleCancelEventHandler cancelHandler = (_, e) =>
+    {
+        e.Cancel = true;
+        try { migrationCts.Cancel(); } catch (ObjectDisposedException) { }
+    };
+    EventHandler exitHandler = (_, _) =>
+    {
+        try { migrationCts.Cancel(); } catch (ObjectDisposedException) { }
+    };
+
+    Console.CancelKeyPress += cancelHandler;
+    AppDomain.CurrentDomain.ProcessExit += exitHandler;
+    try
+    {
+        var migrator = app.Services.GetRequiredService<ControlPlaneDatabaseMigrator>();
+        await migrator.MigrateAndSeedAsync(migrationCts.Token);
+    }
+    finally
+    {
+        Console.CancelKeyPress -= cancelHandler;
+        AppDomain.CurrentDomain.ProcessExit -= exitHandler;
+    }
 
     if (migrateOnly)
     {

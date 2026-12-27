@@ -197,6 +197,7 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
         await new ControlPlaneDatabaseMigrator(factory, NullLogger<ControlPlaneDatabaseMigrator>.Instance).MigrateAndSeedAsync();
 
         var reauthProfileId = Guid.NewGuid();
+        var disabledProfileId = Guid.NewGuid();
         var activeCooldownProfileId = Guid.NewGuid();
         var expiredCooldownProfileId = Guid.NewGuid();
 
@@ -210,6 +211,14 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
                     HarnessType = HarnessType.Agy,
                     Status = HarnessAccountStatus.NeedsReauth,
                     StatusReason = "401 Unauthorized"
+                },
+                new HarnessAccountProfile
+                {
+                    Id = disabledProfileId,
+                    Name = "agy-disabled",
+                    HarnessType = HarnessType.Agy,
+                    Status = HarnessAccountStatus.Disabled,
+                    StatusReason = "Disabled by operator"
                 },
                 new HarnessAccountProfile
                 {
@@ -245,6 +254,18 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
                 new AgentTask
                 {
                     Id = Guid.NewGuid(),
+                    Title = "Blocked by Disabled",
+                    Prompt = "p1b",
+                    RepositoryUrl = "https://example.invalid/repo.git",
+                    BranchName = "main",
+                    ProxyProfile = "default",
+                    HarnessType = HarnessType.Agy,
+                    HarnessProfileId = disabledProfileId,
+                    CreatedAt = DateTimeOffset.UtcNow.AddSeconds(2)
+                },
+                new AgentTask
+                {
+                    Id = Guid.NewGuid(),
                     Title = "Blocked by Cooldown",
                     Prompt = "p2",
                     RepositoryUrl = "https://example.invalid/repo.git",
@@ -252,7 +273,7 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
                     ProxyProfile = "default",
                     HarnessType = HarnessType.Agy,
                     HarnessProfileId = activeCooldownProfileId,
-                    CreatedAt = DateTimeOffset.UtcNow.AddSeconds(2)
+                    CreatedAt = DateTimeOffset.UtcNow.AddSeconds(3)
                 },
                 new AgentTask
                 {
@@ -264,7 +285,7 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
                     ProxyProfile = "default",
                     HarnessType = HarnessType.Agy,
                     HarnessProfileId = expiredCooldownProfileId,
-                    CreatedAt = DateTimeOffset.UtcNow.AddSeconds(3)
+                    CreatedAt = DateTimeOffset.UtcNow.AddSeconds(4)
                 });
 
             await seedDb.SaveChangesAsync();
@@ -275,9 +296,143 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
         Assert.NotNull(claimed);
         Assert.Equal("Eligible after Cooldown expired", claimed!.Task.Title);
 
-        // Remaining two tasks must not be claimed while their profiles are blocked.
+        // Verify expired Cooldown profile was reset to Active atomically on claim.
+        await using (var verifyDb = await factory.CreateDbContextAsync())
+        {
+            var profile = await verifyDb.HarnessAccountProfiles.SingleAsync(p => p.Id == expiredCooldownProfileId);
+            Assert.Equal(HarnessAccountStatus.Active, profile.Status);
+            Assert.Null(profile.CooldownUntil);
+        }
+
+        // Remaining three tasks must not be claimed while their profiles are blocked.
         var none = await queue.TryClaimNextTaskAsync("worker-2");
         Assert.Null(none);
+    }
+
+    [Fact]
+    public async Task Queue_DisabledProxyProfile_IsNotClaimed()
+    {
+        var connString = await postgres.CreateDatabaseAsync();
+        var factory = new SimpleDbContextFactory(connString);
+        await new ControlPlaneDatabaseMigrator(factory, NullLogger<ControlPlaneDatabaseMigrator>.Instance).MigrateAndSeedAsync();
+
+        await using (var seedDb = await factory.CreateDbContextAsync())
+        {
+            seedDb.ProxyProfiles.Add(new ProxyProfileEntity
+            {
+                Name = "eu-disabled",
+                ProxyPort = 10802,
+                IsEnabled = false
+            });
+
+            seedDb.AgentTasks.Add(new AgentTask
+            {
+                Id = Guid.NewGuid(),
+                Title = "Disabled proxy task",
+                Prompt = "p",
+                RepositoryUrl = "https://example.invalid/repo.git",
+                BranchName = "main",
+                ProxyProfile = "eu-disabled",
+                HarnessType = HarnessType.Mock
+            });
+
+            await seedDb.SaveChangesAsync();
+        }
+
+        var queue = new PostgresTaskQueueService(factory);
+        Assert.Null(await queue.TryClaimNextTaskAsync("worker-1"));
+    }
+
+    [Fact]
+    public async Task Queue_ManyTasksOnContendedPvc_DoesNotStarveFreePvc()
+    {
+        var connString = await postgres.CreateDatabaseAsync();
+        var factory = new SimpleDbContextFactory(connString);
+        await new ControlPlaneDatabaseMigrator(factory, NullLogger<ControlPlaneDatabaseMigrator>.Instance).MigrateAndSeedAsync();
+
+        const string busyPvc = "pvc-heavy-queue";
+        const string freePvc = "pvc-free";
+
+        await using (var seedDb = await factory.CreateDbContextAsync())
+        {
+            // 20 tasks queued on one PVC + 1 task on a free PVC queued after them.
+            for (var i = 0; i < 20; i++)
+            {
+                seedDb.AgentTasks.Add(new AgentTask
+                {
+                    Id = Guid.NewGuid(),
+                    Title = $"Busy PVC {i}",
+                    Prompt = "busy",
+                    RepositoryUrl = "https://example.invalid/repo.git",
+                    BranchName = "main",
+                    PvcName = busyPvc,
+                    ProxyProfile = "default",
+                    HarnessType = HarnessType.Mock,
+                    CreatedAt = DateTimeOffset.UtcNow.AddSeconds(i)
+                });
+            }
+
+            seedDb.AgentTasks.Add(new AgentTask
+            {
+                Id = Guid.NewGuid(),
+                Title = "Free PVC task",
+                Prompt = "free",
+                RepositoryUrl = "https://example.invalid/repo.git",
+                BranchName = "main",
+                PvcName = freePvc,
+                ProxyProfile = "default",
+                HarnessType = HarnessType.Mock,
+                CreatedAt = DateTimeOffset.UtcNow.AddSeconds(100)
+            });
+
+            await seedDb.SaveChangesAsync();
+        }
+
+        var queue = new PostgresTaskQueueService(factory);
+        var first = await queue.TryClaimNextTaskAsync("worker-1");
+        var second = await queue.TryClaimNextTaskAsync("worker-2");
+
+        Assert.NotNull(first);
+        Assert.Equal(busyPvc, first!.Task.PvcName);
+
+        Assert.NotNull(second);
+        Assert.Equal(freePvc, second!.Task.PvcName);
+    }
+
+    [Fact]
+    public async Task Queue_ConcurrentTasksWithoutPvcName_AllClaimedWithoutDuplicates()
+    {
+        var connString = await postgres.CreateDatabaseAsync();
+        var factory = new SimpleDbContextFactory(connString);
+        await new ControlPlaneDatabaseMigrator(factory, NullLogger<ControlPlaneDatabaseMigrator>.Instance).MigrateAndSeedAsync();
+
+        await using (var seedDb = await factory.CreateDbContextAsync())
+        {
+            for (var i = 0; i < 6; i++)
+            {
+                seedDb.AgentTasks.Add(new AgentTask
+                {
+                    Id = Guid.NewGuid(),
+                    Title = $"No PVC {i}",
+                    Prompt = "p",
+                    RepositoryUrl = "https://example.invalid/repo.git",
+                    BranchName = "main",
+                    PvcName = null,
+                    ProxyProfile = "default",
+                    HarnessType = HarnessType.Mock,
+                    CreatedAt = DateTimeOffset.UtcNow.AddSeconds(i)
+                });
+            }
+
+            await seedDb.SaveChangesAsync();
+        }
+
+        var queue = new PostgresTaskQueueService(factory);
+        var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(i => queue.TryClaimNextTaskAsync($"w-{i}")));
+        var claimed = results.Where(r => r is not null).ToArray();
+
+        Assert.Equal(6, claimed.Length);
+        Assert.Equal(6, claimed.Select(c => c!.Task.Id).Distinct().Count());
     }
 
     private sealed class SimpleDbContextFactory(string connectionString) : IDbContextFactory<ControlPlaneDbContext>
@@ -285,7 +440,7 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
         public ControlPlaneDbContext CreateDbContext()
         {
             var options = new DbContextOptionsBuilder<ControlPlaneDbContext>()
-                .UseNpgsql(connectionString)
+                .UseNpgsql(connectionString, o => o.EnableRetryOnFailure())
                 .Options;
             return new ControlPlaneDbContext(options);
         }
@@ -313,27 +468,35 @@ public sealed class PostgresContainerFixture : IAsyncLifetime
 
         _containerId = runOutput.Trim();
 
-        var portOutput = await RunDockerAsync(["port", _containerId, "5432/tcp"]);
-        // Format: 127.0.0.1:54321
-        var firstLine = portOutput.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).First().Trim();
-        _hostPort = int.Parse(firstLine[(firstLine.LastIndexOf(':') + 1)..]);
-
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
-        while (DateTimeOffset.UtcNow < deadline)
+        try
         {
-            try
-            {
-                await using var conn = new NpgsqlConnection(BuildConnectionString("postgres"));
-                await conn.OpenAsync();
-                return;
-            }
-            catch
-            {
-                await Task.Delay(250);
-            }
-        }
+            var portOutput = await RunDockerAsync(["port", _containerId, "5432/tcp"]);
+            // Format: 127.0.0.1:54321
+            var firstLine = portOutput.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).First().Trim();
+            _hostPort = int.Parse(firstLine[(firstLine.LastIndexOf(':') + 1)..]);
 
-        throw new TimeoutException($"Timed out waiting for temporary Postgres container {_containerId} on port {_hostPort}.");
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
+            while (DateTimeOffset.UtcNow < deadline)
+            {
+                try
+                {
+                    await using var conn = new NpgsqlConnection(BuildConnectionString("postgres"));
+                    await conn.OpenAsync();
+                    return;
+                }
+                catch
+                {
+                    await Task.Delay(250);
+                }
+            }
+
+            throw new TimeoutException($"Timed out waiting for temporary Postgres container {_containerId} on port {_hostPort}.");
+        }
+        catch
+        {
+            await DisposeAsync();
+            throw;
+        }
     }
 
     public async Task<string> CreateDatabaseAsync()

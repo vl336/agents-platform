@@ -18,6 +18,9 @@ public class TaskMessageConfiguration : IEntityTypeConfiguration<TaskMessage>
         builder.Property(m => m.Content)
             .IsRequired();
 
+        builder.Property(m => m.MetadataJson)
+            .HasColumnType("jsonb");
+
         builder.Property(m => m.CreatedAt)
             .HasDefaultValueSql("now()");
 
@@ -32,7 +35,9 @@ public class TaskMessageConfiguration : IEntityTypeConfiguration<TaskMessage>
             .OnDelete(DeleteBehavior.SetNull);
 
         builder.HasIndex(m => new { m.TaskId, m.CreatedAt });
-        builder.HasIndex(m => new { m.RunId, m.Sequence });
+        builder.HasIndex(m => new { m.RunId, m.Sequence }, "IX_TaskMessages_RunId_Sequence")
+            .IsUnique()
+            .HasFilter("\"RunId\" IS NOT NULL AND \"Sequence\" IS NOT NULL");
         builder.HasIndex(m => m.EventId)
             .IsUnique()
             .HasFilter("\"EventId\" IS NOT NULL");
