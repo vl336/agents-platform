@@ -8,7 +8,7 @@
 |---|---|---|---|
 | **0. Проектирование и база** | [00-design-and-foundation.md](00-design-and-foundation.md) | Выполнен | ADR-001, каркас `.NET` + Aspire + EF/UoW, спецификация протокола (ADR-002), конвенции C#-проектов. |
 | **1. Minikube и управляемая сеть** | [01-minikube-and-network.md](01-minikube-and-network.md) | Выполнен | Кластер Minikube с Cilium, 3 неймспейса, секреты вне Git, шлюз `sing-box` с профилями и файрвол. |
-| **2. `PodRunner` и образ песочницы** | [02-pod-runner-mvp.md](02-pod-runner-mvp.md) | В процессе | Двусторонний канал с Control Plane, Egress Guard, абстракция харнесса с заглушкой и Docker-образ пода. |
+| **2. `PodRunner` и образ песочницы** | [02-pod-runner-mvp.md](02-pod-runner-mvp.md) | Выполнен | Двусторонний канал с Control Plane, Egress Guard, абстракция харнесса с заглушкой и Docker-образ пода. |
 | **3. `ControlPlane` + K8s (сквозной MVP)** | [03-control-plane-mvp.md](03-control-plane-mvp.md) | Не начат | Очередь в Postgres, RBAC и управление Pod/PVC через K8s API, маршрутизация чата, сквозной e2e в Minikube. |
 | **4. Боевой харнесс `agy`** | [04-harness-agy.md](04-harness-agy.md) | Не начат | Установка `agy` в образ, интерактивный вход по ссылке и коду, запуск реальных задач в Minikube. |
 | **5. Внешние интеграции** | [05-integrations.md](05-integrations.md) | Не начат | GitHub (вебхуки, триггеры, ответы + стандартные тулы/MCP) и Google Docs/Drive. |

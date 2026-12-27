@@ -1,0 +1,15 @@
+.git
+.gitignore
+.env
+.env.*
+**/.vs
+**/.vscode
+**/.idea
+**/bin
+**/obj
+**/TestResults
+docs
+infra
+scripts
+*.md
+!src/PodRunner/README.md
