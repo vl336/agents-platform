@@ -4,8 +4,9 @@
 
 - **Внутренний адрес сервиса:** `sing-box.proxy-system.svc.cluster.local`
 - **Конфигурация:** монтируется только для чтения в `/etc/sing-box/config.json` из Kubernetes Secret `sing-box-config` (ключ `config.json`), который загружается локально скриптом `scripts/bootstrap-secrets.ps1` на основе шаблона [`sing-box.config.example.json`](../../../sing-box.config.example.json).
-- **Принцип fail-closed (без `direct`):** в конфиге не объявляется `direct` outbound, а последним правилом `route.rules` всегда стоит `{ "action": "reject" }`. Если outbound профиля недоступен или невалиден, трафик завершается ошибкой/блокируется и не уходит напрямую с IP ноды.
+- **Принцип fail-closed (без `direct`):** в конфиге не объявляется `direct` outbound, а последним правилом `route.rules` всегда стоит `{ "action": "reject" }`. Это защищает от двух сценариев: во-первых, любой трафик без совпавшего правила отклоняется вместо неявного fallback на `outbounds[0]` (поведение `sing-box` при отсутствии `route.final`); во-вторых, при недоступном или невалидном outbound профиля трафик завершается ошибкой и не уходит напрямую с IP ноды.
 - **Важно про формат JSON:** [`sing-box.config.example.json`](../../../sing-box.config.example.json) и локальный `sing-box.config.json` должны оставаться строгим RFC 8259 JSON (без комментариев `//`), так как `scripts/bootstrap-secrets.ps1` валидирует их через `ConvertFrom-Json` в PowerShell 5.1.
+- **Логи и K8s-пробы:** в боевом конфиге рекомендуется `"log": { "level": "warn" }`, чтобы частые TCP-пробы `readinessProbe`/`livenessProbe` не зашумляли логи записями `inbound connection`.
 
 ## Схема добавления профилей прокси
 
@@ -33,13 +34,25 @@
   "dns": {
     "servers": [
       {
-        "tag": "remote-dns",
+        "tag": "remote-dns-default",
         "type": "https",
         "server": "1.1.1.1",
         "detour": "proxy-default"
+      },
+      {
+        "tag": "remote-dns-eu",
+        "type": "https",
+        "server": "1.1.1.1",
+        "detour": "proxy-eu"
       }
     ],
-    "final": "remote-dns"
+    "rules": [
+      {
+        "inbound": ["profile-eu"],
+        "server": "remote-dns-eu"
+      }
+    ],
+    "final": "remote-dns-default"
   },
   "inbounds": [
     {
@@ -93,6 +106,10 @@
   }
 }
 ```
+
+> **Нюансы `sing-box 1.12+`:**
+> - Для каждого независимого профиля заводите отдельный DNS-сервер со своим `detour` и правило в `dns.rules`, чтобы локальный DNS-резолв не утекал через чужой outbound.
+> - В `outbounds[].server` предпочтительно указывать IP-адрес. Если используется доменное имя, в `sing-box 1.12+` потребуется явный bootstrap `domain_resolver` (или `route.default_domain_resolver`), не завязанный на тот же `outbound` через `detour` (иначе возникнет DNS-цикл).
 
 ## Контракт синхронизации с `ControlPlane` (`T3.1`) и `CiliumNetworkPolicy` (`T1.4`)
 

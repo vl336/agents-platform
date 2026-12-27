@@ -58,13 +58,13 @@ spec:
             tcpSocket:
               port: profile-default
             initialDelaySeconds: 2
-            periodSeconds: 5
+            periodSeconds: 10
             timeoutSeconds: 2
           livenessProbe:
             tcpSocket:
               port: profile-default
             initialDelaySeconds: 5
-            periodSeconds: 10
+            periodSeconds: 20
             timeoutSeconds: 2
           volumeMounts:
             - name: config
