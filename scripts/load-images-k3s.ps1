@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     Builds (optional) and imports local Docker images into the Vagrant k3s containerd store
-    via `docker save` -> `vagrant ssh -c "sudo k3s ctr images import -"`.
+    via `docker save` -> `vagrant upload` -> `sudo k3s ctr images import`.
 
 .DESCRIPTION
     Compatible with Windows PowerShell 5.1 and PowerShell 7+.
@@ -72,7 +72,7 @@ try {
         & vagrant upload $tarPath $remoteTar
         if ($LASTEXITCODE -ne 0) { throw "vagrant upload failed for '$image'." }
 
-        & vagrant ssh -c "sudo k3s ctr images import '$remoteTar' && rm -f '$remoteTar'"
+        & vagrant ssh -c "sudo k3s ctr images import '$remoteTar'; rc=`$?; rm -f '$remoteTar'; exit `$rc"
         if ($LASTEXITCODE -ne 0) { throw "k3s ctr images import failed for '$image'." }
 
         Remove-Item -LiteralPath $tarPath -Force -ErrorAction SilentlyContinue

@@ -6,7 +6,7 @@
 
 ## 1. Поднятие кластера Vagrant (`k3s` + Cilium)
 
-Требования на хосте: `vagrant`, провайдер (`virtualbox`, `libvirt` или `hyperv`), `docker`, `kubectl`.
+Требования на хосте: `vagrant`, провайдер (`virtualbox` или `libvirt`), `docker`, `kubectl`.
 
 ```powershell
 vagrant up

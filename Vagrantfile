@@ -17,8 +17,6 @@ Vagrant.configure("2") do |config|
   config.vm.hostname = "agents-k3s"
 
   config.vm.network "private_network", ip: VAGRANT_NODE_IP
-  # Forward k3s Kubernetes API port to host loopback for convenient kubectl access.
-  config.vm.network "forwarded_port", guest: 6443, host: 16443, host_ip: "127.0.0.1", auto_correct: true
 
   config.vm.synced_folder ".", "/vagrant", disabled: false
 
@@ -32,12 +30,6 @@ Vagrant.configure("2") do |config|
   config.vm.provider "libvirt" do |lv|
     lv.memory = VAGRANT_MEMORY_MB
     lv.cpus = VAGRANT_CPUS
-  end
-
-  config.vm.provider "hyperv" do |hv|
-    hv.vmname = "agents-platform-k3s"
-    hv.memory = VAGRANT_MEMORY_MB
-    hv.cpus = VAGRANT_CPUS
   end
 
   config.vm.provision "shell",
