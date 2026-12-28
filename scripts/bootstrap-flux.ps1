@@ -110,7 +110,13 @@ if ($useHttpsToken) {
     }
     finally {
         if (Test-Path -LiteralPath $tempEnv) {
-            [System.IO.File]::WriteAllText($tempEnv, "", [System.Text.UTF8Encoding]::new($false))
+            try {
+                $len = (Get-Item -LiteralPath $tempEnv).Length
+                if ($len -gt 0) {
+                    [System.IO.File]::WriteAllBytes($tempEnv, (New-Object byte[] $len))
+                }
+            }
+            catch { }
             Remove-Item -LiteralPath $tempEnv -Force -ErrorAction SilentlyContinue
         }
     }
@@ -145,9 +151,10 @@ if ($LASTEXITCODE -ne 0) {
     throw "Failed to apply Flux overlay '$fluxOverlayPath'."
 }
 
-if ($authConfigured) {
-    $patchSpec = @{
-        secretRef = @{ name = "flux-git-auth" }
+if ($authConfigured -or -not [string]::IsNullOrWhiteSpace($GitUrl)) {
+    $patchSpec = @{}
+    if ($authConfigured) {
+        $patchSpec["secretRef"] = @{ name = "flux-git-auth" }
     }
     if (-not [string]::IsNullOrWhiteSpace($GitUrl)) {
         $patchSpec["url"] = $GitUrl.Trim()
@@ -157,9 +164,18 @@ if ($authConfigured) {
     }
 
     $patchJson = (@{ spec = $patchSpec } | ConvertTo-Json -Compress -Depth 4)
-    Write-Host "[flux-bootstrap] Patching GitRepository/agents-platform to reference secret 'flux-git-auth'..."
-    & kubectl @ctxArgs -n flux-system patch gitrepository/agents-platform --type=merge -p $patchJson
-    if ($LASTEXITCODE -ne 0) { throw "Failed to patch GitRepository/agents-platform with secretRef." }
+    $tempPatch = Join-Path ([System.IO.Path]::GetTempPath()) ("flux-patch-" + [Guid]::NewGuid().ToString("N") + ".json")
+    try {
+        [System.IO.File]::WriteAllText($tempPatch, $patchJson, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "[flux-bootstrap] Patching GitRepository/agents-platform..."
+        & kubectl @ctxArgs -n flux-system patch gitrepository/agents-platform --type=merge --patch-file $tempPatch
+        if ($LASTEXITCODE -ne 0) { throw "Failed to patch GitRepository/agents-platform." }
+    }
+    finally {
+        if (Test-Path -LiteralPath $tempPatch) {
+            Remove-Item -LiteralPath $tempPatch -Force -ErrorAction SilentlyContinue
+        }
+    }
 }
 
 if (-not $SkipWait) {

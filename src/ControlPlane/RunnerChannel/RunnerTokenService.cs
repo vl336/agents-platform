@@ -310,6 +310,10 @@ public sealed class RunnerTokenService : IRunnerTokenService
         lock (state.Sync)
         {
             state.TerminalGraceUntil ??= now.AddSeconds(_options.TerminalRetryGraceSeconds);
+            if (state.ActiveExpiresAt == default)
+            {
+                state.ActiveExpiresAt = now.AddSeconds(_options.TokenTtlSeconds);
+            }
             state.ActiveToken = null;
         }
 
@@ -318,10 +322,15 @@ public sealed class RunnerTokenService : IRunnerTokenService
 
     public void Revoke(Guid runId)
     {
+        var now = _timeProvider.GetUtcNow();
         var state = _states.GetOrAdd(runId, _ => new RunTokenState());
         lock (state.Sync)
         {
             state.Revoked = true;
+            if (state.ActiveExpiresAt == default)
+            {
+                state.ActiveExpiresAt = now.AddSeconds(_options.TokenTtlSeconds);
+            }
             state.ActiveToken = null;
         }
 
@@ -341,9 +350,11 @@ public sealed class RunnerTokenService : IRunnerTokenService
             var canEvict = false;
             lock (state.Sync)
             {
+                // Never evict a run's state while its JWT could still be unexpired;
+                // otherwise IsSessionAllowed would fail open for a terminal/revoked token.
                 var activeExpired = state.ActiveExpiresAt != default && now > state.ActiveExpiresAt.AddMinutes(5);
-                var terminalExpired = state.TerminalGraceUntil.HasValue && now > state.TerminalGraceUntil.Value.AddMinutes(5);
-                canEvict = activeExpired || terminalExpired;
+                var terminalExpired = !state.TerminalGraceUntil.HasValue || now > state.TerminalGraceUntil.Value.AddMinutes(5);
+                canEvict = activeExpired && terminalExpired;
             }
 
             if (canEvict)

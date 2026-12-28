@@ -1,4 +1,5 @@
-﻿using Microsoft.Extensions.Logging;
+﻿using System.Runtime.InteropServices;
+using Microsoft.Extensions.Logging;
 using PodRunner.Client;
 using PodRunner.Harness;
 using PodRunner.Security;
@@ -118,6 +119,20 @@ ConsoleCancelEventHandler cancelKeyHandler = (_, e) =>
         // Process already exiting.
     }
 };
+using var sigTermRegistration = OperatingSystem.IsWindows()
+    ? null
+    : PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx =>
+    {
+        ctx.Cancel = true;
+        try
+        {
+            shutdownCts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Process already exiting.
+        }
+    });
 EventHandler processExitHandler = (_, _) =>
 {
     try
@@ -190,14 +205,22 @@ try
             else if (command is CancelTaskCommand cancel)
             {
                 logger.LogInformation("Run {RunId} cancelled: {Reason}", runId, cancel.Reason);
-                using var completeCts = new CancellationTokenSource(TimeSpan.FromSeconds(ProtocolConstants.CancelGracePeriodSeconds));
-                if (client.CurrentStatus != RunStatus.Starting && !client.CurrentStatus.IsTerminal())
+                try
                 {
-                    await client.SendStatusChangedAsync(RunStatus.Cancelling, cancel.Reason, completeCts.Token);
-                }
+                    using var completeCts = new CancellationTokenSource(TimeSpan.FromSeconds(ProtocolConstants.CancelGracePeriodSeconds));
+                    if (client.CurrentStatus != RunStatus.Starting && !client.CurrentStatus.IsTerminal())
+                    {
+                        await client.SendStatusChangedAsync(RunStatus.Cancelling, cancel.Reason, completeCts.Token);
+                    }
 
-                await client.SendCompletedAsync(RunOutcome.Cancelled, summary: cancel.Reason, cancellationToken: completeCts.Token);
-                return 0;
+                    await client.SendCompletedAsync(RunOutcome.Cancelled, summary: cancel.Reason, cancellationToken: completeCts.Token);
+                    return 0;
+                }
+                catch (OperationCanceledException)
+                {
+                    logger.LogWarning("Timed out reporting cancellation completion for run {RunId}", runId);
+                    return 1;
+                }
             }
         }
 
@@ -207,19 +230,32 @@ try
     {
         var reason = client.CancellationReason ?? "Cancelled by ControlPlane.";
         logger.LogInformation("Run {RunId} cancelled: {Reason}", runId, reason);
-        using var completeCts = new CancellationTokenSource(TimeSpan.FromSeconds(ProtocolConstants.CancelGracePeriodSeconds));
-        if (client.CurrentStatus != RunStatus.Starting && !client.CurrentStatus.IsTerminal())
+        try
         {
-            await client.SendStatusChangedAsync(RunStatus.Cancelling, reason, completeCts.Token);
-        }
+            using var completeCts = new CancellationTokenSource(TimeSpan.FromSeconds(ProtocolConstants.CancelGracePeriodSeconds));
+            if (client.CurrentStatus != RunStatus.Starting && !client.CurrentStatus.IsTerminal())
+            {
+                await client.SendStatusChangedAsync(RunStatus.Cancelling, reason, completeCts.Token);
+            }
 
-        await client.SendCompletedAsync(RunOutcome.Cancelled, summary: reason, cancellationToken: completeCts.Token);
-        return 0;
+            await client.SendCompletedAsync(RunOutcome.Cancelled, summary: reason, cancellationToken: completeCts.Token);
+            return 0;
+        }
+        catch (OperationCanceledException)
+        {
+            logger.LogWarning("Timed out reporting cancellation completion for run {RunId}", runId);
+            return 1;
+        }
     }
-    catch (OperationCanceledException)
+    catch (OperationCanceledException) when (shutdownCts.IsCancellationRequested)
     {
         logger.LogInformation("PodRunner shutting down for run {RunId}", runId);
         return 0;
+    }
+    catch (OperationCanceledException ex)
+    {
+        logger.LogError(ex, "Unexpected internal cancellation/timeout for run {RunId}", runId);
+        return 1;
     }
     catch (RunnerProtocolException ex)
     {

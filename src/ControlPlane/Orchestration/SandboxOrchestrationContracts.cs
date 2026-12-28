@@ -70,6 +70,8 @@ public sealed class SandboxOrchestrationOptions
 
     public TimeSpan ZombieTimeout { get; set; } = TimeSpan.FromSeconds(ProtocolConstants.ZombieTimeoutSeconds);
 
+    public TimeSpan CancelGracePeriod { get; set; } = TimeSpan.FromSeconds(ProtocolConstants.CancelGracePeriodSeconds);
+
     /// <summary>
     /// Grace window before declaring a newly started run's pod as POD_MISSING.
     /// </summary>

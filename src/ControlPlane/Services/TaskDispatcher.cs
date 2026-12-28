@@ -247,23 +247,34 @@ public sealed class TaskDispatcher(
             async ct =>
             {
                 await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-                var now = DateTimeOffset.UtcNow;
+                await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    var now = DateTimeOffset.UtcNow;
 
-                await db.AgentTasks
-                    .Where(t => t.Id == taskId)
-                    .ExecuteUpdateAsync(
-                        s => s.SetProperty(t => t.PvcName, pvcName)
-                              .SetProperty(t => t.UpdatedAt, now),
-                        ct)
-                    .ConfigureAwait(false);
+                    await db.AgentTasks
+                        .Where(t => t.Id == taskId)
+                        .ExecuteUpdateAsync(
+                            s => s.SetProperty(t => t.PvcName, pvcName)
+                                  .SetProperty(t => t.UpdatedAt, now),
+                            ct)
+                        .ConfigureAwait(false);
 
-                await db.TaskRuns
-                    .Where(r => r.Id == runId)
-                    .ExecuteUpdateAsync(
-                        s => s.SetProperty(r => r.PodName, podName)
-                              .SetProperty(r => r.PvcName, pvcName),
-                        ct)
-                    .ConfigureAwait(false);
+                    await db.TaskRuns
+                        .Where(r => r.Id == runId)
+                        .ExecuteUpdateAsync(
+                            s => s.SetProperty(r => r.PodName, podName)
+                                  .SetProperty(r => r.PvcName, pvcName),
+                            ct)
+                        .ConfigureAwait(false);
+
+                    await tx.CommitAsync(ct).ConfigureAwait(false);
+                }
+                catch
+                {
+                    try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+                    throw;
+                }
             },
             cancellationToken).ConfigureAwait(false);
     }
@@ -279,27 +290,38 @@ public sealed class TaskDispatcher(
                 async ct =>
                 {
                     await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-                    var now = DateTimeOffset.UtcNow;
+                    await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+                    try
+                    {
+                        var now = DateTimeOffset.UtcNow;
 
-                    await db.TaskRuns
-                        .Where(r => r.Id == runId)
-                        .ExecuteUpdateAsync(
-                            s => s.SetProperty(r => r.Status, RunStatus.Failed)
-                                  .SetProperty(r => r.Outcome, RunOutcome.Failed)
-                                  .SetProperty(r => r.ErrorCode, "SANDBOX_START_FAILED")
-                                  .SetProperty(r => r.ErrorMessage, errorMessage)
-                                  .SetProperty(r => r.Summary, errorMessage)
-                                  .SetProperty(r => r.CompletedAt, now),
-                            ct)
-                        .ConfigureAwait(false);
+                        await db.TaskRuns
+                            .Where(r => r.Id == runId)
+                            .ExecuteUpdateAsync(
+                                s => s.SetProperty(r => r.Status, RunStatus.Failed)
+                                      .SetProperty(r => r.Outcome, RunOutcome.Failed)
+                                      .SetProperty(r => r.ErrorCode, "SANDBOX_START_FAILED")
+                                      .SetProperty(r => r.ErrorMessage, errorMessage)
+                                      .SetProperty(r => r.Summary, errorMessage)
+                                      .SetProperty(r => r.CompletedAt, now),
+                                ct)
+                            .ConfigureAwait(false);
 
-                    await db.AgentTasks
-                        .Where(t => t.Id == taskId && t.Status == AgentTaskStatus.Running)
-                        .ExecuteUpdateAsync(
-                            s => s.SetProperty(t => t.Status, AgentTaskStatus.Failed)
-                                  .SetProperty(t => t.UpdatedAt, now),
-                            ct)
-                        .ConfigureAwait(false);
+                        await db.AgentTasks
+                            .Where(t => t.Id == taskId && t.Status == AgentTaskStatus.Running)
+                            .ExecuteUpdateAsync(
+                                s => s.SetProperty(t => t.Status, AgentTaskStatus.Failed)
+                                      .SetProperty(t => t.UpdatedAt, now),
+                                ct)
+                            .ConfigureAwait(false);
+
+                        await tx.CommitAsync(ct).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+                        throw;
+                    }
                 },
                 CancellationToken.None).ConfigureAwait(false);
         }
@@ -320,27 +342,38 @@ public sealed class TaskDispatcher(
                 async ct =>
                 {
                     await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-                    var now = DateTimeOffset.UtcNow;
+                    await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+                    try
+                    {
+                        var now = DateTimeOffset.UtcNow;
 
-                    await db.TaskRuns
-                        .Where(r => r.Id == runId)
-                        .ExecuteUpdateAsync(
-                            s => s.SetProperty(r => r.Status, RunStatus.Cancelled)
-                                  .SetProperty(r => r.Outcome, RunOutcome.Cancelled)
-                                  .SetProperty(r => r.ErrorCode, "HARNESS_PROFILE_UNAVAILABLE")
-                                  .SetProperty(r => r.ErrorMessage, reason)
-                                  .SetProperty(r => r.Summary, reason)
-                                  .SetProperty(r => r.CompletedAt, now),
-                            ct)
-                        .ConfigureAwait(false);
+                        await db.TaskRuns
+                            .Where(r => r.Id == runId)
+                            .ExecuteUpdateAsync(
+                                s => s.SetProperty(r => r.Status, RunStatus.Cancelled)
+                                      .SetProperty(r => r.Outcome, RunOutcome.Cancelled)
+                                      .SetProperty(r => r.ErrorCode, "HARNESS_PROFILE_UNAVAILABLE")
+                                      .SetProperty(r => r.ErrorMessage, reason)
+                                      .SetProperty(r => r.Summary, reason)
+                                      .SetProperty(r => r.CompletedAt, now),
+                                ct)
+                            .ConfigureAwait(false);
 
-                    await db.AgentTasks
-                        .Where(t => t.Id == taskId && t.Status == AgentTaskStatus.Running)
-                        .ExecuteUpdateAsync(
-                            s => s.SetProperty(t => t.Status, AgentTaskStatus.Pending)
-                                  .SetProperty(t => t.UpdatedAt, now),
-                            ct)
-                        .ConfigureAwait(false);
+                        await db.AgentTasks
+                            .Where(t => t.Id == taskId && t.Status == AgentTaskStatus.Running)
+                            .ExecuteUpdateAsync(
+                                s => s.SetProperty(t => t.Status, AgentTaskStatus.Pending)
+                                      .SetProperty(t => t.UpdatedAt, now),
+                                ct)
+                            .ConfigureAwait(false);
+
+                        await tx.CommitAsync(ct).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+                        throw;
+                    }
                 },
                 CancellationToken.None).ConfigureAwait(false);
         }
@@ -365,37 +398,48 @@ public sealed class TaskDispatcher(
                 async ct =>
                 {
                     await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-                    var now = DateTimeOffset.UtcNow;
-                    var boundedReason = reason.Length <= 500 ? reason : reason[..500];
+                    await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+                    try
+                    {
+                        var now = DateTimeOffset.UtcNow;
+                        var boundedReason = reason.Length <= 500 ? reason : reason[..500];
 
-                    await db.HarnessAccountProfiles
-                        .Where(p => p.Id == profileId && p.Status != HarnessAccountStatus.Disabled)
-                        .ExecuteUpdateAsync(
-                            s => s.SetProperty(p => p.Status, HarnessAccountStatus.NeedsReauth)
-                                  .SetProperty(p => p.StatusReason, boundedReason)
-                                  .SetProperty(p => p.UpdatedAt, now),
-                            ct)
-                        .ConfigureAwait(false);
+                        await db.HarnessAccountProfiles
+                            .Where(p => p.Id == profileId && p.Status != HarnessAccountStatus.Disabled)
+                            .ExecuteUpdateAsync(
+                                s => s.SetProperty(p => p.Status, HarnessAccountStatus.NeedsReauth)
+                                      .SetProperty(p => p.StatusReason, boundedReason)
+                                      .SetProperty(p => p.UpdatedAt, now),
+                                ct)
+                            .ConfigureAwait(false);
 
-                    await db.TaskRuns
-                        .Where(r => r.Id == runId)
-                        .ExecuteUpdateAsync(
-                            s => s.SetProperty(r => r.Status, RunStatus.Failed)
-                                  .SetProperty(r => r.Outcome, RunOutcome.Failed)
-                                  .SetProperty(r => r.ErrorCode, ProtocolErrorCodes.NeedsReauth)
-                                  .SetProperty(r => r.ErrorMessage, boundedReason)
-                                  .SetProperty(r => r.Summary, boundedReason)
-                                  .SetProperty(r => r.CompletedAt, now),
-                            ct)
-                        .ConfigureAwait(false);
+                        await db.TaskRuns
+                            .Where(r => r.Id == runId)
+                            .ExecuteUpdateAsync(
+                                s => s.SetProperty(r => r.Status, RunStatus.Failed)
+                                      .SetProperty(r => r.Outcome, RunOutcome.Failed)
+                                      .SetProperty(r => r.ErrorCode, ProtocolErrorCodes.NeedsReauth)
+                                      .SetProperty(r => r.ErrorMessage, boundedReason)
+                                      .SetProperty(r => r.Summary, boundedReason)
+                                      .SetProperty(r => r.CompletedAt, now),
+                                ct)
+                            .ConfigureAwait(false);
 
-                    await db.AgentTasks
-                        .Where(t => t.Id == taskId && t.Status == AgentTaskStatus.Running)
-                        .ExecuteUpdateAsync(
-                            s => s.SetProperty(t => t.Status, AgentTaskStatus.Failed)
-                                  .SetProperty(t => t.UpdatedAt, now),
-                            ct)
-                        .ConfigureAwait(false);
+                        await db.AgentTasks
+                            .Where(t => t.Id == taskId && t.Status == AgentTaskStatus.Running)
+                            .ExecuteUpdateAsync(
+                                s => s.SetProperty(t => t.Status, AgentTaskStatus.Failed)
+                                      .SetProperty(t => t.UpdatedAt, now),
+                                ct)
+                            .ConfigureAwait(false);
+
+                        await tx.CommitAsync(ct).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+                        throw;
+                    }
                 },
                 CancellationToken.None).ConfigureAwait(false);
         }

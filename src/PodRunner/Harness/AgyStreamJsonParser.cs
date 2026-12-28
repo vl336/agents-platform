@@ -133,7 +133,7 @@ public static class AgyStreamJsonParser
         var text = ExtractText(root);
         var toolSummary = ExtractToolUsesFromMessage(root);
 
-        if (!string.IsNullOrWhiteSpace(text))
+        if (isDelta ? !string.IsNullOrEmpty(text) : !string.IsNullOrWhiteSpace(text))
         {
             return new AgyStreamEvent(
                 AgyStreamEventKind.AssistantText,

@@ -264,7 +264,7 @@ public sealed class RunOrchestrator(
         {
             throw;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }

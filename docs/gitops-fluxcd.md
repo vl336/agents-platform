@@ -8,8 +8,9 @@
 
 Предварительно убедитесь, что:
 1. Кластер поднят (`vagrant up`, затем `$env:KUBECONFIG = (Resolve-Path .vagrant\kubeconfig).Path` для контекста `vagrant-k3s`, либо Minikube `agents-platform`).
-2. Образы загружены (`.\scripts\load-images-k3s.ps1 -Build -IncludePostgres`).
-3. Секреты созданы (`.\scripts\bootstrap-secrets.ps1 -KubeContext vagrant-k3s`).
+2. Базовые неймспейсы созданы (`kubectl --context vagrant-k3s apply -k infra/base/namespaces`), иначе `bootstrap-secrets.ps1` завершится с ошибкой.
+3. Образы загружены (`.\scripts\load-images-k3s.ps1 -Build -IncludePostgres`).
+4. Секреты созданы (`.\scripts\bootstrap-secrets.ps1 -KubeContext vagrant-k3s`).
 
 Запуск FluxCD и подключение синка `infra/clusters/vagrant-k3s/`:
 
@@ -41,7 +42,7 @@
 ## 3. Финальный e2e-прогон
 
 ```powershell
-.\scripts\verify-e2e.ps1 -KubeContext vagrant-k3s -VerifyFlux -HarnessType agy
+.\scripts\verify-e2e.ps1 -KubeContext vagrant-k3s -VerifyFlux -HarnessType mock
 ```
 
 Скрипт проверяет:

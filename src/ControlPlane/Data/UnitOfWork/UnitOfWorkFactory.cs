@@ -14,24 +14,26 @@ public abstract class UnitOfWorkFactory<TContext, TUnitOfWork>(
         await using var strategyContext = await dbContextFactory.CreateDbContextAsync(ct);
         var strategy = strategyContext.Database.CreateExecutionStrategy();
 
-        await strategy.ExecuteAsync(async () =>
-        {
-            await using var dbContext = await dbContextFactory.CreateDbContextAsync(ct);
-            await using var transaction = await dbContext.Database.BeginTransactionAsync(ct);
-
-            try
+        await strategy.ExecuteAsync(
+            async token =>
             {
-                await operation(CreateUnitOfWork(dbContext));
+                await using var dbContext = await dbContextFactory.CreateDbContextAsync(token);
+                await using var transaction = await dbContext.Database.BeginTransactionAsync(token);
 
-                await dbContext.SaveChangesAsync(ct);
-                await transaction.CommitAsync(ct);
-            }
-            catch
-            {
-                await transaction.RollbackAsync(ct);
-                throw;
-            }
-        });
+                try
+                {
+                    await operation(CreateUnitOfWork(dbContext));
+
+                    await dbContext.SaveChangesAsync(token);
+                    await transaction.CommitAsync(token);
+                }
+                catch
+                {
+                    try { await transaction.RollbackAsync(CancellationToken.None); } catch { }
+                    throw;
+                }
+            },
+            ct);
     }
 
     public async Task<T> ExecuteAsync<T>(Func<TUnitOfWork, Task<T>> operation, CancellationToken ct = default)
@@ -39,25 +41,27 @@ public abstract class UnitOfWorkFactory<TContext, TUnitOfWork>(
         await using var strategyContext = await dbContextFactory.CreateDbContextAsync(ct);
         var strategy = strategyContext.Database.CreateExecutionStrategy();
 
-        return await strategy.ExecuteAsync(async () =>
-        {
-            await using var dbContext = await dbContextFactory.CreateDbContextAsync(ct);
-            await using var transaction = await dbContext.Database.BeginTransactionAsync(ct);
-
-            try
+        return await strategy.ExecuteAsync(
+            async token =>
             {
-                var result = await operation(CreateUnitOfWork(dbContext));
+                await using var dbContext = await dbContextFactory.CreateDbContextAsync(token);
+                await using var transaction = await dbContext.Database.BeginTransactionAsync(token);
 
-                await dbContext.SaveChangesAsync(ct);
-                await transaction.CommitAsync(ct);
+                try
+                {
+                    var result = await operation(CreateUnitOfWork(dbContext));
 
-                return result;
-            }
-            catch
-            {
-                await transaction.RollbackAsync(ct);
-                throw;
-            }
-        });
+                    await dbContext.SaveChangesAsync(token);
+                    await transaction.CommitAsync(token);
+
+                    return result;
+                }
+                catch
+                {
+                    try { await transaction.RollbackAsync(CancellationToken.None); } catch { }
+                    throw;
+                }
+            },
+            ct);
     }
 }

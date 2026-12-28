@@ -75,8 +75,11 @@ function Read-DotEnvFile {
 
         $val = $line.Substring($eqIndex + 1).Trim()
 
-        if ($val.Length -ge 2 -and (($val[0] -eq '"' -and $val[$val.Length - 1] -eq '"') -or ($val[0] -eq "'" -and $val[$val.Length - 1] -eq "'"))) {
-            $val = $val.Substring(1, $val.Length - 2)
+        if ($val -match '^"([^"]*)"(?:\s+#.*)?$') {
+            $val = $Matches[1]
+        }
+        elseif ($val -match "^'([^']*)'(?:\s+#.*)?$") {
+            $val = $Matches[1]
         }
         elseif ($val -match '^(.*?)\s+#.*$') {
             $val = $Matches[1].TrimEnd()

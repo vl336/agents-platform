@@ -98,40 +98,42 @@ public sealed partial class AgyAgentHarness(
         };
 
         string? mcpSettingsPath = null;
-        var googleWorkspaceConfig = GoogleWorkspacePodRuntime.TryParse(context.GoogleWorkspaceConfigJson);
-        if (googleWorkspaceConfig is not null)
+        try
         {
-            env[ProtocolConstants.GoogleWorkspaceAccessTokenEnvironmentVariable] = googleWorkspaceConfig.AccessToken;
-            env["GOOGLE_DOCS_API_BASE_URL"] = googleWorkspaceConfig.DocsApiBaseUrl;
-            env["GOOGLE_DRIVE_API_BASE_URL"] = googleWorkspaceConfig.DriveApiBaseUrl;
-
-            mcpSettingsPath = GoogleWorkspacePodRuntime.WriteMcpSettingsFile(homeDirectory, googleWorkspaceConfig);
-            if (!string.IsNullOrWhiteSpace(mcpSettingsPath))
+            var googleWorkspaceConfig = GoogleWorkspacePodRuntime.TryParse(context.GoogleWorkspaceConfigJson);
+            if (googleWorkspaceConfig is not null)
             {
-                arguments.Add("--settings");
-                arguments.Add(mcpSettingsPath);
+                env[ProtocolConstants.GoogleWorkspaceAccessTokenEnvironmentVariable] = googleWorkspaceConfig.AccessToken;
+                env["GOOGLE_DOCS_API_BASE_URL"] = googleWorkspaceConfig.DocsApiBaseUrl;
+                env["GOOGLE_DRIVE_API_BASE_URL"] = googleWorkspaceConfig.DriveApiBaseUrl;
+
+                mcpSettingsPath = GoogleWorkspacePodRuntime.WriteMcpSettingsFile(homeDirectory, googleWorkspaceConfig);
+                if (!string.IsNullOrWhiteSpace(mcpSettingsPath))
+                {
+                    arguments.Add("--settings");
+                    arguments.Add(mcpSettingsPath);
+                }
             }
-        }
 
-        var startInfo = ChildProcessEnvironment.CreateStartInfo(
-            _options.Executable,
-            arguments,
-            context.WorkspaceDirectory,
-            env);
-        startInfo.RedirectStandardInput = true;
-        startInfo.RedirectStandardOutput = true;
-        startInfo.RedirectStandardError = true;
+            var startInfo = ChildProcessEnvironment.CreateStartInfo(
+                _options.Executable,
+                arguments,
+                context.WorkspaceDirectory,
+                env);
+            startInfo.RedirectStandardInput = true;
+            startInfo.RedirectStandardOutput = true;
+            startInfo.RedirectStandardError = true;
 
-        await context.Events.LogAsync(
-            RunLogLevel.Info,
-            $"Starting agy CLI in workspace '{context.WorkspaceDirectory}'.",
-            cancellationToken).ConfigureAwait(false);
+            await context.Events.LogAsync(
+                RunLogLevel.Info,
+                $"Starting agy CLI in workspace '{context.WorkspaceDirectory}'.",
+                cancellationToken).ConfigureAwait(false);
 
-        using var process = new Process { StartInfo = startInfo };
-        if (!process.Start())
-        {
-            throw new InvalidOperationException($"Failed to start '{_options.Executable}'.");
-        }
+            using var process = new Process { StartInfo = startInfo };
+            if (!process.Start())
+            {
+                throw new InvalidOperationException($"Failed to start '{_options.Executable}'.");
+            }
 
         var stdinGate = new SemaphoreSlim(1, 1);
         var stdinClosed = false;
@@ -225,11 +227,6 @@ public sealed partial class AgyAgentHarness(
                 await AwaitBackgroundTaskSafeAsync(stderrTask).ConfigureAwait(false);
             }
 
-            if (!string.IsNullOrWhiteSpace(mcpSettingsPath))
-            {
-                try { File.Delete(mcpSettingsPath); } catch { }
-            }
-
             stdinGate.Dispose();
         }
 
@@ -288,6 +285,14 @@ public sealed partial class AgyAgentHarness(
         return new HarnessResult(
             RunOutcome.Completed,
             Summary: string.IsNullOrWhiteSpace(lastFinalSummary) ? "Agy task completed." : lastFinalSummary);
+        }
+        finally
+        {
+            if (!string.IsNullOrWhiteSpace(mcpSettingsPath))
+            {
+                try { File.Delete(mcpSettingsPath); } catch { }
+            }
+        }
     }
 
     internal static IReadOnlyList<string> BuildArguments(IReadOnlyDictionary<string, string>? options)
@@ -568,10 +573,18 @@ public sealed partial class AgyAgentHarness(
                             {
                                 if (context.UserMessages.TryRead(out var queuedMsg))
                                 {
-                                    var ndjson = AgyStreamJsonParser.FormatUserTurnNdjson(queuedMsg.Content);
-                                    await process.StandardInput.WriteLineAsync(ndjson.AsMemory(), cancellationToken).ConfigureAwait(false);
-                                    await process.StandardInput.FlushAsync(cancellationToken).ConfigureAwait(false);
-                                    incrementPending();
+                                    try
+                                    {
+                                        var ndjson = AgyStreamJsonParser.FormatUserTurnNdjson(queuedMsg.Content);
+                                        await process.StandardInput.WriteLineAsync(ndjson.AsMemory(), cancellationToken).ConfigureAwait(false);
+                                        await process.StandardInput.FlushAsync(cancellationToken).ConfigureAwait(false);
+                                        incrementPending();
+                                    }
+                                    catch (IOException)
+                                    {
+                                        // Child process already closed stdin / exited; let exit-code classification run.
+                                        markClosed();
+                                    }
                                 }
                                 else
                                 {

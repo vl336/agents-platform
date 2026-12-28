@@ -90,6 +90,7 @@ public sealed class RunnerHub(
             claims is null ||
             !tokenService.IsSessionAllowed(claims))
         {
+            Context.Abort();
             throw new HubException("Unauthorized runner connection.");
         }
 
@@ -121,6 +122,7 @@ public sealed class RunnerHub(
             claims is null ||
             !tokenService.IsSessionAllowed(claims))
         {
+            Context.Abort();
             throw new HubException("Unauthorized runner connection.");
         }
 
@@ -131,6 +133,7 @@ public sealed class RunnerHub(
     {
         if (!RunnerBearerAuthenticationHandler.TryExtractClaims(Context.User, out var claims) || claims is null)
         {
+            Context.Abort();
             return Task.FromResult(new EventAck(
                 evt.EventId,
                 evt.Sequence,
@@ -139,6 +142,19 @@ public sealed class RunnerHub(
                 LastCommittedSequence: 0,
                 EventRejectCode.Unauthorized,
                 "Missing runner claims."));
+        }
+
+        if (!tokenService.IsSessionAllowed(claims))
+        {
+            Context.Abort();
+            return Task.FromResult(new EventAck(
+                evt.EventId,
+                evt.Sequence,
+                Accepted: false,
+                Duplicate: false,
+                LastCommittedSequence: 0,
+                EventRejectCode.Unauthorized,
+                "Runner token is expired or revoked."));
         }
 
         return eventProcessor.ProcessEventAsync(claims, evt, Context.ConnectionAborted);

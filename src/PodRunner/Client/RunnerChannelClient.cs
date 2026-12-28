@@ -32,6 +32,7 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
     private readonly SemaphoreSlim _flushSignal = new(0, 1);
 
     private string _currentToken;
+    private bool _tokenRotatedSinceConnect;
     private string? _cancellationReason;
     private long _nextSequence;
     private long _lastCommittedSequence;
@@ -69,7 +70,11 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
         _connection = new HubConnectionBuilder()
             .WithUrl(hubUri, httpOptions =>
             {
-                httpOptions.AccessTokenProvider = () => Task.FromResult<string?>(Volatile.Read(ref _currentToken));
+                httpOptions.AccessTokenProvider = () =>
+                {
+                    Volatile.Write(ref _tokenRotatedSinceConnect, false);
+                    return Task.FromResult<string?>(Volatile.Read(ref _currentToken));
+                };
                 // ADR-002 §1 / T2.2: ControlPlane SignalR traffic (HTTP + WebSocket) must always bypass HTTP_PROXY/HTTPS_PROXY.
                 httpOptions.HttpMessageHandlerFactory = handler =>
                 {
@@ -488,7 +493,7 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                     _logger.LogInformation(
                         "SignalR connection closed with 401/403 after terminal event for run {RunId}; treating run as completed",
                         _options.RunId);
-                    CompleteAllPendingWithAccepted(_lastCommittedSequence);
+                    CompleteAllPendingWithAccepted(Interlocked.Read(ref _lastCommittedSequence));
                 }
                 else
                 {
@@ -699,6 +704,7 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                 await _flushSignal.WaitAsync(ct).ConfigureAwait(false);
                 Volatile.Write(ref _flushScheduled, 0);
 
+                var consecutiveConnectedFailures = 0;
                 while (!ct.IsCancellationRequested)
                 {
                     PendingEvent? next;
@@ -727,6 +733,7 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                     try
                     {
                         ack = await InvokeEventAsync(next.Event, ct).ConfigureAwait(false);
+                        consecutiveConnectedFailures = 0;
                     }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested)
                     {
@@ -749,16 +756,38 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
 
                         if (_connection.State == HubConnectionState.Connected)
                         {
-                            await Task.Delay(TimeSpan.FromMilliseconds(100), _timeProvider, ct).ConfigureAwait(false);
+                            consecutiveConnectedFailures++;
+                            if (consecutiveConnectedFailures >= 5)
+                            {
+                                _logger.LogError(
+                                    ex,
+                                    "Event {EventType} (seq={Sequence}) failed {Count} consecutive times on an active connection; aborting outbound flush.",
+                                    next.Event.GetType().Name,
+                                    next.Event.Sequence,
+                                    consecutiveConnectedFailures);
+                                _stopReconnecting = true;
+                                FailAllPending(ex);
+                                return;
+                            }
+
+                            var backoffMs = Math.Min(2000, 100 * (1 << (consecutiveConnectedFailures - 1)));
+                            await Task.Delay(TimeSpan.FromMilliseconds(backoffMs), _timeProvider, ct).ConfigureAwait(false);
                             continue;
                         }
 
                         break;
                     }
 
-                    if (HandleEventAck(next, ack))
+                    var ackOutcome = HandleEventAck(next, ack);
+                    if (ackOutcome == AckHandleOutcome.StopLoop)
                     {
                         return;
+                    }
+
+                    if (ackOutcome == AckHandleOutcome.WaitForReconnect)
+                    {
+                        await Task.Delay(TimeSpan.FromMilliseconds(100), _timeProvider, ct).ConfigureAwait(false);
+                        break;
                     }
                 }
             }
@@ -811,8 +840,14 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
         }
     }
 
-    /// <returns><c>true</c> if flush loop should terminate (fatal/terminal condition).</returns>
-    private bool HandleEventAck(PendingEvent sent, EventAck ack)
+    private enum AckHandleOutcome
+    {
+        Continue,
+        WaitForReconnect,
+        StopLoop
+    }
+
+    private AckHandleOutcome HandleEventAck(PendingEvent sent, EventAck ack)
     {
         if (ack.Accepted)
         {
@@ -824,7 +859,7 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                 _stopReconnecting = true;
             }
 
-            return false;
+            return AckHandleOutcome.Continue;
         }
 
         switch (ack.RejectCode)
@@ -849,17 +884,17 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                     FailAllPending(new RunnerProtocolException(
                         EventRejectCode.SequenceGap,
                         ack.ErrorMessage ?? $"Unrecoverable sequence gap: server expected {ack.LastCommittedSequence + 1}, earliest buffered is {firstRemainingSeq?.ToString() ?? "none"}."));
-                    return true;
+                    return AckHandleOutcome.StopLoop;
                 }
 
-                return false;
+                return AckHandleOutcome.Continue;
 
             case EventRejectCode.ProtocolVersionMismatch:
                 _stopReconnecting = true;
                 FailAllPending(new RunnerProtocolException(
                     EventRejectCode.ProtocolVersionMismatch,
                     ack.ErrorMessage ?? "Protocol version mismatch."));
-                return true;
+                return AckHandleOutcome.StopLoop;
 
             case EventRejectCode.RunAlreadyTerminal:
                 _stopReconnecting = true;
@@ -874,9 +909,20 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                         ack.ErrorMessage ?? "Run is already terminal on ControlPlane."));
                 }
 
-                return true;
+                return AckHandleOutcome.StopLoop;
 
             case EventRejectCode.Unauthorized:
+                if (Volatile.Read(ref _tokenRotatedSinceConnect) && !_terminalSent)
+                {
+                    // Connection was still authenticated with the pre-rotation token; keep the event buffered
+                    // and wait for SignalR automatic reconnect with the rotated _currentToken.
+                    _logger.LogInformation(
+                        "Event {EventType} (seq={Sequence}) rejected with Unauthorized after token rotation; waiting for reconnect with rotated token.",
+                        sent.Event.GetType().Name,
+                        sent.Event.Sequence);
+                    return AckHandleOutcome.WaitForReconnect;
+                }
+
                 _stopReconnecting = true;
                 if (_terminalSent)
                 {
@@ -889,7 +935,7 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                         ack.ErrorMessage ?? "Unauthorized."));
                 }
 
-                return true;
+                return AckHandleOutcome.StopLoop;
 
             default:
                 _logger.LogError(
@@ -898,10 +944,13 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                     sent.Event.Sequence,
                     ack.RejectCode,
                     ack.ErrorMessage);
-                FailSinglePending(sent, new RunnerProtocolException(
-                    ack.RejectCode ?? EventRejectCode.None,
-                    ack.ErrorMessage ?? $"Event rejected with {ack.RejectCode}."));
-                return false;
+                FailSinglePendingAndResequence(
+                    sent,
+                    ack.LastCommittedSequence,
+                    new RunnerProtocolException(
+                        ack.RejectCode ?? EventRejectCode.None,
+                        ack.ErrorMessage ?? $"Event rejected with {ack.RejectCode}."));
+                return AckHandleOutcome.Continue;
         }
     }
 
@@ -943,10 +992,15 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
         RemoveCommittedUpTo(long.MaxValue, syntheticAck);
     }
 
-    private void FailSinglePending(PendingEvent sent, Exception ex)
+    private void FailSinglePendingAndResequence(PendingEvent sent, long lastCommittedSequence, Exception ex)
     {
         lock (_outboundLock)
         {
+            if (lastCommittedSequence > _lastCommittedSequence)
+            {
+                _lastCommittedSequence = lastCommittedSequence;
+            }
+
             var node = _pendingEvents.First;
             while (node is not null)
             {
@@ -958,10 +1012,38 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
 
                 node = node.Next;
             }
+
+            // Re-sequence remaining buffered events contiguously after _lastCommittedSequence
+            // so a single non-fatal rejection (e.g. InvalidTransition / PayloadTooLarge) does not
+            // cause a permanent SequenceGap on subsequent events.
+            var nextSeq = _lastCommittedSequence;
+            for (var current = _pendingEvents.First; current is not null; current = current.Next)
+            {
+                nextSeq++;
+                if (current.Value.Event.Sequence != nextSeq)
+                {
+                    current.Value = current.Value with { Event = WithSequence(current.Value.Event, nextSeq) };
+                }
+            }
+
+            _nextSequence = nextSeq;
         }
 
         sent.AckTcs?.TrySetException(ex);
     }
+
+    private static IRunnerEvent WithSequence(IRunnerEvent evt, long sequence) => evt switch
+    {
+        PodReadyEvent e => e with { Sequence = sequence },
+        RunStatusChangedEvent e => e with { Sequence = sequence },
+        RunLogEvent e => e with { Sequence = sequence },
+        AgentMessageEvent e => e with { Sequence = sequence },
+        AuthRequiredEvent e => e with { Sequence = sequence },
+        UserInputRequiredEvent e => e with { Sequence = sequence },
+        SessionStateUpdatedEvent e => e with { Sequence = sequence },
+        RunCompletedEvent e => e with { Sequence = sequence },
+        _ => throw new NotSupportedException($"Unsupported runner event type: {evt.GetType().Name}")
+    };
 
     private void FailAllPending(Exception ex)
     {
@@ -1037,7 +1119,12 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
 
                     if (!string.IsNullOrWhiteSpace(ack.RefreshedToken))
                     {
-                        Volatile.Write(ref _currentToken, ack.RefreshedToken);
+                        var previous = Interlocked.Exchange(ref _currentToken, ack.RefreshedToken);
+                        if (!string.Equals(previous, ack.RefreshedToken, StringComparison.Ordinal))
+                        {
+                            Volatile.Write(ref _tokenRotatedSinceConnect, true);
+                        }
+
                         _logger.LogInformation("Rotated runner authentication token for run {RunId}", _options.RunId);
                     }
 
@@ -1048,7 +1135,7 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                     }
 
                     // Reconcile any lost EventAcks via HeartbeatAck.LastCommittedSequence
-                    if (ack.LastCommittedSequence > _lastCommittedSequence)
+                    if (ack.LastCommittedSequence > Interlocked.Read(ref _lastCommittedSequence))
                     {
                         var syntheticAck = new EventAck(
                             Guid.Empty,

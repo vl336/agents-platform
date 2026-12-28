@@ -10,6 +10,6 @@ spec:
   ref:
     branch: master
   # For private repositories, create Secret "flux-git-auth" in namespace "flux-system"
-  # (via scripts/bootstrap-flux.ps1 -GitToken or -DeployKeyPath) and uncomment secretRef:
+  # (via scripts/bootstrap-flux.ps1 -GitTokenFile or -DeployKeyPath) and uncomment secretRef:
   # secretRef:
   #   name: flux-git-auth

@@ -110,9 +110,13 @@ public sealed partial class GitHubWebhookHandler(
                 return new GitHubWebhookResult(GitHubWebhookStatus.Duplicate, "Duplicate webhook delivery.");
             }
 
+            Guid resolvedTaskId;
+            bool createdNew;
+            string externalKey;
+
             try
             {
-                var externalKey = $"{repoFullName}#{trigger!.IssueNumber}";
+                externalKey = $"{repoFullName}#{trigger!.IssueNumber}";
                 var externalRef = new ExternalTaskRef(
                     GitHubIntegrationOptions.ProviderName,
                     repoFullName,
@@ -125,44 +129,20 @@ public sealed partial class GitHubWebhookHandler(
                 {
                     await messagingService.SendUserMessageAsync(existingTaskId.Value, trigger.Prompt, cancellationToken)
                         .ConfigureAwait(false);
-                    await UpdateDeliveryTaskIdAsync(deliveryId, existingTaskId.Value, cancellationToken).ConfigureAwait(false);
-
-                    logger.LogInformation(
-                        "GitHub webhook {DeliveryId} ({ExternalKey}) resumed existing task {TaskId}.",
-                        deliveryId,
-                        externalKey,
-                        existingTaskId.Value);
-
-                    return new GitHubWebhookResult(
-                        GitHubWebhookStatus.Processed,
-                        "Resumed existing task with new message.",
-                        TaskId: existingTaskId.Value,
-                        CreatedNewTask: false);
+                    resolvedTaskId = existingTaskId.Value;
+                    createdNew = false;
                 }
-
-                // Create a new AgentTask bound to this Issue/PR.
-                var (taskId, createdNew) = await CreateOrResumeTaskAsync(
-                    repoCloneUrl,
-                    externalKey,
-                    externalRef,
-                    trigger,
-                    options,
-                    cancellationToken).ConfigureAwait(false);
-
-                await UpdateDeliveryTaskIdAsync(deliveryId, taskId, cancellationToken).ConfigureAwait(false);
-
-                logger.LogInformation(
-                    "GitHub webhook {DeliveryId} ({ExternalKey}) -> Task {TaskId} (createdNew={CreatedNew}).",
-                    deliveryId,
-                    externalKey,
-                    taskId,
-                    createdNew);
-
-                return new GitHubWebhookResult(
-                    GitHubWebhookStatus.Processed,
-                    createdNew ? "Created new task from GitHub webhook." : "Resumed existing task with new message.",
-                    TaskId: taskId,
-                    CreatedNewTask: createdNew);
+                else
+                {
+                    // Create a new AgentTask bound to this Issue/PR.
+                    (resolvedTaskId, createdNew) = await CreateOrResumeTaskAsync(
+                        repoCloneUrl,
+                        externalKey,
+                        externalRef,
+                        trigger,
+                        options,
+                        cancellationToken).ConfigureAwait(false);
+                }
             }
             catch
             {
@@ -170,6 +150,33 @@ public sealed partial class GitHubWebhookHandler(
                 await TryDeleteDeliveryAsync(deliveryId).ConfigureAwait(false);
                 throw;
             }
+
+            // Best-effort linkage update: task/message is already committed, so never roll back the deduplication record.
+            try
+            {
+                await UpdateDeliveryTaskIdAsync(deliveryId, resolvedTaskId, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(
+                    ex,
+                    "Failed to record TaskId {TaskId} on GitHub webhook delivery {DeliveryId}; deduplication record preserved.",
+                    resolvedTaskId,
+                    deliveryId);
+            }
+
+            logger.LogInformation(
+                "GitHub webhook {DeliveryId} ({ExternalKey}) -> Task {TaskId} (createdNew={CreatedNew}).",
+                deliveryId,
+                externalKey,
+                resolvedTaskId,
+                createdNew);
+
+            return new GitHubWebhookResult(
+                GitHubWebhookStatus.Processed,
+                createdNew ? "Created new task from GitHub webhook." : "Resumed existing task with new message.",
+                TaskId: resolvedTaskId,
+                CreatedNewTask: createdNew);
         }
     }
 
@@ -296,18 +303,21 @@ public sealed partial class GitHubWebhookHandler(
             string? prHeadRef = null;
             if (isPr)
             {
-                if (itemElem.TryGetProperty("head", out var headElem) && headElem.ValueKind == JsonValueKind.Object)
+                if (!itemElem.TryGetProperty("head", out var headElem) || headElem.ValueKind != JsonValueKind.Object)
                 {
-                    var headRepoFullName = GetNestedString(headElem, "repo", "full_name");
-                    if (!string.IsNullOrWhiteSpace(headRepoFullName) &&
-                        !string.Equals(headRepoFullName.Trim(), repoFullName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        ignoreReason = "Fork pull requests are not allowed to trigger agent runs.";
-                        return false;
-                    }
-
-                    prHeadRef = GetString(headElem, "ref");
+                    ignoreReason = "Pull request payload is missing head metadata; refusing fail-open fork check.";
+                    return false;
                 }
+
+                var headRepoFullName = GetNestedString(headElem, "repo", "full_name");
+                if (string.IsNullOrWhiteSpace(headRepoFullName) ||
+                    !string.Equals(headRepoFullName.Trim(), repoFullName, StringComparison.OrdinalIgnoreCase))
+                {
+                    ignoreReason = "Fork pull requests are not allowed to trigger agent runs.";
+                    return false;
+                }
+
+                prHeadRef = GetString(headElem, "ref");
             }
 
             var branchName = !string.IsNullOrWhiteSpace(prHeadRef) && IsValidBranchName(prHeadRef.Trim())
@@ -370,6 +380,16 @@ public sealed partial class GitHubWebhookHandler(
         foreach (var ch in branchName)
         {
             if (char.IsControl(ch) || char.IsWhiteSpace(ch) || ch is '~' or '^' or ':' or '?' or '*' or '[' or '\\')
+            {
+                return false;
+            }
+        }
+
+        foreach (var segment in branchName.Split('/'))
+        {
+            if (segment.Length == 0 ||
+                segment.StartsWith('.') ||
+                segment.EndsWith(".lock", StringComparison.Ordinal))
             {
                 return false;
             }

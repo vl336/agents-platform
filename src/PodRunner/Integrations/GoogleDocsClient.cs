@@ -55,27 +55,35 @@ public sealed partial class GoogleDocsClient : IGoogleDocsClient, IDisposable
                 PooledConnectionLifetime = TimeSpan.FromMinutes(2)
             };
 
-            if (proxyEnvironment is not null &&
-                (proxyEnvironment.TryGetValue("HTTPS_PROXY", out var proxyRaw) ||
-                 proxyEnvironment.TryGetValue("HTTP_PROXY", out proxyRaw)) &&
-                !string.IsNullOrWhiteSpace(proxyRaw))
+            try
             {
-                if (!Uri.TryCreate(proxyRaw.Trim(), UriKind.Absolute, out var proxyUri))
+                if (proxyEnvironment is not null &&
+                    (proxyEnvironment.TryGetValue("HTTPS_PROXY", out var proxyRaw) ||
+                     proxyEnvironment.TryGetValue("HTTP_PROXY", out proxyRaw)) &&
+                    !string.IsNullOrWhiteSpace(proxyRaw))
                 {
-                    throw new ArgumentException($"Invalid proxy URI in ProxyEnvironment: '{proxyRaw}'.", nameof(proxyEnvironment));
-                }
+                    if (!Uri.TryCreate(proxyRaw.Trim(), UriKind.Absolute, out var proxyUri))
+                    {
+                        throw new ArgumentException($"Invalid proxy URI in ProxyEnvironment: '{proxyRaw}'.", nameof(proxyEnvironment));
+                    }
 
-                var (cleanProxyUri, credentials) = SplitProxyCredentials(proxyUri);
-                handler.UseProxy = true;
-                handler.Proxy = new WebProxy(cleanProxyUri)
+                    var (cleanProxyUri, credentials) = SplitProxyCredentials(proxyUri);
+                    handler.UseProxy = true;
+                    handler.Proxy = new WebProxy(cleanProxyUri)
+                    {
+                        BypassProxyOnLocal = false,
+                        Credentials = credentials
+                    };
+                }
+                else
                 {
-                    BypassProxyOnLocal = false,
-                    Credentials = credentials
-                };
+                    handler.UseProxy = false;
+                }
             }
-            else
+            catch
             {
-                handler.UseProxy = false;
+                handler.Dispose();
+                throw;
             }
 
             _httpClient = new HttpClient(handler, disposeHandler: true)

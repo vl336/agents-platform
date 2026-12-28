@@ -20,6 +20,7 @@ internal sealed class ControlPlaneUnitOfWork(ControlPlaneDbContext dbContext)
         return await strategy.ExecuteAsync(
             async ct =>
             {
+                dbContext.ChangeTracker.Clear();
                 await using var transaction = await dbContext.Database.BeginTransactionAsync(ct);
                 try
                 {
@@ -30,7 +31,7 @@ internal sealed class ControlPlaneUnitOfWork(ControlPlaneDbContext dbContext)
                 }
                 catch
                 {
-                    await transaction.RollbackAsync(ct);
+                    try { await transaction.RollbackAsync(CancellationToken.None); } catch { }
                     throw;
                 }
             },

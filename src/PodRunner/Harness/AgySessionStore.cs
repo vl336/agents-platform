@@ -192,13 +192,14 @@ public static class AgySessionStore
                 EnsureDirectoryWithRestrictedPermissions(targetDir, normalizedHome);
             }
 
-            if (File.Exists(targetPath) && File.GetAttributes(targetPath).HasFlag(FileAttributes.ReparsePoint))
+            var targetInfo = new FileInfo(targetPath);
+            if (targetInfo.LinkTarget is not null ||
+                (targetInfo.Exists && targetInfo.Attributes.HasFlag(FileAttributes.ReparsePoint)))
             {
                 throw new InvalidDataException($"Target session path '{relativePath}' is a symbolic link.");
             }
 
-            File.WriteAllBytes(targetPath, content);
-            TrySetRestrictedFileMode(targetPath);
+            WriteRestrictedFile(targetPath, content);
             restoredCount++;
         }
 
@@ -368,6 +369,30 @@ public static class AgySessionStore
 
             current = parent;
         }
+    }
+
+    private static void WriteRestrictedFile(string filePath, byte[] content)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            File.WriteAllBytes(filePath, content);
+            return;
+        }
+
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.Create,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+            UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+        };
+
+        using (var fs = new FileStream(filePath, options))
+        {
+            fs.Write(content);
+        }
+
+        TrySetRestrictedFileMode(filePath);
     }
 
     private static void TrySetRestrictedFileMode(string filePath)

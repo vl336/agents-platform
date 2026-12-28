@@ -29,9 +29,14 @@ public static class SandboxOrchestrationExtensions
             });
             builder.Services.AddSingleton<ISandboxOrchestrator, KubernetesSandboxOrchestrator>();
         }
-        else
+        else if (string.Equals(mode, "Mock", StringComparison.OrdinalIgnoreCase))
         {
             builder.Services.AddSingleton<ISandboxOrchestrator, LocalMockSandboxOrchestrator>();
+        }
+        else
+        {
+            throw new InvalidOperationException(
+                $"Invalid {SandboxOrchestrationOptions.SectionName}:{nameof(SandboxOrchestrationOptions.Mode)} value '{mode}'. Expected 'Kubernetes' or 'Mock'.");
         }
 
         builder.Services.AddSingleton<SandboxReconciler>();

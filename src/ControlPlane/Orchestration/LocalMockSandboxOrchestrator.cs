@@ -31,7 +31,8 @@ public sealed class LocalMockSandboxOrchestrator(
             Phase: "Running",
             TerminationReason: null,
             ExitCode: null,
-            IsDeleting: false);
+            IsDeleting: false,
+            CreatedAt: DateTimeOffset.UtcNow);
 
         logger.LogInformation(
             "[MockOrchestrator] Started virtual sandbox '{PodName}' on PVC '{PvcName}' for run {RunId}",

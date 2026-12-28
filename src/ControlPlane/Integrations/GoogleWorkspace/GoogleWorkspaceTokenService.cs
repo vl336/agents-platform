@@ -32,9 +32,12 @@ public sealed class GoogleWorkspaceTokenService(
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
 
-    private string? _cachedAccessToken;
-    private DateTimeOffset _cachedExpiresAt = DateTimeOffset.MinValue;
-    private string? _cachedCredentialFingerprint;
+    private sealed record CachedToken(
+        string AccessToken,
+        DateTimeOffset ExpiresAt,
+        string CredentialFingerprint);
+
+    private volatile CachedToken? _cachedToken;
 
     public bool IsConfigured => optionsAccessor.Value.IsConfigured();
 
@@ -79,22 +82,24 @@ public sealed class GoogleWorkspaceTokenService(
     {
         var fingerprint = ComputeCredentialFingerprint(tokenEndpoint, clientId, clientSecret, refreshToken);
         var now = _timeProvider.GetUtcNow();
-        if (!string.IsNullOrEmpty(_cachedAccessToken) &&
-            string.Equals(_cachedCredentialFingerprint, fingerprint, StringComparison.Ordinal) &&
-            _cachedExpiresAt > now + RefreshSafetyMargin)
+        var cached = _cachedToken;
+        if (cached is not null &&
+            string.Equals(cached.CredentialFingerprint, fingerprint, StringComparison.Ordinal) &&
+            cached.ExpiresAt > now + RefreshSafetyMargin)
         {
-            return (_cachedAccessToken, _cachedExpiresAt);
+            return (cached.AccessToken, cached.ExpiresAt);
         }
 
         await _refreshGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             now = _timeProvider.GetUtcNow();
-            if (!string.IsNullOrEmpty(_cachedAccessToken) &&
-                string.Equals(_cachedCredentialFingerprint, fingerprint, StringComparison.Ordinal) &&
-                _cachedExpiresAt > now + RefreshSafetyMargin)
+            cached = _cachedToken;
+            if (cached is not null &&
+                string.Equals(cached.CredentialFingerprint, fingerprint, StringComparison.Ordinal) &&
+                cached.ExpiresAt > now + RefreshSafetyMargin)
             {
-                return (_cachedAccessToken, _cachedExpiresAt);
+                return (cached.AccessToken, cached.ExpiresAt);
             }
 
             var client = httpClientFactory.CreateClient(HttpClientName);
@@ -136,9 +141,7 @@ public sealed class GoogleWorkspaceTokenService(
                 : 3600;
 
             var expiresAt = now.AddSeconds(expiresInSeconds);
-            _cachedAccessToken = accessToken;
-            _cachedExpiresAt = expiresAt;
-            _cachedCredentialFingerprint = fingerprint;
+            _cachedToken = new CachedToken(accessToken, expiresAt, fingerprint);
 
             logger.LogInformation(
                 "Refreshed Google Workspace OAuth access token (expires at {ExpiresAt:O}).",

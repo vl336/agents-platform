@@ -52,7 +52,7 @@ public static partial class AgyAuthErrorClassifier
     [GeneratedRegex(@"https?://[^\s""'<>]+", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex UrlRegex();
 
-    [GeneratedRegex(@"(?i)(code|token|secret|key|password)=([^&\s]+)", RegexOptions.Compiled)]
+    [GeneratedRegex(@"(?i)((?<=[?&])code|token|secret|key|password)=([^&\s]+)", RegexOptions.Compiled)]
     private static partial Regex QuerySecretRegex();
 
     [GeneratedRegex(@"(?i)(Bearer\s+)[A-Za-z0-9\-._~+/]+=*", RegexOptions.Compiled)]
