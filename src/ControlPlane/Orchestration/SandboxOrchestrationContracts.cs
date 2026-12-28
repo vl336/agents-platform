@@ -94,7 +94,8 @@ public sealed record StartSandboxRequest(
     int ProxyPort,
     HarnessType HarnessType,
     string AuthToken,
-    string? SessionBundleBase64 = null);
+    string? SessionBundleBase64 = null,
+    string? GitHubToken = null);
 
 public sealed record StartedSandbox(
     string PvcName,

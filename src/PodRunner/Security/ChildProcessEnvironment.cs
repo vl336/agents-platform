@@ -35,6 +35,7 @@ public static class ChildProcessEnvironment
                 "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT",
                 "SSL_CERT_FILE",
                 "SSL_CERT_DIR",
+                ProtocolConstants.GitHubTokenEnvironmentVariable,
                 "SYSTEMROOT",
                 "WINDIR",
                 "COMSPEC",
@@ -65,7 +66,8 @@ public static class ChildProcessEnvironment
                 "XDG_DATA_HOME",
                 "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT",
                 "SSL_CERT_FILE",
-                "SSL_CERT_DIR"
+                "SSL_CERT_DIR",
+                ProtocolConstants.GitHubTokenEnvironmentVariable
             ],
         KeyComparer);
 
