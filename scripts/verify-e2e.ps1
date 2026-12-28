@@ -1,18 +1,16 @@
 <#
 .SYNOPSIS
-    Runs an end-to-end verification of agents-platform on a Kubernetes cluster (vagrant-k3s or minikube):
+    Runs an end-to-end verification of agents-platform on a Minikube cluster:
       1. Node & core pod readiness (sing-box, postgres, control-plane).
-      2. Optional FluxCD GitOps reconciliation status (-VerifyFlux).
-      3. CiliumNetworkPolicy presence & ControlPlane Operator API health on port 8081.
-      4. Multi-run task lifecycle verifying Pod 1 deletion, PVC persistence, and Pod 2 reuse of the same PVC.
+      2. CiliumNetworkPolicy presence & ControlPlane Operator API health on port 8081.
+      3. Multi-run task lifecycle verifying Pod 1 deletion, PVC persistence, and Pod 2 reuse of the same PVC.
 
 .DESCRIPTION
     Compatible with Windows PowerShell 5.1 and PowerShell 7+.
 #>
 [CmdletBinding()]
 param(
-    [string]$KubeContext = "vagrant-k3s",
-    [switch]$VerifyFlux,
+    [string]$KubeContext = "agents-platform",
     [int]$LocalApiPort = 18081,
     [string]$HarnessType = "mock",
     [string]$ProxyProfile = "default",
@@ -53,16 +51,7 @@ if ($LASTEXITCODE -ne 0 -or $cnps.Count -eq 0) {
 }
 Write-Host "[e2e] Active CNPs: $($cnps -join ', ')"
 
-if ($VerifyFlux) {
-    Write-Host "[e2e] 3. Checking FluxCD GitOps sync status..."
-    & kubectl @ctxArgs -n flux-system wait --for=condition=Ready gitrepository/agents-platform --timeout=60s
-    if ($LASTEXITCODE -ne 0) { throw "Flux GitRepository/agents-platform is not Ready." }
-
-    & kubectl @ctxArgs -n flux-system wait --for=condition=Ready kustomization/agents-platform --timeout=60s
-    if ($LASTEXITCODE -ne 0) { throw "Flux Kustomization/agents-platform is not Ready." }
-}
-
-Write-Host "[e2e] 4. Running task -> Pod 1 -> cleanup -> follow-up message -> Pod 2 on same PVC..."
+Write-Host "[e2e] 3. Running task -> Pod 1 -> cleanup -> follow-up message -> Pod 2 on same PVC..."
 $pfArgs = @()
 if (-not [string]::IsNullOrWhiteSpace($KubeContext)) {
     $pfArgs += @("--context", $KubeContext)

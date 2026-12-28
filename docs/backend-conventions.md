@@ -134,9 +134,9 @@ await uowFactory.ExecuteAsync(async uow =>
 
 Код сервисов должен быть одинаковым и не содержать жёстко зашитых адресов/кредов — отличия задаются только конфигурацией и окружением.
 
-| Аспект | Локально (`AppHost` / Aspire) | Кластер (Minikube / `k3s` / prod) |
+| Аспект | Локально (`AppHost` / Aspire) | Кластер (Minikube) |
 |---|---|---|
-| **Оркестрация** | `dotnet run --project src/AppHost` поднимает PostgreSQL (с data volume) и `ControlPlane` | Манифесты в `infra/base/` + оверлеи в `infra/clusters/<env>/` |
+| **Оркестрация** | `dotnet run --project src/AppHost` поднимает PostgreSQL (с data volume) и `ControlPlane` | Манифесты в `infra/base/` + оверлей `infra/clusters/minikube/` |
 | **Строка подключения БД** | Передаётся Aspire через `WithReference(db)` по имени `"agents-platform"` | Переменная окружения `ConnectionStrings__agents-platform` из Kubernetes `Secret` |
 | **Телеметрия (OTel)** | Aspire автоматически задаёт `OTEL_EXPORTER_OTLP_ENDPOINT`, логи/трейсы/метрики видны в дашборде | Задаётся `OTEL_EXPORTER_OTLP_ENDPOINT` в манифестах (при отсутствии экспортёр просто не подключается) |
 | **Health checks** | `MapDefaultEndpoints()` сейчас мапит `/health` и `/alive` в `Development` | В K8s `readinessProbe` -> `/health`, `livenessProbe` -> `/alive` (перед деплоем эндпоинты должны быть доступны вне `Development`). Внешние зависимости (например, PostgreSQL) **не** помечаем тегом `"live"`, иначе `/alive` начнёт перезапускать под при проблемах с БД. |

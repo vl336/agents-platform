@@ -46,8 +46,7 @@ sing-box.config.*.json
 !sing-box.config.example.json
 *.secret.*
 
-# Vagrant and local kubeconfigs
-.vagrant/
+# Local kubeconfigs
 infra/local/
 kubeconfig
 kubeconfig.*
