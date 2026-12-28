@@ -29,7 +29,7 @@ public sealed record GitHubWebhookResult(
 /// Processes verified GitHub webhook deliveries (<c>issue_comment</c>, <c>issues</c>, <c>pull_request</c>),
 /// enforcing delivery deduplication, repository/label/@mention trigger rules, and task creation/resumption.
 /// </summary>
-public sealed class GitHubWebhookHandler(
+public sealed partial class GitHubWebhookHandler(
     IDbContextFactory<ControlPlaneDbContext> dbFactory,
     ITaskMessagingService messagingService,
     IOptions<GitHubIntegrationOptions> optionsAccessor,
@@ -39,6 +39,9 @@ public sealed class GitHubWebhookHandler(
     private static readonly JsonSerializerOptions JsonOptions = CreateJsonOptions();
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
+    [GeneratedRegex(@"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$", RegexOptions.Compiled)]
+    private static partial Regex RepoFullNameRegex();
+
     public async Task<GitHubWebhookResult> HandleAsync(
         string deliveryId,
         string eventType,
@@ -47,6 +50,8 @@ public sealed class GitHubWebhookHandler(
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(deliveryId);
         ArgumentException.ThrowIfNullOrWhiteSpace(eventType);
+
+        deliveryId = deliveryId.Trim();
 
         if (string.Equals(eventType, "ping", StringComparison.OrdinalIgnoreCase))
         {
@@ -73,13 +78,10 @@ public sealed class GitHubWebhookHandler(
             var root = doc.RootElement;
             var options = optionsAccessor.Value;
 
-            var repoFullName = GetNestedString(root, "repository", "full_name");
-            var repoCloneUrl = GetNestedString(root, "repository", "clone_url")
-                ?? (repoFullName is not null ? $"https://github.com/{repoFullName}.git" : null);
-
-            if (string.IsNullOrWhiteSpace(repoFullName) || string.IsNullOrWhiteSpace(repoCloneUrl))
+            var repoFullName = GetNestedString(root, "repository", "full_name")?.Trim();
+            if (string.IsNullOrWhiteSpace(repoFullName) || !RepoFullNameRegex().IsMatch(repoFullName))
             {
-                return new GitHubWebhookResult(GitHubWebhookStatus.Ignored, "Missing repository metadata.");
+                return new GitHubWebhookResult(GitHubWebhookStatus.Ignored, "Missing or invalid repository full_name.");
             }
 
             if (!options.IsRepositoryAllowed(repoFullName))
@@ -91,7 +93,10 @@ public sealed class GitHubWebhookHandler(
                 return new GitHubWebhookResult(GitHubWebhookStatus.Ignored, $"Repository '{repoFullName}' is not in AllowedRepositories.");
             }
 
-            if (!TryExtractTrigger(eventType, root, options, out var trigger, out var ignoreReason))
+            // Always construct the clone URL from the allowlisted owner/repo instead of trusting payload clone_url.
+            var repoCloneUrl = $"https://github.com/{repoFullName}.git";
+
+            if (!TryExtractTrigger(eventType, root, repoFullName, options, out var trigger, out var ignoreReason))
             {
                 return new GitHubWebhookResult(GitHubWebhookStatus.Ignored, ignoreReason ?? "Event did not match trigger rules.");
             }
@@ -105,63 +110,73 @@ public sealed class GitHubWebhookHandler(
                 return new GitHubWebhookResult(GitHubWebhookStatus.Duplicate, "Duplicate webhook delivery.");
             }
 
-            var externalKey = $"{repoFullName}#{trigger!.IssueNumber}";
-            var externalRef = new ExternalTaskRef(
-                GitHubIntegrationOptions.ProviderName,
-                repoFullName,
-                trigger.IssueNumber,
-                trigger.IsPullRequest);
-
-            // Check if an AgentTask already exists for this Issue/PR.
-            var existingTaskId = await FindExistingTaskIdAsync(externalKey, cancellationToken).ConfigureAwait(false);
-            if (existingTaskId.HasValue)
+            try
             {
-                await messagingService.SendUserMessageAsync(existingTaskId.Value, trigger.Prompt, cancellationToken)
-                    .ConfigureAwait(false);
-                await UpdateDeliveryTaskIdAsync(deliveryId, existingTaskId.Value, cancellationToken).ConfigureAwait(false);
+                var externalKey = $"{repoFullName}#{trigger!.IssueNumber}";
+                var externalRef = new ExternalTaskRef(
+                    GitHubIntegrationOptions.ProviderName,
+                    repoFullName,
+                    trigger.IssueNumber,
+                    trigger.IsPullRequest);
+
+                // Check if an AgentTask already exists for this Issue/PR.
+                var existingTaskId = await FindExistingTaskIdAsync(externalKey, cancellationToken).ConfigureAwait(false);
+                if (existingTaskId.HasValue)
+                {
+                    await messagingService.SendUserMessageAsync(existingTaskId.Value, trigger.Prompt, cancellationToken)
+                        .ConfigureAwait(false);
+                    await UpdateDeliveryTaskIdAsync(deliveryId, existingTaskId.Value, cancellationToken).ConfigureAwait(false);
+
+                    logger.LogInformation(
+                        "GitHub webhook {DeliveryId} ({ExternalKey}) resumed existing task {TaskId}.",
+                        deliveryId,
+                        externalKey,
+                        existingTaskId.Value);
+
+                    return new GitHubWebhookResult(
+                        GitHubWebhookStatus.Processed,
+                        "Resumed existing task with new message.",
+                        TaskId: existingTaskId.Value,
+                        CreatedNewTask: false);
+                }
+
+                // Create a new AgentTask bound to this Issue/PR.
+                var (taskId, createdNew) = await CreateOrResumeTaskAsync(
+                    repoCloneUrl,
+                    externalKey,
+                    externalRef,
+                    trigger,
+                    options,
+                    cancellationToken).ConfigureAwait(false);
+
+                await UpdateDeliveryTaskIdAsync(deliveryId, taskId, cancellationToken).ConfigureAwait(false);
 
                 logger.LogInformation(
-                    "GitHub webhook {DeliveryId} ({ExternalKey}) resumed existing task {TaskId}.",
+                    "GitHub webhook {DeliveryId} ({ExternalKey}) -> Task {TaskId} (createdNew={CreatedNew}).",
                     deliveryId,
                     externalKey,
-                    existingTaskId.Value);
+                    taskId,
+                    createdNew);
 
                 return new GitHubWebhookResult(
                     GitHubWebhookStatus.Processed,
-                    "Resumed existing task with new message.",
-                    TaskId: existingTaskId.Value,
-                    CreatedNewTask: false);
+                    createdNew ? "Created new task from GitHub webhook." : "Resumed existing task with new message.",
+                    TaskId: taskId,
+                    CreatedNewTask: createdNew);
             }
-
-            // Create a new AgentTask bound to this Issue/PR.
-            var (taskId, createdNew) = await CreateOrResumeTaskAsync(
-                repoCloneUrl,
-                externalKey,
-                externalRef,
-                trigger,
-                options,
-                cancellationToken).ConfigureAwait(false);
-
-            await UpdateDeliveryTaskIdAsync(deliveryId, taskId, cancellationToken).ConfigureAwait(false);
-
-            logger.LogInformation(
-                "GitHub webhook {DeliveryId} ({ExternalKey}) -> Task {TaskId} (createdNew={CreatedNew}).",
-                deliveryId,
-                externalKey,
-                taskId,
-                createdNew);
-
-            return new GitHubWebhookResult(
-                GitHubWebhookStatus.Processed,
-                createdNew ? "Created new task from GitHub webhook." : "Resumed existing task with new message.",
-                TaskId: taskId,
-                CreatedNewTask: createdNew);
+            catch
+            {
+                // Compensate so GitHub webhook retries are not permanently suppressed on transient failures.
+                await TryDeleteDeliveryAsync(deliveryId).ConfigureAwait(false);
+                throw;
+            }
         }
     }
 
     private static bool TryExtractTrigger(
         string eventType,
         JsonElement root,
+        string repoFullName,
         GitHubIntegrationOptions options,
         out ParsedTrigger? trigger,
         out string? ignoreReason)
@@ -171,6 +186,7 @@ public sealed class GitHubWebhookHandler(
 
         var action = GetString(root, "action");
         var senderType = GetNestedString(root, "sender", "type");
+        var senderLogin = GetNestedString(root, "sender", "login");
         if (string.Equals(senderType, "Bot", StringComparison.OrdinalIgnoreCase))
         {
             ignoreReason = "Ignored bot-authored event.";
@@ -182,6 +198,13 @@ public sealed class GitHubWebhookHandler(
             if (!string.Equals(action, "created", StringComparison.OrdinalIgnoreCase))
             {
                 ignoreReason = $"Ignored issue_comment action '{action}'.";
+                return false;
+            }
+
+            var authorAssociation = GetNestedString(root, "comment", "author_association");
+            if (!IsSenderAuthorized(senderLogin, authorAssociation, options))
+            {
+                ignoreReason = "Comment author is not authorized to trigger agent commands.";
                 return false;
             }
 
@@ -236,6 +259,14 @@ public sealed class GitHubWebhookHandler(
                 return false;
             }
 
+            if (options.AllowedSenders.Count > 0 &&
+                (string.IsNullOrWhiteSpace(senderLogin) ||
+                 !options.AllowedSenders.Any(s => string.Equals(s?.Trim(), senderLogin.Trim(), StringComparison.OrdinalIgnoreCase))))
+            {
+                ignoreReason = "Sender is not in AllowedSenders.";
+                return false;
+            }
+
             var labelName = GetNestedString(root, "label", "name");
             if (string.IsNullOrWhiteSpace(labelName) ||
                 !options.TriggerLabels.Any(l => string.Equals(l?.Trim(), labelName.Trim(), StringComparison.OrdinalIgnoreCase)))
@@ -261,8 +292,25 @@ public sealed class GitHubWebhookHandler(
             var title = GetString(itemElem, "title") ?? $"GitHub #{number}";
             var body = GetString(itemElem, "body") ?? string.Empty;
             var isPr = eventType == "pull_request";
-            var prHeadRef = isPr ? GetNestedString(itemElem, "head", "ref") : null;
-            var branchName = !string.IsNullOrWhiteSpace(prHeadRef)
+
+            string? prHeadRef = null;
+            if (isPr)
+            {
+                if (itemElem.TryGetProperty("head", out var headElem) && headElem.ValueKind == JsonValueKind.Object)
+                {
+                    var headRepoFullName = GetNestedString(headElem, "repo", "full_name");
+                    if (!string.IsNullOrWhiteSpace(headRepoFullName) &&
+                        !string.Equals(headRepoFullName.Trim(), repoFullName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        ignoreReason = "Fork pull requests are not allowed to trigger agent runs.";
+                        return false;
+                    }
+
+                    prHeadRef = GetString(headElem, "ref");
+                }
+            }
+
+            var branchName = !string.IsNullOrWhiteSpace(prHeadRef) && IsValidBranchName(prHeadRef.Trim())
                 ? prHeadRef.Trim()
                 : $"{options.DefaultBranchPrefix}{number}";
 
@@ -283,6 +331,53 @@ public sealed class GitHubWebhookHandler(
         return false;
     }
 
+    private static bool IsSenderAuthorized(
+        string? senderLogin,
+        string? authorAssociation,
+        GitHubIntegrationOptions options)
+    {
+        if (!string.IsNullOrWhiteSpace(senderLogin) &&
+            options.AllowedSenders.Any(s => string.Equals(s?.Trim(), senderLogin.Trim(), StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(authorAssociation) &&
+            options.AllowedAuthorAssociations.Any(a => string.Equals(a?.Trim(), authorAssociation.Trim(), StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsValidBranchName(string branchName)
+    {
+        if (string.IsNullOrWhiteSpace(branchName) ||
+            branchName.Length > 200 ||
+            branchName == "@" ||
+            branchName.StartsWith('-') ||
+            branchName.StartsWith('/') ||
+            branchName.EndsWith('/') ||
+            branchName.EndsWith('.') ||
+            branchName.Contains("..", StringComparison.Ordinal) ||
+            branchName.Contains("//", StringComparison.Ordinal) ||
+            branchName.Contains("@{", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        foreach (var ch in branchName)
+        {
+            if (char.IsControl(ch) || char.IsWhiteSpace(ch) || ch is '~' or '^' or ':' or '?' or '*' or '[' or '\\')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     internal static bool TryMatchMention(string commentBody, string triggerMention, out string prompt)
     {
         prompt = string.Empty;
@@ -298,8 +393,7 @@ public sealed class GitHubWebhookHandler(
             return false;
         }
 
-        var afterMention = commentBody[(match.Index + match.Length)..].TrimStart(':', ',', ' ', '\t', '\r', '\n').Trim();
-        prompt = string.IsNullOrWhiteSpace(afterMention) ? commentBody.Trim() : afterMention;
+        prompt = commentBody[(match.Index + match.Length)..].TrimStart(':', ',', ' ', '\t', '\r', '\n').Trim();
         return true;
     }
 
@@ -337,6 +431,22 @@ public sealed class GitHubWebhookHandler(
             .Where(w => w.DeliveryId == deliveryId)
             .ExecuteUpdateAsync(s => s.SetProperty(w => w.TaskId, taskId), ct)
             .ConfigureAwait(false);
+    }
+
+    private async Task TryDeleteDeliveryAsync(string deliveryId)
+    {
+        try
+        {
+            await using var db = await dbFactory.CreateDbContextAsync(CancellationToken.None).ConfigureAwait(false);
+            await db.WebhookDeliveries
+                .Where(w => w.DeliveryId == deliveryId)
+                .ExecuteDeleteAsync(CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to roll back WebhookDelivery '{DeliveryId}' after processing error.", deliveryId);
+        }
     }
 
     private async Task<Guid?> FindExistingTaskIdAsync(string externalKey, CancellationToken ct)

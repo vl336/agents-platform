@@ -1,6 +1,8 @@
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 using ControlPlane.Data.Entities;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Shared.Protocol;
 
@@ -34,6 +36,15 @@ public interface ISandboxVcsTokenProvider
 
 public interface IIssueTrackerPublisher
 {
+    void EnqueueRunCompleted(
+        AgentTask task,
+        TaskRun run,
+        string? lastAgentMessage);
+
+    void EnqueueAuthRequired(
+        AgentTask task,
+        AuthRequiredEvent evt);
+
     Task PublishRunCompletedAsync(
         AgentTask task,
         TaskRun run,
@@ -50,10 +61,41 @@ public sealed class IssueTrackerPublisher(
     IEnumerable<IIssueTrackerAdapter> adapters,
     ILogger<IssueTrackerPublisher> logger) : IIssueTrackerPublisher
 {
+    private const int MaxQueuedPublishes = 256;
     private static readonly JsonSerializerOptions JsonOptions = CreateJsonOptions();
 
     private readonly Dictionary<string, IIssueTrackerAdapter> _adapters =
         adapters.ToDictionary(a => a.ProviderName, StringComparer.OrdinalIgnoreCase);
+
+    private readonly Channel<Func<CancellationToken, Task>> _queue =
+        Channel.CreateBounded<Func<CancellationToken, Task>>(new BoundedChannelOptions(MaxQueuedPublishes)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest,
+            SingleReader = true,
+            SingleWriter = false
+        });
+
+    internal ChannelReader<Func<CancellationToken, Task>> QueueReader => _queue.Reader;
+
+    public void EnqueueRunCompleted(AgentTask task, TaskRun run, string? lastAgentMessage)
+    {
+        if (!TryResolveTarget(task, out _, out _))
+        {
+            return;
+        }
+
+        _queue.Writer.TryWrite(ct => PublishRunCompletedAsync(task, run, lastAgentMessage, ct));
+    }
+
+    public void EnqueueAuthRequired(AgentTask task, AuthRequiredEvent evt)
+    {
+        if (!TryResolveTarget(task, out _, out _))
+        {
+            return;
+        }
+
+        _queue.Writer.TryWrite(ct => PublishAuthRequiredAsync(task, evt, ct));
+    }
 
     public async Task PublishRunCompletedAsync(
         AgentTask task,
@@ -67,19 +109,8 @@ public sealed class IssueTrackerPublisher(
         }
 
         var body = FormatRunCompletedComment(run, lastAgentMessage);
-        try
-        {
-            await adapter!.PostCommentAsync(target!, body, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            logger.LogWarning(
-                ex,
-                "Failed to publish run completion comment to {Provider} for task {TaskId} ({ExternalKey}).",
-                task.ExternalProvider,
-                task.Id,
-                task.ExternalKey);
-        }
+        await PostWithRetryAsync(adapter!, target!, body, task.Id, task.ExternalProvider, task.ExternalKey, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     public async Task PublishAuthRequiredAsync(
@@ -106,18 +137,45 @@ public sealed class IssueTrackerPublisher(
         sb.AppendLine();
         sb.AppendLine("Submit the authorization code via ControlPlane Operator API (`POST /api/tasks/{taskId}/auth-code`).");
 
-        try
+        await PostWithRetryAsync(adapter!, target!, sb.ToString(), task.Id, task.ExternalProvider, task.ExternalKey, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task PostWithRetryAsync(
+        IIssueTrackerAdapter adapter,
+        ExternalTaskRef target,
+        string body,
+        Guid taskId,
+        string? provider,
+        string? externalKey,
+        CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; attempt <= 2; attempt++)
         {
-            await adapter!.PostCommentAsync(target!, sb.ToString(), cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            logger.LogWarning(
-                ex,
-                "Failed to publish auth-required notice to {Provider} for task {TaskId} ({ExternalKey}).",
-                task.ExternalProvider,
-                task.Id,
-                task.ExternalKey);
+            try
+            {
+                await adapter.PostCommentAsync(target, body, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && attempt == 1)
+            {
+                logger.LogWarning(
+                    ex,
+                    "Transient error publishing comment to {Provider} for task {TaskId} ({ExternalKey}); retrying once.",
+                    provider,
+                    taskId,
+                    externalKey);
+                await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(
+                    ex,
+                    "Failed to publish comment to {Provider} for task {TaskId} ({ExternalKey}).",
+                    provider,
+                    taskId,
+                    externalKey);
+            }
         }
     }
 
@@ -198,5 +256,29 @@ public sealed class IssueTrackerPublisher(
         var opts = new JsonSerializerOptions();
         ProtocolJson.Configure(opts);
         return opts;
+    }
+}
+
+public sealed class IssueTrackerPublisherWorker(
+    IssueTrackerPublisher publisher,
+    ILogger<IssueTrackerPublisherWorker> logger) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        await foreach (var workItem in publisher.QueueReader.ReadAllAsync(stoppingToken).ConfigureAwait(false))
+        {
+            try
+            {
+                await workItem(stoppingToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Unhandled error in IssueTrackerPublisherWorker.");
+            }
+        }
     }
 }

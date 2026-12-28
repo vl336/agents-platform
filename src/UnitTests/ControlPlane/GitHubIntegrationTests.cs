@@ -27,7 +27,7 @@ public sealed class GitHubIntegrationTests
     [InlineData("@agent please fix tests", "@agent", true, "please fix tests")]
     [InlineData("Hey @AGENT: refactor module", "@agent", true, "refactor module")]
     [InlineData("(@agent) run check", "@agent", true, ") run check")]
-    [InlineData("@agent", "@agent", true, "@agent")]
+    [InlineData("@agent", "@agent", true, "")]
     [InlineData("hello @agent_other do not trigger", "@agent", false, "")]
     [InlineData("plain comment without mention", "@agent", false, "")]
     public void WebhookHandler_TryMatchMention_MatchesWordBoundaryOnly(

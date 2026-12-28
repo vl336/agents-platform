@@ -758,15 +758,45 @@ public sealed partial class GitWorkspacePreparer(
         var ghToken = Environment.GetEnvironmentVariable(ProtocolConstants.GitHubTokenEnvironmentVariable);
         if (!string.IsNullOrWhiteSpace(ghToken) &&
             (string.Equals(repoUri.Host, "github.com", StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(repoUri.Host, "www.github.com", StringComparison.OrdinalIgnoreCase)))
+             string.Equals(repoUri.Host, "www.github.com", StringComparison.OrdinalIgnoreCase)) &&
+            IsExecutableOnPath("gh"))
         {
+            var host = repoUri.Host.ToLowerInvariant();
             args.Add("-c");
-            args.Add("credential.https://github.com.helper=");
+            args.Add("credential.helper=");
             args.Add("-c");
-            args.Add("credential.https://github.com.helper=!gh auth git-credential");
+            args.Add($"credential.https://{host}.helper=");
+            args.Add("-c");
+            args.Add($"credential.https://{host}.helper=!gh auth git-credential");
         }
 
         return args;
+    }
+
+    private static bool IsExecutableOnPath(string name)
+    {
+        var pathEnv = Environment.GetEnvironmentVariable("PATH");
+        if (string.IsNullOrWhiteSpace(pathEnv))
+        {
+            return false;
+        }
+
+        var extensions = OperatingSystem.IsWindows()
+            ? new[] { ".exe", ".cmd", ".bat", string.Empty }
+            : new[] { string.Empty };
+
+        foreach (var dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            foreach (var ext in extensions)
+            {
+                if (File.Exists(Path.Combine(dir, name + ext)))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private static async Task EmitLogAsync(

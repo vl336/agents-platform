@@ -381,27 +381,13 @@ public sealed class RunnerEventProcessor(
                 taskSnapshotForPublish is not null &&
                 authRequiredForPublish is not null)
             {
-                await issueTrackerPublisher.PublishAuthRequiredAsync(
-                    taskSnapshotForPublish,
-                    authRequiredForPublish,
-                    CancellationToken.None).ConfigureAwait(false);
+                issueTrackerPublisher.EnqueueAuthRequired(taskSnapshotForPublish, authRequiredForPublish);
             }
 
             if (markTerminal)
             {
                 tokenService.MarkTerminal(claims.RunId);
                 connectionRegistry.CloseRun(claims.RunId, abortActiveConnection: false);
-
-                if (issueTrackerPublisher is not null &&
-                    taskSnapshotForPublish is not null &&
-                    runSnapshotForPublish is not null)
-                {
-                    await issueTrackerPublisher.PublishRunCompletedAsync(
-                        taskSnapshotForPublish,
-                        runSnapshotForPublish,
-                        lastAgentMessageForPublish,
-                        CancellationToken.None).ConfigureAwait(false);
-                }
 
                 try
                 {
@@ -410,6 +396,16 @@ public sealed class RunnerEventProcessor(
                 catch (Exception ex)
                 {
                     logger.LogWarning(ex, "Post-completion cleanup failed for run {RunId}; reconciler will retry.", claims.RunId);
+                }
+
+                if (issueTrackerPublisher is not null &&
+                    taskSnapshotForPublish is not null &&
+                    runSnapshotForPublish is not null)
+                {
+                    issueTrackerPublisher.EnqueueRunCompleted(
+                        taskSnapshotForPublish,
+                        runSnapshotForPublish,
+                        lastAgentMessageForPublish);
                 }
             }
         }

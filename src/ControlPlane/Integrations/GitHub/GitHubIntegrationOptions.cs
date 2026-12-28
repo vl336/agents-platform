@@ -33,6 +33,17 @@ public sealed class GitHubIntegrationOptions
     /// </summary>
     public string TriggerMention { get; set; } = "@agent";
 
+    /// <summary>
+    /// GitHub <c>author_association</c> values permitted to trigger agent runs via comments
+    /// (prevents arbitrary external users on public repositories from triggering sandboxes).
+    /// </summary>
+    public List<string> AllowedAuthorAssociations { get; set; } = ["OWNER", "MEMBER", "COLLABORATOR"];
+
+    /// <summary>
+    /// Optional explicit allowlist of GitHub sender logins permitted to trigger tasks.
+    /// </summary>
+    public List<string> AllowedSenders { get; set; } = [];
+
     public string DefaultProxyProfile { get; set; } = ControlPlaneDatabaseMigrator.DefaultProxyProfileName;
 
     public HarnessType DefaultHarnessType { get; set; } = HarnessType.Agy;

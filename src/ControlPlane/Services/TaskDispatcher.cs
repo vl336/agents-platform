@@ -28,7 +28,11 @@ public sealed record DispatchedSandboxRun(
     string PodName,
     string AuthToken,
     string? SessionBundleBase64 = null,
-    string? GitHubToken = null);
+    string? GitHubToken = null)
+{
+    public override string ToString() =>
+        $"DispatchedSandboxRun {{ TaskId = {TaskId}, RunId = {RunId}, PvcName = {PvcName}, PodName = {PodName}, AuthToken = [REDACTED], HasSession = {!string.IsNullOrWhiteSpace(SessionBundleBase64)}, HasGitHubToken = {!string.IsNullOrWhiteSpace(GitHubToken)} }}";
+}
 
 /// <summary>
 /// Claims Pending tasks from PostgreSQL, issues per-run Runner Tokens, starts sandbox Pods

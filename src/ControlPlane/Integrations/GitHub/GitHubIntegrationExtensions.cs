@@ -20,7 +20,9 @@ public static class GitHubIntegrationExtensions
         });
 
         builder.Services.AddSingleton<IIssueTrackerAdapter, GitHubApiClient>();
-        builder.Services.AddSingleton<IIssueTrackerPublisher, IssueTrackerPublisher>();
+        builder.Services.AddSingleton<IssueTrackerPublisher>();
+        builder.Services.AddSingleton<IIssueTrackerPublisher>(sp => sp.GetRequiredService<IssueTrackerPublisher>());
+        builder.Services.AddHostedService<IssueTrackerPublisherWorker>();
         builder.Services.AddSingleton<ISandboxVcsTokenProvider, GitHubSandboxTokenProvider>();
         builder.Services.AddSingleton<GitHubWebhookHandler>();
 
