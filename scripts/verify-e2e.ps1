@@ -4,7 +4,7 @@
       1. Node & core pod readiness (sing-box, postgres, control-plane).
       2. Optional FluxCD GitOps reconciliation status (-VerifyFlux).
       3. CiliumNetworkPolicy presence & ControlPlane Operator API health on port 8081.
-      4. Multi-run task lifecycle verifying Pod cleanup and PVC persistence across follow-up messages.
+      4. Multi-run task lifecycle verifying Pod 1 deletion, PVC persistence, and Pod 2 reuse of the same PVC.
 
 .DESCRIPTION
     Compatible with Windows PowerShell 5.1 and PowerShell 7+.
@@ -47,8 +47,8 @@ if ($LASTEXITCODE -ne 0) { throw "postgres is not Ready." }
 if ($LASTEXITCODE -ne 0) { throw "control-plane is not Ready." }
 
 Write-Host "[e2e] 2. Checking CiliumNetworkPolicies in agent-sandboxes..."
-$cnps = & kubectl @ctxArgs -n agent-sandboxes get cnp -o name
-if ($LASTEXITCODE -ne 0 -or -not $cnps) {
+$cnps = @(& kubectl @ctxArgs -n agent-sandboxes get cnp -o name)
+if ($LASTEXITCODE -ne 0 -or $cnps.Count -eq 0) {
     throw "No CiliumNetworkPolicies found in agent-sandboxes."
 }
 Write-Host "[e2e] Active CNPs: $($cnps -join ', ')"
@@ -70,9 +70,31 @@ if (-not [string]::IsNullOrWhiteSpace($KubeContext)) {
 $pfArgs += @("-n", "platform-control", "port-forward", "svc/control-plane", "${LocalApiPort}:8081")
 
 $pf = Start-Process -FilePath kubectl -ArgumentList $pfArgs -PassThru -WindowStyle Hidden
-Start-Sleep -Seconds 2
 
 try {
+    # Wait up to 10s for kubectl port-forward to accept TCP connections.
+    $pfReady = $false
+    for ($i = 0; $i -lt 20; $i++) {
+        if ($pf.HasExited) {
+            throw "kubectl port-forward exited prematurely with code $($pf.ExitCode)."
+        }
+
+        try {
+            $tcp = New-Object System.Net.Sockets.TcpClient
+            $tcp.Connect("127.0.0.1", $LocalApiPort)
+            $tcp.Close()
+            $pfReady = $true
+            break
+        }
+        catch {
+            Start-Sleep -Milliseconds 500
+        }
+    }
+
+    if (-not $pfReady) {
+        throw "Timed out waiting for kubectl port-forward on 127.0.0.1:$LocalApiPort."
+    }
+
     $base = "http://127.0.0.1:$LocalApiPort"
     $options = @{}
     if ($AllowInsecureDevOptions) {
@@ -97,22 +119,45 @@ try {
     Write-Host "[e2e] Created TaskId=$taskId"
 
     $run1Pvc = $null
+    $run1Pod = $null
     for ($i = 0; $i -lt 60; $i++) {
         Start-Sleep -Seconds 2
         $details = Invoke-RestMethod -Method Get -Uri "$base/api/tasks/$taskId"
-        if ($details.status -eq "completed") {
-            $run1Pvc = $details.pvcName
-            Write-Host "[e2e] Run 1 Completed! PVC=$run1Pvc"
+        $runs = @($details.runs)
+        if ($runs.Count -ge 1 -and $runs[0].status -eq "completed") {
+            $run1Pvc = $runs[0].pvcName
+            $run1Pod = $runs[0].podName
+            Write-Host "[e2e] Run 1 Completed! Pod=$run1Pod PVC=$run1Pvc"
             break
         }
-        if ($details.status -in @("failed", "cancelled")) {
-            throw "Run 1 ended unexpectedly with status '$($details.status)'."
+        if ($runs.Count -ge 1 -and $runs[0].status -in @("failed", "cancelled", "timedOut", "timed_out")) {
+            throw "Run 1 ended unexpectedly with status '$($runs[0].status)'."
         }
     }
 
-    if ([string]::IsNullOrWhiteSpace($run1Pvc)) {
+    if ([string]::IsNullOrWhiteSpace($run1Pvc) -or [string]::IsNullOrWhiteSpace($run1Pod)) {
         throw "Timed out waiting for Run 1 to complete."
     }
+
+    # Verify Pod 1 is deleted in Kubernetes while the task PVC persists.
+    $pod1Deleted = $false
+    for ($i = 0; $i -lt 30; $i++) {
+        $existingPod = & kubectl @ctxArgs -n agent-sandboxes get pod $run1Pod --ignore-not-found -o name
+        if ([string]::IsNullOrWhiteSpace(($existingPod -join ""))) {
+            $pod1Deleted = $true
+            break
+        }
+        Start-Sleep -Seconds 1
+    }
+    if (-not $pod1Deleted) {
+        throw "Pod 1 '$run1Pod' was not cleaned up after Run 1 completion."
+    }
+
+    & kubectl @ctxArgs -n agent-sandboxes get pvc $run1Pvc | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "Expected PVC '$run1Pvc' to persist in agent-sandboxes after Pod 1 cleanup."
+    }
+    Write-Host "[e2e] Verified Pod 1 '$run1Pod' deleted and PVC '$run1Pvc' persisted."
 
     # Send follow-up message to wake up Pod 2 on the same PVC.
     $null = Invoke-RestMethod -Method Post -Uri "$base/api/tasks/$taskId/messages" -ContentType "application/json" -Body (@{ content = "Run 2: continue on persisted PVC" } | ConvertTo-Json)
@@ -122,16 +167,20 @@ try {
     for ($i = 0; $i -lt 60; $i++) {
         Start-Sleep -Seconds 2
         $details = Invoke-RestMethod -Method Get -Uri "$base/api/tasks/$taskId"
-        if ($details.runs.Count -ge 2 -and $details.status -eq "completed") {
-            if ($details.runs[1].pvcName -ne $run1Pvc) {
-                throw "PVC mismatch: Run 1 used '$run1Pvc', Run 2 used '$($details.runs[1].pvcName)'."
+        $runs = @($details.runs)
+        if ($runs.Count -ge 2 -and $runs[1].status -eq "completed") {
+            if ($runs[1].pvcName -ne $run1Pvc) {
+                throw "PVC mismatch: Run 1 used '$run1Pvc', Run 2 used '$($runs[1].pvcName)'."
+            }
+            if ($runs[1].podName -eq $run1Pod) {
+                throw "Expected Run 2 to spawn a new Pod, but got the same Pod name '$run1Pod'."
             }
             $run2Done = $true
-            Write-Host "[e2e] Run 2 Completed on SAME PVC ($run1Pvc)! Total runs=$($details.runs.Count)"
+            Write-Host "[e2e] Run 2 Completed on new Pod '$($runs[1].podName)' with SAME PVC '$run1Pvc'! Total runs=$($runs.Count)"
             break
         }
-        if ($details.runs.Count -ge 2 -and $details.status -in @("failed", "cancelled")) {
-            throw "Run 2 ended unexpectedly with status '$($details.status)'."
+        if ($runs.Count -ge 2 -and $runs[1].status -in @("failed", "cancelled", "timedOut", "timed_out")) {
+            throw "Run 2 ended unexpectedly with status '$($runs[1].status)'."
         }
     }
 

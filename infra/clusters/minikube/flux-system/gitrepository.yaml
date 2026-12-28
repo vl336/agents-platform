@@ -9,3 +9,7 @@ spec:
   url: https://github.com/vl336/agents-platform.git
   ref:
     branch: master
+  # For private repositories, create Secret "flux-git-auth" in namespace "flux-system"
+  # (via scripts/bootstrap-flux.ps1 -GitTokenFile or -DeployKeyPath) and uncomment secretRef:
+  # secretRef:
+  #   name: flux-git-auth
