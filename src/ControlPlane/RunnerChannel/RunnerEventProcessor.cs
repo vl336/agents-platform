@@ -675,7 +675,9 @@ public sealed class RunnerEventProcessor(
                 run.Status = targetStatus;
                 run.Outcome = completed.Outcome;
                 run.Summary = completed.Summary;
-                run.ErrorCode = completed.ErrorCode;
+                run.ErrorCode = completed.ErrorCode is { Length: > 100 }
+                    ? completed.ErrorCode[..100]
+                    : completed.ErrorCode;
                 run.ErrorMessage = completed.ErrorMessage;
                 run.CompletedAt = now;
 

@@ -117,6 +117,12 @@ spec:
                 secretKeyRef:
                   name: platform-control-secrets
                   key: RUNNER_TOKEN_SIGNING_KEY
+            - name: SESSION_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: platform-control-secrets
+                  key: SESSION_ENCRYPTION_KEY
+                  optional: true
             - name: Database__AutoMigrate
               value: "false"
             - name: Sandbox__Mode
@@ -125,6 +131,8 @@ spec:
               value: "agent-sandboxes"
             - name: Sandbox__BaseRunnerImage
               value: "agents-platform/pod-runner-base:local"
+            - name: Sandbox__AgyRunnerImage
+              value: "agents-platform/pod-runner-agy:local"
             - name: Sandbox__ImagePullPolicy
               value: "IfNotPresent"
             - name: Sandbox__ControlPlaneUrl

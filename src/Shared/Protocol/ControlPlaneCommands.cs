@@ -46,7 +46,11 @@ public sealed record AuthCodeCommand(
     Guid RunId,
     Guid RequestId,
     string Code,
-    DateTimeOffset SubmittedAt) : IControlPlaneCommand;
+    DateTimeOffset SubmittedAt) : IControlPlaneCommand
+{
+    public override string ToString() =>
+        $"AuthCodeCommand {{ CommandId = {CommandId}, RunId = {RunId}, RequestId = {RequestId}, Code = [REDACTED], SubmittedAt = {SubmittedAt:O} }}";
+}
 
 public sealed record CancelTaskCommand(
     Guid CommandId,

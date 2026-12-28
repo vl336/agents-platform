@@ -48,9 +48,6 @@ public sealed class TaskMessagingService(
     ILogger<TaskMessagingService> logger,
     TimeProvider? timeProvider = null) : ITaskMessagingService
 {
-    private static readonly RunStatus[] TerminalStatuses =
-        [RunStatus.Completed, RunStatus.Failed, RunStatus.Cancelled, RunStatus.TimedOut];
-
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     public async Task<SendUserMessageResult> SendUserMessageAsync(
@@ -157,8 +154,26 @@ public sealed class TaskMessagingService(
             }
 
             // Race: the active run closed/completed right between our DB commit and EnqueueAndSendAsync.
-            // Re-queue the task so the message is never lost and wakes up a new Pod on the same PVC.
-            await RequeueAfterMissedLiveDeliveryAsync(taskId, content, now, cancellationToken).ConfigureAwait(false);
+            // Re-queue the task unless another active run has already started for this task.
+            var newActiveRunId = await RequeueAfterMissedLiveDeliveryAsync(taskId, content, now, cancellationToken).ConfigureAwait(false);
+            if (newActiveRunId.HasValue)
+            {
+                var retryCommand = new UserMessageCommand(
+                    CommandId: Guid.NewGuid(),
+                    RunId: newActiveRunId.Value,
+                    MessageId: messageId,
+                    Content: content,
+                    SentAt: now);
+
+                if (await connectionRegistry.EnqueueAndSendAsync(newActiveRunId.Value, retryCommand, cancellationToken).ConfigureAwait(false))
+                {
+                    return new SendUserMessageResult(messageId, DeliveredLive: true, RequeuedForNewPod: false, ActiveRunId: newActiveRunId.Value);
+                }
+
+                // If the replacement run also closed before enqueue, fall through without overwriting an active run.
+                return new SendUserMessageResult(messageId, DeliveredLive: false, RequeuedForNewPod: false, ActiveRunId: null);
+            }
+
             requeuedForNewPod = true;
         }
 
@@ -322,6 +337,13 @@ public sealed class TaskMessagingService(
                         return;
                     }
 
+                    if (activeRun.Status != RunStatus.Cancelling)
+                    {
+                        activeRun.Status = RunStatus.Cancelling;
+                        task.UpdatedAt = now;
+                        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+                    }
+
                     activeRunId = activeRun.Id;
                     await tx.CommitAsync(ct).ConfigureAwait(false);
                 }
@@ -355,7 +377,7 @@ public sealed class TaskMessagingService(
         return true;
     }
 
-    private async Task RequeueAfterMissedLiveDeliveryAsync(
+    private async Task<Guid?> RequeueAfterMissedLiveDeliveryAsync(
         Guid taskId,
         string content,
         DateTimeOffset now,
@@ -364,7 +386,7 @@ public sealed class TaskMessagingService(
         await using var probeDb = await dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var strategy = probeDb.Database.CreateExecutionStrategy();
 
-        await strategy.ExecuteAsync(
+        return await strategy.ExecuteAsync(
             async ct =>
             {
                 await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
@@ -376,17 +398,38 @@ public sealed class TaskMessagingService(
                         .FirstOrDefaultAsync(ct)
                         .ConfigureAwait(false);
 
-                    if (task is not null)
+                    if (task is null)
                     {
-                        task.Prompt = task.Status == AgentTaskStatus.Pending && !string.IsNullOrWhiteSpace(task.Prompt)
-                            ? $"{task.Prompt}\n\n{content}"
-                            : content;
-                        task.Status = AgentTaskStatus.Pending;
-                        task.UpdatedAt = now;
-                        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+                        await tx.CommitAsync(ct).ConfigureAwait(false);
+                        return (Guid?)null;
                     }
 
+                    // Guard against reverting a newly claimed active run back to Pending.
+                    var activeRun = await db.TaskRuns
+                        .FromSqlInterpolated($"""
+                            SELECT * FROM "TaskRuns"
+                            WHERE "TaskId" = {taskId}
+                              AND "Status" NOT IN ('Completed', 'Failed', 'Cancelled', 'TimedOut')
+                            FOR UPDATE
+                            """)
+                        .FirstOrDefaultAsync(ct)
+                        .ConfigureAwait(false);
+
+                    if (activeRun is not null && activeRun.Status != RunStatus.Cancelling)
+                    {
+                        await tx.CommitAsync(ct).ConfigureAwait(false);
+                        return (Guid?)activeRun.Id;
+                    }
+
+                    task.Prompt = task.Status == AgentTaskStatus.Pending && !string.IsNullOrWhiteSpace(task.Prompt)
+                        ? $"{task.Prompt}\n\n{content}"
+                        : content;
+                    task.Status = AgentTaskStatus.Pending;
+                    task.UpdatedAt = now;
+                    await db.SaveChangesAsync(ct).ConfigureAwait(false);
+
                     await tx.CommitAsync(ct).ConfigureAwait(false);
+                    return (Guid?)null;
                 }
                 catch
                 {

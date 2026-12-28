@@ -31,15 +31,17 @@ foreach ($tool in @("docker", "vagrant")) {
     }
 }
 
+$repoRoot = Split-Path -Parent $PSScriptRoot
+
 if ($Build) {
-    Write-Host "[k3s-images] Building local images..."
-    & docker build -f src/PodRunner/Dockerfile -t agents-platform/pod-runner-base:local .
+    Write-Host "[k3s-images] Building local images from '$repoRoot'..."
+    & docker build -f (Join-Path $repoRoot "src/PodRunner/Dockerfile") -t agents-platform/pod-runner-base:local $repoRoot
     if ($LASTEXITCODE -ne 0) { throw "Failed to build pod-runner-base:local." }
 
-    & docker build -f src/PodRunner/Dockerfile.agy -t agents-platform/pod-runner-agy:local .
+    & docker build -f (Join-Path $repoRoot "src/PodRunner/Dockerfile.agy") -t agents-platform/pod-runner-agy:local $repoRoot
     if ($LASTEXITCODE -ne 0) { throw "Failed to build pod-runner-agy:local." }
 
-    & docker build -f src/ControlPlane/Dockerfile -t agents-platform/control-plane:local .
+    & docker build -f (Join-Path $repoRoot "src/ControlPlane/Dockerfile") -t agents-platform/control-plane:local $repoRoot
     if ($LASTEXITCODE -ne 0) { throw "Failed to build control-plane:local." }
 }
 
@@ -58,6 +60,7 @@ if ($IncludePostgres) {
 $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("k3s-images-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
 
+Push-Location $repoRoot
 try {
     foreach ($image in $targetImages) {
         $safeName = ($image -replace '[^a-zA-Z0-9._-]', '_') + ".tar"
@@ -82,5 +85,6 @@ try {
     & vagrant ssh -c "sudo k3s ctr images ls -q | grep -E 'agents-platform|postgres' || true"
 }
 finally {
+    Pop-Location
     Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
 }

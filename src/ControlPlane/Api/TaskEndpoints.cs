@@ -755,8 +755,8 @@ public static class TaskEndpoints
         switch (key)
         {
             case "agy.model":
-                if (trimmed.Length == 0 || trimmed.Length > 128 || !char.IsLetterOrDigit(trimmed[0]) ||
-                    trimmed.Any(c => !(char.IsLetterOrDigit(c) || c is '.' or '_' or ':' or '/' or '-')))
+                if (trimmed.Length == 0 || trimmed.Length > 128 || !char.IsAsciiLetterOrDigit(trimmed[0]) ||
+                    trimmed.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or ':' or '/' or '-')))
                 {
                     error = "Option 'agy.model' must start with an alphanumeric character and contain only [a-zA-Z0-9._:/-].";
                     return false;
@@ -794,7 +794,7 @@ public static class TaskEndpoints
 
             case "google.docs.documentId":
                 if (trimmed.Length < 4 || trimmed.Length > 128 ||
-                    trimmed.Any(c => !(char.IsLetterOrDigit(c) || c is '_' or '-')))
+                    trimmed.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '_' or '-')))
                 {
                     error = "Option 'google.docs.documentId' must be 4-128 chars of [a-zA-Z0-9_-].";
                     return false;

@@ -143,7 +143,7 @@ try {
     $pod1Deleted = $false
     for ($i = 0; $i -lt 30; $i++) {
         $existingPod = & kubectl @ctxArgs -n agent-sandboxes get pod $run1Pod --ignore-not-found -o name
-        if ([string]::IsNullOrWhiteSpace(($existingPod -join ""))) {
+        if ($LASTEXITCODE -eq 0 -and [string]::IsNullOrWhiteSpace(($existingPod -join ""))) {
             $pod1Deleted = $true
             break
         }

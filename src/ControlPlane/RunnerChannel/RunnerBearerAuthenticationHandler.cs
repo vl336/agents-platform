@@ -29,7 +29,7 @@ public sealed class RunnerBearerAuthenticationHandler(
     {
         if (!Request.Headers.TryGetValue("Authorization", out var headerValues))
         {
-            return Task.FromResult(AuthenticateResult.Fail("Missing Authorization header."));
+            return Task.FromResult(AuthenticateResult.NoResult());
         }
 
         var header = headerValues.ToString();

@@ -1,5 +1,8 @@
+using System.Collections.Concurrent;
 using ControlPlane.Data;
 using ControlPlane.Data.Entities;
+using ControlPlane.Integrations;
+using ControlPlane.RunnerChannel;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -22,7 +25,10 @@ public sealed class SandboxReconciler(
     ISandboxOrchestrator orchestrator,
     IOptions<SandboxOrchestrationOptions> optionsAccessor,
     ILogger<SandboxReconciler> logger,
-    TimeProvider? timeProvider = null)
+    TimeProvider? timeProvider = null,
+    IRunnerTokenService? tokenService = null,
+    RunnerConnectionRegistry? connectionRegistry = null,
+    IIssueTrackerPublisher? issueTrackerPublisher = null)
 {
     private static readonly RunStatus[] TerminalStatuses =
         [RunStatus.Completed, RunStatus.Failed, RunStatus.Cancelled, RunStatus.TimedOut];
@@ -40,6 +46,10 @@ public sealed class SandboxReconciler(
     private readonly ILogger<SandboxReconciler> _logger =
         logger ?? throw new ArgumentNullException(nameof(logger));
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly IRunnerTokenService? _tokenService = tokenService;
+    private readonly RunnerConnectionRegistry? _connectionRegistry = connectionRegistry;
+    private readonly IIssueTrackerPublisher? _issueTrackerPublisher = issueTrackerPublisher;
+    private readonly ConcurrentDictionary<Guid, DateTimeOffset> _cancellingObservedAt = new();
 
     public async Task<ReconcileSummary> ReconcileOnceAsync(CancellationToken cancellationToken = default)
     {
@@ -85,6 +95,15 @@ public sealed class SandboxReconciler(
 
             reconciledRuns++;
             runsToCleanup.Add((run.Id, pod?.PodName ?? run.PodName));
+            _cancellingObservedAt.TryRemove(run.Id, out _);
+
+            _tokenService?.Revoke(run.Id);
+            _connectionRegistry?.CloseRun(run.Id, abortActiveConnection: true);
+
+            if (_issueTrackerPublisher is not null)
+            {
+                await TryEnqueueIssueTrackerNotificationAsync(run, action, now, cancellationToken).ConfigureAwait(false);
+            }
 
             _logger.LogWarning(
                 "Reconciled run {RunId} (task {TaskId}) -> {Status} ({ErrorCode}): {ErrorMessage}",
@@ -123,6 +142,14 @@ public sealed class SandboxReconciler(
             if (await TryCleanupRunAsync(pod.RunId.Value, pod.PodName, cancellationToken).ConfigureAwait(false))
             {
                 cleanedOrphans++;
+            }
+        }
+
+        foreach (var trackedRunId in _cancellingObservedAt.Keys)
+        {
+            if (!activeRunIds.Contains(trackedRunId))
+            {
+                _cancellingObservedAt.TryRemove(trackedRunId, out _);
             }
         }
 
@@ -189,6 +216,50 @@ public sealed class SandboxReconciler(
                 }
             },
             cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task TryEnqueueIssueTrackerNotificationAsync(
+        TaskRun run,
+        ReconcileAction action,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+            var task = await db.AgentTasks
+                .AsNoTracking()
+                .FirstOrDefaultAsync(t => t.Id == run.TaskId, cancellationToken)
+                .ConfigureAwait(false);
+            if (task is null)
+            {
+                return;
+            }
+
+            var completedRun = new TaskRun
+            {
+                Id = run.Id,
+                TaskId = run.TaskId,
+                PodName = run.PodName,
+                PvcName = run.PvcName,
+                ProxyProfile = run.ProxyProfile,
+                HarnessType = run.HarnessType,
+                HarnessProfileId = run.HarnessProfileId,
+                Status = action.TargetStatus,
+                Outcome = action.Outcome,
+                ErrorCode = action.ErrorCode,
+                ErrorMessage = action.ErrorMessage,
+                Summary = action.ErrorMessage,
+                StartedAt = run.StartedAt,
+                CompletedAt = now
+            };
+
+            _issueTrackerPublisher?.EnqueueRunCompleted(task, completedRun, lastAgentMessage: null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Failed to enqueue issue tracker notification for reconciled run {RunId}.", run.Id);
+        }
     }
 
     private async Task<bool> TryCleanupRunAsync(Guid runId, string? podName, CancellationToken cancellationToken)
@@ -292,6 +363,19 @@ public sealed class SandboxReconciler(
                 RunOutcome.Failed,
                 pod.WaitingReason,
                 $"Sandbox pod '{pod.PodName}' cannot start ({pod.WaitingReason}){detail}");
+        }
+
+        if (isCancelling)
+        {
+            var cancelObservedAt = _cancellingObservedAt.GetOrAdd(run.Id, _ => now);
+            if (now - cancelObservedAt >= _options.CancelGracePeriod)
+            {
+                return new ReconcileAction(
+                    RunStatus.Cancelled,
+                    RunOutcome.Cancelled,
+                    "CANCEL_GRACE_EXPIRED",
+                    $"Sandbox pod '{pod.PodName}' did not terminate within {_options.CancelGracePeriod.TotalSeconds:0}s cancellation grace period.");
+            }
         }
 
         if (run.LastHeartbeatAt.HasValue)

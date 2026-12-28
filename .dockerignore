@@ -1,5 +1,9 @@
 .git
 .gitignore
+.vagrant
+**/kubeconfig
+**/kubeconfig.*
+**/*.kubeconfig
 **/.env
 **/.env.*
 **/*.secret.*

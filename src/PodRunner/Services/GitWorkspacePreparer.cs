@@ -163,20 +163,29 @@ public sealed partial class GitWorkspacePreparer(
 
         if (entries.Length == 0)
         {
-            var clone = await RunGitAsync(
-                workspaceDir,
-                proxyConfigArgs,
-                ["clone", "--", repoUrl, "."],
-                gitEnv,
-                secretTokens,
-                logAsync,
-                cancellationToken).ConfigureAwait(false);
-
-            if (clone.ExitCode != 0)
+            try
             {
-                return WorkspacePrepareResult.Fail(
-                    "GIT_CLONE_FAILED",
-                    $"git clone failed (exit {clone.ExitCode}): {clone.Summary}");
+                var clone = await RunGitAsync(
+                    workspaceDir,
+                    proxyConfigArgs,
+                    ["clone", "--", repoUrl, "."],
+                    gitEnv,
+                    secretTokens,
+                    logAsync,
+                    cancellationToken).ConfigureAwait(false);
+
+                if (clone.ExitCode != 0)
+                {
+                    TryDeleteDotGit(workspaceDir);
+                    return WorkspacePrepareResult.Fail(
+                        "GIT_CLONE_FAILED",
+                        $"git clone failed (exit {clone.ExitCode}): {clone.Summary}");
+                }
+            }
+            catch
+            {
+                TryDeleteDotGit(workspaceDir);
+                throw;
             }
         }
         else
