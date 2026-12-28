@@ -26,3 +26,20 @@ minikube -p agents-platform image load agents-platform/pod-runner-base:local
 ```powershell
 docker run --rm --read-only --entrypoint sh agents-platform/pod-runner-base:local -c "id && git --version && gh --version && dotnet --list-runtimes"
 ```
+
+---
+
+## Производный образ с харнессом `agy` (`Dockerfile.agy`, `T4.1`)
+
+- **Базовый слой:** `agents-platform/pod-runner-base:local` (glibc-based Ubuntu Noble, `.NET 10`, `git`, `gh`, `ca-certificates`, `UID/GID 10001`).
+- **Установка `agy`:** официальный Linux-установщик `https://antigravity.google/cli/install.sh --dir /usr/local/bin` (автоматически определяет `linux_amd64`/`linux_arm64`, сверяет `SHA-512` по официальному release manifest и устанавливает нативный бинарник `/usr/local/bin/agy` с правами `0755`, владелец `root:root`). Временный `curl` удаляется после установки.
+- **Системные зависимости `agy`:** glibc-based Linux (Alpine/musl не поддерживается), `ca-certificates`, `git`, `gh`.
+
+### Сборка, проверка и загрузка в Minikube
+
+```powershell
+docker build -f src/PodRunner/Dockerfile -t agents-platform/pod-runner-base:local .
+docker build -f src/PodRunner/Dockerfile.agy -t agents-platform/pod-runner-agy:local .
+docker run --rm --read-only --tmpfs /tmp --tmpfs /home/agent:uid=10001,gid=10001 --entrypoint sh agents-platform/pod-runner-agy:local -c "id && agy --version"
+minikube -p agents-platform image load agents-platform/pod-runner-agy:local
+```

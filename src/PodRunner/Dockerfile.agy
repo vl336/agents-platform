@@ -1,0 +1,39 @@
+# syntax=docker/dockerfile:1
+
+# ==============================================================================
+# Derived sandbox image with official Google Antigravity CLI (`agy`) (T4.1).
+# Builds on top of the base PodRunner image (`src/PodRunner/Dockerfile`, T2.4).
+#
+# Prerequisites:
+#   docker build -f src/PodRunner/Dockerfile -t agents-platform/pod-runner-base:local .
+#
+# Build from repository root:
+#   docker build -f src/PodRunner/Dockerfile.agy -t agents-platform/pod-runner-agy:local .
+# ==============================================================================
+
+ARG BASE_IMAGE=agents-platform/pod-runner-base:local
+FROM ${BASE_IMAGE}
+
+# Switch to root for system-level installation into /usr/local/bin (read-only for agent user).
+USER 0
+
+# System/runtime requirements for `agy`:
+# - glibc-based Linux (provided by pod-runner-base: mcr.microsoft.com/dotnet/runtime:10.0-noble)
+# - ca-certificates, git, gh (provided by pod-runner-base)
+# - curl is installed temporarily to run the official installer (which verifies SHA-512 against
+#   the release manifest) and then purged to keep the runtime attack surface minimal.
+RUN DEBIAN_FRONTEND=noninteractive apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends curl \
+    && curl -fsSL -o /tmp/agy-install.sh https://antigravity.google/cli/install.sh \
+    && HOME=/tmp bash /tmp/agy-install.sh --dir /usr/local/bin \
+    && chown 0:0 /usr/local/bin/agy \
+    && chmod 0755 /usr/local/bin/agy \
+    && rm -rf /tmp/agy-install.sh /tmp/.cache /tmp/.gemini /tmp/.local /tmp/.bashrc /tmp/* \
+    && DEBIAN_FRONTEND=noninteractive apt-get purge -y --auto-remove curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Return to fixed non-root numeric UID:GID required by Kubernetes Pod Security: restricted.
+USER 10001:10001
+
+WORKDIR /workspace
+ENTRYPOINT ["dotnet", "/app/PodRunner.dll"]
