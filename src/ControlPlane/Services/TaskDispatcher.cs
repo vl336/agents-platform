@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using ControlPlane.Data;
 using ControlPlane.Data.Entities;
 using ControlPlane.Orchestration;
@@ -96,13 +97,38 @@ public sealed class TaskDispatcher(
                      harnessProfile.CooldownUntil is not null &&
                      harnessProfile.CooldownUntil > now))
                 {
-                    throw new InvalidOperationException(
-                        $"Harness profile '{harnessProfile.Name}' is unavailable (status={harnessProfile.Status}).");
+                    logger.LogInformation(
+                        "Harness profile '{ProfileName}' became unavailable ({Status}) after claim; requeueing task {TaskId}.",
+                        harnessProfile.Name,
+                        harnessProfile.Status,
+                        task.Id);
+                    await RequeueTaskAfterProfileUnavailableAsync(
+                        task.Id,
+                        run.Id,
+                        $"Harness profile '{harnessProfile.Name}' is unavailable ({harnessProfile.Status}).").ConfigureAwait(false);
+                    return null;
                 }
 
                 if (!string.IsNullOrWhiteSpace(harnessProfile.SessionStateEncrypted))
                 {
-                    sessionBundleBase64 = sessionStateProtector.Decrypt(harnessProfile.SessionStateEncrypted);
+                    try
+                    {
+                        sessionBundleBase64 = sessionStateProtector.Decrypt(harnessProfile.SessionStateEncrypted);
+                    }
+                    catch (Exception decryptEx) when (decryptEx is CryptographicException or FormatException)
+                    {
+                        const string reason = "Stored harness session state could not be decrypted; re-authorization is required.";
+                        logger.LogError(
+                            decryptEx,
+                            "Failed to decrypt SessionStateEncrypted for harness profile {ProfileId}; marking profile NeedsReauth.",
+                            harnessProfile.Id);
+                        await MarkProfileNeedsReauthAndFailRunAsync(
+                            task.Id,
+                            run.Id,
+                            harnessProfile.Id,
+                            reason).ConfigureAwait(false);
+                        return null;
+                    }
                 }
             }
 
@@ -240,6 +266,102 @@ public sealed class TaskDispatcher(
         catch (Exception ex)
         {
             logger.LogError(ex, "Failed to mark run {RunId} as SANDBOX_START_FAILED in DB.", runId);
+        }
+    }
+
+    private async Task RequeueTaskAfterProfileUnavailableAsync(Guid taskId, Guid runId, string reason)
+    {
+        try
+        {
+            await using var probeDb = await dbContextFactory.CreateDbContextAsync(CancellationToken.None).ConfigureAwait(false);
+            var strategy = probeDb.Database.CreateExecutionStrategy();
+
+            await strategy.ExecuteAsync(
+                async ct =>
+                {
+                    await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+                    var now = DateTimeOffset.UtcNow;
+
+                    await db.TaskRuns
+                        .Where(r => r.Id == runId)
+                        .ExecuteUpdateAsync(
+                            s => s.SetProperty(r => r.Status, RunStatus.Cancelled)
+                                  .SetProperty(r => r.Outcome, RunOutcome.Cancelled)
+                                  .SetProperty(r => r.ErrorCode, "HARNESS_PROFILE_UNAVAILABLE")
+                                  .SetProperty(r => r.ErrorMessage, reason)
+                                  .SetProperty(r => r.Summary, reason)
+                                  .SetProperty(r => r.CompletedAt, now),
+                            ct)
+                        .ConfigureAwait(false);
+
+                    await db.AgentTasks
+                        .Where(t => t.Id == taskId && t.Status == AgentTaskStatus.Running)
+                        .ExecuteUpdateAsync(
+                            s => s.SetProperty(t => t.Status, AgentTaskStatus.Pending)
+                                  .SetProperty(t => t.UpdatedAt, now),
+                            ct)
+                        .ConfigureAwait(false);
+                },
+                CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Failed to requeue task {TaskId} after profile became unavailable.", taskId);
+        }
+    }
+
+    private async Task MarkProfileNeedsReauthAndFailRunAsync(
+        Guid taskId,
+        Guid runId,
+        Guid profileId,
+        string reason)
+    {
+        try
+        {
+            await using var probeDb = await dbContextFactory.CreateDbContextAsync(CancellationToken.None).ConfigureAwait(false);
+            var strategy = probeDb.Database.CreateExecutionStrategy();
+
+            await strategy.ExecuteAsync(
+                async ct =>
+                {
+                    await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+                    var now = DateTimeOffset.UtcNow;
+                    var boundedReason = reason.Length <= 500 ? reason : reason[..500];
+
+                    await db.HarnessAccountProfiles
+                        .Where(p => p.Id == profileId && p.Status != HarnessAccountStatus.Disabled)
+                        .ExecuteUpdateAsync(
+                            s => s.SetProperty(p => p.Status, HarnessAccountStatus.NeedsReauth)
+                                  .SetProperty(p => p.StatusReason, boundedReason)
+                                  .SetProperty(p => p.UpdatedAt, now),
+                            ct)
+                        .ConfigureAwait(false);
+
+                    await db.TaskRuns
+                        .Where(r => r.Id == runId)
+                        .ExecuteUpdateAsync(
+                            s => s.SetProperty(r => r.Status, RunStatus.Failed)
+                                  .SetProperty(r => r.Outcome, RunOutcome.Failed)
+                                  .SetProperty(r => r.ErrorCode, ProtocolErrorCodes.NeedsReauth)
+                                  .SetProperty(r => r.ErrorMessage, boundedReason)
+                                  .SetProperty(r => r.Summary, boundedReason)
+                                  .SetProperty(r => r.CompletedAt, now),
+                            ct)
+                        .ConfigureAwait(false);
+
+                    await db.AgentTasks
+                        .Where(t => t.Id == taskId && t.Status == AgentTaskStatus.Running)
+                        .ExecuteUpdateAsync(
+                            s => s.SetProperty(t => t.Status, AgentTaskStatus.Failed)
+                                  .SetProperty(t => t.UpdatedAt, now),
+                            ct)
+                        .ConfigureAwait(false);
+                },
+                CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Failed to mark profile {ProfileId} as NeedsReauth after decrypt error.", profileId);
         }
     }
 }

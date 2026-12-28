@@ -176,12 +176,20 @@ public static class TaskEndpoints
 
         if (request.HarnessProfileId.HasValue)
         {
-            var harnessProfileExists = await db.HarnessAccountProfiles
+            var harnessProfile = await db.HarnessAccountProfiles
                 .AsNoTracking()
-                .AnyAsync(p => p.Id == request.HarnessProfileId.Value, ct);
-            if (!harnessProfileExists)
+                .FirstOrDefaultAsync(p => p.Id == request.HarnessProfileId.Value, ct);
+            if (harnessProfile is null)
             {
                 return Results.BadRequest(new { error = $"HarnessProfileId '{request.HarnessProfileId}' does not exist." });
+            }
+
+            if (harnessProfile.HarnessType != request.HarnessType)
+            {
+                return Results.BadRequest(new
+                {
+                    error = $"HarnessProfileId '{request.HarnessProfileId}' has HarnessType '{harnessProfile.HarnessType}', which does not match task HarnessType '{request.HarnessType}'."
+                });
             }
         }
 

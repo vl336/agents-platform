@@ -50,6 +50,12 @@ public static partial class AgyAuthErrorClassifier
     [GeneratedRegex(@"(?i)(code|token|secret|key|password)=([^&\s]+)", RegexOptions.Compiled)]
     private static partial Regex QuerySecretRegex();
 
+    [GeneratedRegex(@"(?i)(Bearer\s+)[A-Za-z0-9\-._~+/]+=*", RegexOptions.Compiled)]
+    private static partial Regex BearerTokenRegex();
+
+    [GeneratedRegex(@"(?i)(""(?:access_token|refresh_token|id_token|client_secret|authorization_code)""\s*:\s*"")[^""]*("")", RegexOptions.Compiled)]
+    private static partial Regex JsonSecretRegex();
+
     public static AgyErrorKind Classify(string? output)
     {
         if (string.IsNullOrWhiteSpace(output))
@@ -91,6 +97,8 @@ public static partial class AgyAuthErrorClassifier
         }
 
         var cleaned = QuerySecretRegex().Replace(raw, "$1=[REDACTED]");
+        cleaned = BearerTokenRegex().Replace(cleaned, "$1[REDACTED]");
+        cleaned = JsonSecretRegex().Replace(cleaned, "$1[REDACTED]$2");
         cleaned = UrlRegex().Replace(cleaned, match =>
         {
             if (Uri.TryCreate(match.Value, UriKind.Absolute, out var uri))

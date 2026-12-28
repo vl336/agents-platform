@@ -83,6 +83,21 @@ public sealed class AgySessionStoreTests : IDisposable
             AgySessionStore.RestoreBundle(targetHome, new string('A', ProtocolConstants.MaxSessionBundleBytes + 16)));
     }
 
+    [Fact]
+    public void RestoreBundle_RejectsNullEntryContent()
+    {
+        var targetHome = Path.Combine(_tempRoot, "home-null-entry");
+        var rawJson = """{"version":1,"files":{".gemini/antigravity-cli/session.json":null}}"""u8.ToArray();
+        using var ms = new MemoryStream();
+        using (var gzip = new GZipStream(ms, CompressionLevel.Fastest, leaveOpen: true))
+        {
+            gzip.Write(rawJson, 0, rawJson.Length);
+        }
+
+        var bundle = Convert.ToBase64String(ms.ToArray());
+        Assert.Throws<InvalidDataException>(() => AgySessionStore.RestoreBundle(targetHome, bundle));
+    }
+
     private static string BuildRawBundle(IDictionary<string, string> files)
     {
         var json = JsonSerializer.SerializeToUtf8Bytes(new { version = 1, files });

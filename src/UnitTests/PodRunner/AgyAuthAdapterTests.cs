@@ -172,11 +172,89 @@ public sealed class AgyAuthAdapterTests : IDisposable
     public void AgyAuthErrorClassifier_SanitizeErrorMessage_RedactsQuerySecrets()
     {
         var sanitized = AgyAuthErrorClassifier.SanitizeErrorMessage(
-            "OAuth failed at https://accounts.google.com/callback?code=SECRET_CODE_123&token=ABC",
+            "OAuth failed at https://accounts.google.com/callback?code=SECRET_CODE_123&token=ABC Bearer MY_JWT_TOKEN {\"refresh_token\":\"RT_SECRET\"}",
             "fallback");
 
         Assert.DoesNotContain("SECRET_CODE_123", sanitized, StringComparison.Ordinal);
         Assert.DoesNotContain("token=ABC", sanitized, StringComparison.Ordinal);
+        Assert.DoesNotContain("MY_JWT_TOKEN", sanitized, StringComparison.Ordinal);
+        Assert.DoesNotContain("RT_SECRET", sanitized, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task EnsureAuthenticatedAsync_LoginPromptTimeout_DoesNotHangAndReturnsNeedsReauth()
+    {
+        var hangingAgy = CreateHangingAgyExecutable();
+        var workspace = Directory.CreateDirectory(Path.Combine(_tempRoot, "ws-timeout")).FullName;
+        var home = Path.Combine(_tempRoot, "home-timeout");
+
+        var authHandler = new StubAuthHandler("SHOULD-NOT-BE-CALLED");
+        var eventSink = new RecordingEventSink();
+        var adapter = new AgyAuthAdapter(
+            NullLogger<AgyAuthAdapter>.Instance,
+            new AgyAuthOptions
+            {
+                Executable = hangingAgy,
+                LoginPromptTimeout = TimeSpan.FromMilliseconds(350)
+            });
+
+        using var guardCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var result = await adapter.EnsureAuthenticatedAsync(
+            new AgyAuthContext(
+                WorkspaceDirectory: workspace,
+                HomeDirectory: home,
+                ProxyEnvironment: new Dictionary<string, string>(),
+                AuthHandler: authHandler,
+                Events: eventSink,
+                InitialSessionBundleBase64: null),
+            guardCts.Token);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(ProtocolErrorCodes.NeedsReauth, result.ErrorCode);
+        Assert.Contains("Timed out", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(authHandler.Requests);
+    }
+
+    private string CreateHangingAgyExecutable()
+    {
+        Directory.CreateDirectory(_tempRoot);
+
+        if (OperatingSystem.IsWindows())
+        {
+            var scriptPath = Path.Combine(_tempRoot, "hang-agy.cmd");
+            var lines = new[]
+            {
+                "@echo off",
+                "if \"%~1\"==\"login\" if \"%~2\"==\"--status\" exit /b 1",
+                "if \"%~1\"==\"login\" if \"%~2\"==\"--no-browser\" (",
+                "  echo Waiting silently without URL...",
+                "  ping -n 30 127.0.0.1 >nul",
+                "  exit /b 0",
+                ")",
+                "exit /b 2"
+            };
+            File.WriteAllText(scriptPath, string.Join("\r\n", lines) + "\r\n");
+            return scriptPath;
+        }
+        else
+        {
+            var scriptPath = Path.Combine(_tempRoot, "hang-agy.sh");
+            const string sh = """
+                #!/usr/bin/env sh
+                if [ "${1:-}" = "login" ] && [ "${2:-}" = "--status" ]; then exit 1; fi
+                if [ "${1:-}" = "login" ] && [ "${2:-}" = "--no-browser" ]; then
+                  echo "Waiting silently without URL..."
+                  sleep 30
+                  exit 0
+                fi
+                exit 2
+                """;
+            File.WriteAllText(scriptPath, sh.Replace("\r\n", "\n"));
+            File.SetUnixFileMode(
+                scriptPath,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            return scriptPath;
+        }
     }
 
     private string CreateFakeAgyExecutable()

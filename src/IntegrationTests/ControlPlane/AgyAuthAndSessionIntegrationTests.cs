@@ -223,6 +223,54 @@ public sealed class AgyAuthAndSessionIntegrationTests(PostgresContainerFixture p
         Assert.Null(run2.SessionBundleBase64);
     }
 
+    [Fact]
+    public async Task CorruptedEncryptedSessionInDatabase_MarksProfileNeedsReauth_AndBlocksNextTask()
+    {
+        var connString = await postgres.CreateDatabaseAsync();
+        await using var host = await TestControlPlaneHost.StartAsync(connString);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var http = new HttpClient { BaseAddress = host.BaseUri };
+
+        var profileId = Guid.NewGuid();
+        await using (var db = await host.DbFactory.CreateDbContextAsync(cts.Token))
+        {
+            db.HarnessAccountProfiles.Add(new HarnessAccountProfile
+            {
+                Id = profileId,
+                Name = "agy-corrupt-cipher",
+                HarnessType = HarnessType.Agy,
+                Status = HarnessAccountStatus.Active,
+                SessionStateEncrypted = "v1:not-valid-ciphertext-payload",
+                CreatedAt = DateTimeOffset.UtcNow,
+                UpdatedAt = DateTimeOffset.UtcNow
+            });
+            await db.SaveChangesAsync(cts.Token);
+        }
+
+        var task1Id = await CreateTaskViaApiAsync(http, "Task 1 - Corrupt Cipher", profileId, cts.Token);
+        var task2Id = await CreateTaskViaApiAsync(http, "Task 2 - Must Stay Pending", profileId, cts.Token);
+
+        // First dispatch hits decrypt failure -> marks profile NeedsReauth and fails Run 1 with NEEDS_REAUTH.
+        var first = await host.Dispatcher.DispatchOnceAsync(cts.Token);
+        Assert.Null(first);
+
+        await using (var db = await host.DbFactory.CreateDbContextAsync(cts.Token))
+        {
+            var profile = await db.HarnessAccountProfiles.AsNoTracking().SingleAsync(p => p.Id == profileId, cts.Token);
+            Assert.Equal(HarnessAccountStatus.NeedsReauth, profile.Status);
+
+            var task1 = await db.AgentTasks.AsNoTracking().SingleAsync(t => t.Id == task1Id, cts.Token);
+            Assert.Equal(AgentTaskStatus.Failed, task1.Status);
+
+            var task2 = await db.AgentTasks.AsNoTracking().SingleAsync(t => t.Id == task2Id, cts.Token);
+            Assert.Equal(AgentTaskStatus.Pending, task2.Status);
+        }
+
+        // Second dispatch must NOT claim Task 2 while profile is NeedsReauth.
+        var second = await host.Dispatcher.DispatchOnceAsync(cts.Token);
+        Assert.Null(second);
+    }
+
     private static async Task<Guid> CreateTaskViaApiAsync(
         HttpClient http,
         string title,

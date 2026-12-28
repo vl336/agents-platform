@@ -36,6 +36,9 @@ public sealed record AgyAuthResult(
 
     public static AgyAuthResult NeedsReauth(string errorMessage) =>
         new(false, false, false, ProtocolErrorCodes.NeedsReauth, errorMessage);
+
+    public static AgyAuthResult Failure(string errorCode, string errorMessage) =>
+        new(false, false, false, errorCode, errorMessage);
 }
 
 public interface IAgyAuthAdapter
@@ -101,12 +104,26 @@ public sealed partial class AgyAuthAdapter(
         }
 
         // Step 2: If a stored session was injected and failed status check, DO NOT retry or loop —
-        // fail fast with NEEDS_REAUTH so ControlPlane marks the profile NeedsReauth.
+        // classify transient/quota errors separately so only auth failures mark the profile NeedsReauth.
         if (hadInitialSession)
         {
             var reason = AgyAuthErrorClassifier.SanitizeErrorMessage(
                 statusCheck.CombinedOutput,
                 "Stored agy session is expired or invalid.");
+
+            if (statusCheck.ExitCode == -1)
+            {
+                _logger.LogWarning("Timed out running 'agy login --status'; failing run without marking profile NeedsReauth.");
+                return AgyAuthResult.Failure("AUTH_STATUS_TIMEOUT", reason);
+            }
+
+            var errorKind = AgyAuthErrorClassifier.Classify(statusCheck.CombinedOutput);
+            if (errorKind == AgyErrorKind.QuotaExceeded)
+            {
+                _logger.LogWarning("agy login --status hit quota limit (429); returning QUOTA_EXCEEDED.");
+                return AgyAuthResult.Failure(ProtocolErrorCodes.QuotaExceeded, reason);
+            }
+
             _logger.LogWarning("Stored agy session failed status check (exit={ExitCode}); returning NEEDS_REAUTH with 0 retries.", statusCheck.ExitCode);
             return AgyAuthResult.NeedsReauth(reason);
         }
@@ -120,27 +137,37 @@ public sealed partial class AgyAuthAdapter(
         CancellationToken cancellationToken)
     {
         var startInfo = BuildAgyStartInfo(context, "login", "--status");
+        startInfo.RedirectStandardInput = true;
         using var process = StartProcess(startInfo);
-
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(_options.StatusTimeout);
-
-        var stdoutTask = process.StandardOutput.ReadToEndAsync(timeoutCts.Token);
-        var stderrTask = process.StandardError.ReadToEndAsync(timeoutCts.Token);
 
         try
         {
-            await process.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+            process.StandardInput.Close();
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(_options.StatusTimeout);
+
+            var stdoutTask = process.StandardOutput.ReadToEndAsync(timeoutCts.Token);
+            var stderrTask = process.StandardError.ReadToEndAsync(timeoutCts.Token);
+
+            try
+            {
+                await process.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                TryKillProcess(process);
+                return new ProcessOutput(-1, string.Empty, "Timed out waiting for 'agy login --status'.");
+            }
+
+            var stdout = await stdoutTask.ConfigureAwait(false);
+            var stderr = await stderrTask.ConfigureAwait(false);
+            return new ProcessOutput(process.ExitCode, stdout, stderr);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        finally
         {
             TryKillProcess(process);
-            return new ProcessOutput(-1, string.Empty, "Timed out waiting for 'agy login --status'.");
         }
-
-        var stdout = await stdoutTask.ConfigureAwait(false);
-        var stderr = await stderrTask.ConfigureAwait(false);
-        return new ProcessOutput(process.ExitCode, stdout, stderr);
     }
 
     private async Task<AgyAuthResult> RunInteractiveLoginAsync(
@@ -156,130 +183,118 @@ public sealed partial class AgyAuthAdapter(
         startInfo.RedirectStandardInput = true;
 
         using var process = StartProcess(startInfo);
-
-        var authUrlTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var outputBuffer = new StringBuilder();
-        var bufferLock = new Lock();
-
-        var stdoutTask = ReadStreamForAuthUrlAsync(process.StandardOutput, authUrlTcs, outputBuffer, bufferLock, cancellationToken);
-        var stderrTask = ReadStreamForAuthUrlAsync(process.StandardError, authUrlTcs, outputBuffer, bufferLock, cancellationToken);
-
-        string authUrl;
         try
         {
-            using var promptCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            promptCts.CancelAfter(_options.LoginPromptTimeout);
+            var authUrlTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var outputBuffer = new StringBuilder();
+            var bufferLock = new Lock();
 
-            var waitExitTask = process.WaitForExitAsync(promptCts.Token);
-            var completed = await Task.WhenAny(authUrlTcs.Task, waitExitTask).ConfigureAwait(false);
+            var stdoutTask = ReadStreamForAuthUrlAsync(process.StandardOutput, authUrlTcs, outputBuffer, bufferLock, cancellationToken);
+            var stderrTask = ReadStreamForAuthUrlAsync(process.StandardError, authUrlTcs, outputBuffer, bufferLock, cancellationToken);
 
-            if (completed == waitExitTask && !authUrlTcs.Task.IsCompleted)
+            string authUrl;
+            using (var promptCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             {
-                await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
-                var combined = SnapshotOutput(outputBuffer, bufferLock);
-                var reason = AgyAuthErrorClassifier.SanitizeErrorMessage(
-                    combined,
-                    $"agy login exited with code {process.ExitCode} before providing an authorization URL.");
-                return AgyAuthResult.NeedsReauth(reason);
+                promptCts.CancelAfter(_options.LoginPromptTimeout);
+
+                var waitExitTask = process.WaitForExitAsync(promptCts.Token);
+                var completed = await Task.WhenAny(authUrlTcs.Task, waitExitTask).ConfigureAwait(false);
+
+                if (authUrlTcs.Task.IsCompletedSuccessfully)
+                {
+                    authUrl = await authUrlTcs.Task.ConfigureAwait(false);
+                }
+                else if (promptCts.IsCancellationRequested)
+                {
+                    TryKillProcess(process);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return AgyAuthResult.NeedsReauth("Timed out waiting for agy login to emit an authorization URL.");
+                }
+                else
+                {
+                    // Process exited before emitting an authorization URL.
+                    await waitExitTask.ConfigureAwait(false);
+                    await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
+                    var combined = SnapshotOutput(outputBuffer, bufferLock);
+                    var reason = AgyAuthErrorClassifier.SanitizeErrorMessage(
+                        combined,
+                        $"agy login exited with code {process.ExitCode} before providing an authorization URL.");
+                    return AgyAuthResult.NeedsReauth(reason);
+                }
             }
 
-            authUrl = await authUrlTcs.Task.WaitAsync(promptCts.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            TryKillProcess(process);
-            return AgyAuthResult.NeedsReauth("Timed out waiting for agy login to emit an authorization URL.");
-        }
-        catch (OperationCanceledException)
-        {
-            TryKillProcess(process);
-            throw;
-        }
-
-        // Request authorization code from ControlPlane operator.
-        var expiresAt = _timeProvider.GetUtcNow() + _options.AuthCodeExpiry;
-        string authCode;
-        try
-        {
-            authCode = await context.AuthHandler.RequestAuthCodeAsync(
+            // Request authorization code from ControlPlane operator.
+            var expiresAt = _timeProvider.GetUtcNow() + _options.AuthCodeExpiry;
+            var authCode = await context.AuthHandler.RequestAuthCodeAsync(
                 new AuthPromptRequest(
                     AuthUrl: authUrl,
                     Instructions: "Open the authorization URL, complete Google sign-in, and submit the authorization code (or callback URL).",
                     ExpiresAt: expiresAt),
                 cancellationToken).ConfigureAwait(false);
-        }
-        catch
-        {
-            TryKillProcess(process);
-            throw;
-        }
 
-        if (string.IsNullOrWhiteSpace(authCode))
-        {
-            TryKillProcess(process);
-            return AgyAuthResult.NeedsReauth("Received empty authorization code.");
-        }
+            if (string.IsNullOrWhiteSpace(authCode))
+            {
+                return AgyAuthResult.NeedsReauth("Received empty authorization code.");
+            }
 
-        // Write authorization code to agy stdin (NEVER log authCode).
-        try
-        {
-            await process.StandardInput.WriteLineAsync(authCode.Trim().AsMemory(), cancellationToken).ConfigureAwait(false);
-            await process.StandardInput.FlushAsync(cancellationToken).ConfigureAwait(false);
-            process.StandardInput.Close();
-        }
-        catch (IOException ex)
-        {
-            _logger.LogWarning(ex, "Failed to write authorization code to agy stdin.");
-            TryKillProcess(process);
-            return AgyAuthResult.NeedsReauth("agy login process closed before accepting the authorization code.");
-        }
+            // Write authorization code to agy stdin (NEVER log authCode).
+            try
+            {
+                await process.StandardInput.WriteLineAsync(authCode.Trim().AsMemory(), cancellationToken).ConfigureAwait(false);
+                await process.StandardInput.FlushAsync(cancellationToken).ConfigureAwait(false);
+                process.StandardInput.Close();
+            }
+            catch (IOException ex)
+            {
+                _logger.LogWarning(ex, "Failed to write authorization code to agy stdin.");
+                return AgyAuthResult.NeedsReauth("agy login process closed before accepting the authorization code.");
+            }
 
-        try
-        {
-            using var completionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            completionCts.CancelAfter(_options.LoginCompletionTimeout);
-            await process.WaitForExitAsync(completionCts.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            TryKillProcess(process);
-            return AgyAuthResult.NeedsReauth("Timed out waiting for agy login to finish after submitting code.");
-        }
-        catch (OperationCanceledException)
-        {
-            TryKillProcess(process);
-            throw;
-        }
+            try
+            {
+                using var completionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                completionCts.CancelAfter(_options.LoginCompletionTimeout);
+                await process.WaitForExitAsync(completionCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return AgyAuthResult.NeedsReauth("Timed out waiting for agy login to finish after submitting code.");
+            }
 
-        await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
+            await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
 
-        if (process.ExitCode != 0)
-        {
-            var combined = SnapshotOutput(outputBuffer, bufferLock);
-            var reason = AgyAuthErrorClassifier.SanitizeErrorMessage(
-                combined,
-                $"agy login failed with exit code {process.ExitCode}.");
-            _logger.LogWarning("agy login failed (exit={ExitCode}); returning NEEDS_REAUTH with 0 retries.", process.ExitCode);
-            return AgyAuthResult.NeedsReauth(reason);
-        }
+            if (process.ExitCode != 0)
+            {
+                var combined = SnapshotOutput(outputBuffer, bufferLock);
+                var reason = AgyAuthErrorClassifier.SanitizeErrorMessage(
+                    combined,
+                    $"agy login failed with exit code {process.ExitCode}.");
+                _logger.LogWarning("agy login failed (exit={ExitCode}); returning NEEDS_REAUTH with 0 retries.", process.ExitCode);
+                return AgyAuthResult.NeedsReauth(reason);
+            }
 
-        // Capture the freshly persisted session files and ship them back to ControlPlane.
-        var sessionBundle = AgySessionStore.CaptureBundle(context.HomeDirectory);
-        if (!string.IsNullOrWhiteSpace(sessionBundle))
-        {
-            await context.Events.ReportSessionStateAsync(sessionBundle, cancellationToken).ConfigureAwait(false);
+            // Capture the freshly persisted session files and ship them back to ControlPlane.
+            var sessionBundle = AgySessionStore.CaptureBundle(context.HomeDirectory);
+            if (!string.IsNullOrWhiteSpace(sessionBundle))
+            {
+                await context.Events.ReportSessionStateAsync(sessionBundle, cancellationToken).ConfigureAwait(false);
+                await context.Events.LogAsync(
+                    RunLogLevel.Info,
+                    "agy authorization succeeded and session state was saved to ControlPlane.",
+                    cancellationToken).ConfigureAwait(false);
+                return AgyAuthResult.Ok(reusedExistingSession: false, sessionUpdated: true);
+            }
+
             await context.Events.LogAsync(
-                RunLogLevel.Info,
-                "agy authorization succeeded and session state was saved to ControlPlane.",
+                RunLogLevel.Warning,
+                "agy authorization succeeded, but no session files were found under runner home directory.",
                 cancellationToken).ConfigureAwait(false);
-            return AgyAuthResult.Ok(reusedExistingSession: false, sessionUpdated: true);
+            return AgyAuthResult.Ok(reusedExistingSession: false, sessionUpdated: false);
         }
-
-        await context.Events.LogAsync(
-            RunLogLevel.Warning,
-            "agy authorization succeeded, but no session files were found under runner home directory.",
-            cancellationToken).ConfigureAwait(false);
-        return AgyAuthResult.Ok(reusedExistingSession: false, sessionUpdated: false);
+        finally
+        {
+            TryKillProcess(process);
+        }
     }
 
     private ProcessStartInfo BuildAgyStartInfo(AgyAuthContext context, params string[] arguments)
@@ -287,6 +302,9 @@ public sealed partial class AgyAuthAdapter(
         var env = new Dictionary<string, string>(context.ProxyEnvironment, StringComparer.Ordinal)
         {
             ["HOME"] = context.HomeDirectory,
+            ["XDG_CONFIG_HOME"] = Path.Combine(context.HomeDirectory, ".config"),
+            ["XDG_DATA_HOME"] = Path.Combine(context.HomeDirectory, ".local", "share"),
+            ["XDG_CACHE_HOME"] = Path.Combine(context.HomeDirectory, ".cache"),
             ["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true",
             ["NO_COLOR"] = "1"
         };
@@ -337,7 +355,8 @@ public sealed partial class AgyAuthAdapter(
                     var match = HttpsUrlRegex().Match(line);
                     if (match.Success)
                     {
-                        authUrlTcs.TrySetResult(match.Value);
+                        var url = match.Value.TrimEnd('.', ',', ';', ')', ']', '\u001b');
+                        authUrlTcs.TrySetResult(url);
                     }
                 }
             }

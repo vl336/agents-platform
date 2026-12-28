@@ -151,7 +151,11 @@ try
     var initialSessionBundle = Environment.GetEnvironmentVariable(ProtocolConstants.SessionBundleEnvironmentVariable);
     var egressGuard = new EgressGuard(egressOptions, loggerFactory.CreateLogger<EgressGuard>());
     var workspacePreparer = new GitWorkspacePreparer(loggerFactory.CreateLogger<GitWorkspacePreparer>());
-    var harnessFactory = new HarnessRegistry([new MockAgentHarness()]);
+    var agyAuthAdapter = new AgyAuthAdapter(loggerFactory.CreateLogger<AgyAuthAdapter>());
+    var harnessFactory = new HarnessRegistry([
+        new MockAgentHarness(),
+        new AgyAuthHarness(agyAuthAdapter)
+    ]);
     var orchestrator = new RunOrchestrator(
         client,
         egressGuard,

@@ -243,9 +243,13 @@ public sealed class RunnerEventProcessor(
                         if (profile is not null)
                         {
                             profile.SessionStateEncrypted = sessionStateProtector.Encrypt(sessionEvt.SessionBundleBase64);
-                            profile.Status = HarnessAccountStatus.Active;
-                            profile.StatusReason = null;
-                            profile.CooldownUntil = null;
+                            if (profile.Status != HarnessAccountStatus.Disabled)
+                            {
+                                profile.Status = HarnessAccountStatus.Active;
+                                profile.StatusReason = null;
+                                profile.CooldownUntil = null;
+                            }
+
                             profile.UpdatedAt = now;
                         }
                     }
@@ -265,10 +269,11 @@ public sealed class RunnerEventProcessor(
 
                             if (profile is not null)
                             {
-                                profile.Status = HarnessAccountStatus.NeedsReauth;
-                                profile.StatusReason = string.IsNullOrWhiteSpace(completedEvt.ErrorMessage)
+                                var rawReason = string.IsNullOrWhiteSpace(completedEvt.ErrorMessage)
                                     ? "Authorization required."
                                     : completedEvt.ErrorMessage;
+                                profile.Status = HarnessAccountStatus.NeedsReauth;
+                                profile.StatusReason = rawReason.Length <= 500 ? rawReason : rawReason[..500];
                                 profile.UpdatedAt = now;
                             }
                         }

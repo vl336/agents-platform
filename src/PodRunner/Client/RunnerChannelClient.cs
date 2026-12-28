@@ -748,6 +748,7 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                         if (_connection.State == HubConnectionState.Connected)
                         {
                             await Task.Delay(TimeSpan.FromMilliseconds(100), _timeProvider, ct).ConfigureAwait(false);
+                            continue;
                         }
 
                         break;

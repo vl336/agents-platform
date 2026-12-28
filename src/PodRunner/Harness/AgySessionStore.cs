@@ -80,6 +80,11 @@ public static class AgySessionStore
 
         var payload = new AgySessionBundlePayload(CurrentBundleVersion, files);
         var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(payload, JsonOptions);
+        if (jsonBytes.Length > MaxDecompressedJsonBytes)
+        {
+            throw new InvalidOperationException(
+                $"Captured agy session JSON exceeds MaxDecompressedJsonBytes ({MaxDecompressedJsonBytes} bytes).");
+        }
 
         using var output = new MemoryStream();
         using (var gzip = new GZipStream(output, CompressionLevel.SmallestSize, leaveOpen: true))
@@ -161,6 +166,11 @@ public static class AgySessionStore
                 throw new InvalidDataException($"Session bundle path '{relativePath}' escapes home directory.");
             }
 
+            if (contentBase64 is null)
+            {
+                throw new InvalidDataException($"Session bundle entry '{relativePath}' has null content.");
+            }
+
             byte[] content;
             try
             {
@@ -180,6 +190,11 @@ public static class AgySessionStore
             if (!string.IsNullOrEmpty(targetDir))
             {
                 EnsureDirectoryWithRestrictedPermissions(targetDir, normalizedHome);
+            }
+
+            if (File.Exists(targetPath) && File.GetAttributes(targetPath).HasFlag(FileAttributes.ReparsePoint))
+            {
+                throw new InvalidDataException($"Target session path '{relativePath}' is a symbolic link.");
             }
 
             File.WriteAllBytes(targetPath, content);
@@ -303,14 +318,33 @@ public static class AgySessionStore
 
     private static void EnsureDirectoryWithRestrictedPermissions(string targetDir, string homeRoot)
     {
-        Directory.CreateDirectory(targetDir);
+        var normalizedHome = Path.GetFullPath(homeRoot);
+        var normalizedTarget = Path.GetFullPath(targetDir);
+
+        // Verify no existing ancestor between homeRoot and targetDir is a symlink/reparse point.
+        var relative = Path.GetRelativePath(normalizedHome, normalizedTarget);
+        var walk = normalizedHome;
+        foreach (var part in relative.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (part is "." or "..")
+            {
+                continue;
+            }
+
+            walk = Path.Combine(walk, part);
+            if (Directory.Exists(walk) && new DirectoryInfo(walk).Attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
+                throw new InvalidDataException($"Session directory '{walk}' is a symbolic link.");
+            }
+        }
+
+        Directory.CreateDirectory(normalizedTarget);
         if (OperatingSystem.IsWindows())
         {
             return;
         }
 
-        var current = Path.GetFullPath(targetDir);
-        var normalizedHome = Path.GetFullPath(homeRoot);
+        var current = normalizedTarget;
         while (current.StartsWith(normalizedHome, StringComparison.Ordinal) &&
                !string.Equals(current, normalizedHome, StringComparison.Ordinal))
         {

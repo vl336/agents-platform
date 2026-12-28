@@ -156,6 +156,12 @@ public sealed class RunOrchestrator(
                     HarnessResult result;
                     try
                     {
+                        var homeDirectory = Environment.GetEnvironmentVariable("HOME");
+                        if (string.IsNullOrWhiteSpace(homeDirectory))
+                        {
+                            homeDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                        }
+
                         var harnessContext = new HarnessExecutionContext(
                             Command: cmd,
                             WorkspaceDirectory: _workspaceDirectory,
@@ -164,7 +170,8 @@ public sealed class RunOrchestrator(
                             UserInputResponses: userInputResponses.Reader,
                             AuthHandler: authHandler,
                             Events: eventSink,
-                            InitialSessionBundleBase64: _initialSessionBundleBase64);
+                            InitialSessionBundleBase64: _initialSessionBundleBase64,
+                            HomeDirectory: homeDirectory);
 
                         result = await harness.RunAsync(harnessContext, ct).ConfigureAwait(false);
                     }
