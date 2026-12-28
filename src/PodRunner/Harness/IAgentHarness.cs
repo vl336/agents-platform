@@ -81,7 +81,8 @@ public sealed record HarnessResult(
     RunOutcome Outcome,
     string? Summary = null,
     string? ErrorCode = null,
-    string? ErrorMessage = null);
+    string? ErrorMessage = null,
+    DateTimeOffset? RetryAfter = null);
 
 public sealed class HarnessRegistry : IHarnessFactory
 {

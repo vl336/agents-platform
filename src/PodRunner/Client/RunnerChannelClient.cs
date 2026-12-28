@@ -360,6 +360,7 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
         string? summary = null,
         string? errorCode = null,
         string? errorMessage = null,
+        DateTimeOffset? retryAfter = null,
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -379,7 +380,8 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                     Outcome: outcome,
                     Summary: summary,
                     ErrorCode: errorCode,
-                    ErrorMessage: errorMessage);
+                    ErrorMessage: errorMessage,
+                    RetryAfter: retryAfter);
             },
             ackTcs);
 

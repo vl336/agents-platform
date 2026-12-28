@@ -56,6 +56,7 @@ public interface IRunnerChannelClient : IAsyncDisposable
         string? summary = null,
         string? errorCode = null,
         string? errorMessage = null,
+        DateTimeOffset? retryAfter = null,
         CancellationToken cancellationToken = default);
 
     Task DisconnectAsync(CancellationToken cancellationToken = default);

@@ -80,7 +80,8 @@ public sealed record RunCompletedEvent(
     RunOutcome Outcome,
     string? Summary = null,
     string? ErrorCode = null,
-    string? ErrorMessage = null) : IRunnerEvent;
+    string? ErrorMessage = null,
+    DateTimeOffset? RetryAfter = null) : IRunnerEvent;
 
 public sealed record SessionStateUpdatedEvent(
     Guid EventId,

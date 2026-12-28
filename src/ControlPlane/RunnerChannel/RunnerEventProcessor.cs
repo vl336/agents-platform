@@ -26,6 +26,9 @@ public sealed class RunnerEventProcessor(
     TimeProvider? timeProvider = null)
 {
     private static readonly JsonSerializerOptions MetadataJsonOptions = CreateMetadataJsonOptions();
+    private static readonly TimeSpan DefaultQuotaCooldown = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan MinQuotaCooldown = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan MaxQuotaCooldown = TimeSpan.FromHours(24);
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     public async Task<EventAck> ProcessEventAsync(
@@ -259,22 +262,65 @@ public sealed class RunnerEventProcessor(
                         markTerminal = true;
                         podNameToCleanup = run.PodName;
 
-                        if (run.HarnessProfileId.HasValue &&
-                            string.Equals(completedEvt.ErrorCode, ProtocolErrorCodes.NeedsReauth, StringComparison.OrdinalIgnoreCase))
+                        if (run.HarnessProfileId.HasValue)
                         {
-                            var profile = await db.HarnessAccountProfiles
-                                .FromSqlInterpolated($"SELECT * FROM \"HarnessAccountProfiles\" WHERE \"Id\" = {run.HarnessProfileId.Value} FOR UPDATE")
-                                .FirstOrDefaultAsync(ct)
-                                .ConfigureAwait(false);
+                            var isNeedsReauth = string.Equals(
+                                completedEvt.ErrorCode,
+                                ProtocolErrorCodes.NeedsReauth,
+                                StringComparison.OrdinalIgnoreCase);
+                            var isQuotaExceeded = string.Equals(
+                                completedEvt.ErrorCode,
+                                ProtocolErrorCodes.QuotaExceeded,
+                                StringComparison.OrdinalIgnoreCase);
+                            var isCompletedOk = completedEvt.Outcome == RunOutcome.Completed;
 
-                            if (profile is not null)
+                            if (isNeedsReauth || isQuotaExceeded || isCompletedOk)
                             {
-                                var rawReason = string.IsNullOrWhiteSpace(completedEvt.ErrorMessage)
-                                    ? "Authorization required."
-                                    : completedEvt.ErrorMessage;
-                                profile.Status = HarnessAccountStatus.NeedsReauth;
-                                profile.StatusReason = rawReason.Length <= 500 ? rawReason : rawReason[..500];
-                                profile.UpdatedAt = now;
+                                var profile = await db.HarnessAccountProfiles
+                                    .FromSqlInterpolated($"SELECT * FROM \"HarnessAccountProfiles\" WHERE \"Id\" = {run.HarnessProfileId.Value} FOR UPDATE")
+                                    .FirstOrDefaultAsync(ct)
+                                    .ConfigureAwait(false);
+
+                                if (profile is not null && profile.Status != HarnessAccountStatus.Disabled)
+                                {
+                                    if (isNeedsReauth)
+                                    {
+                                        var rawReason = string.IsNullOrWhiteSpace(completedEvt.ErrorMessage)
+                                            ? "Authorization required."
+                                            : completedEvt.ErrorMessage;
+                                        profile.Status = HarnessAccountStatus.NeedsReauth;
+                                        profile.CooldownUntil = null;
+                                        profile.StatusReason = rawReason.Length <= 500 ? rawReason : rawReason[..500];
+                                        profile.UpdatedAt = now;
+                                    }
+                                    else if (isQuotaExceeded && profile.Status != HarnessAccountStatus.NeedsReauth)
+                                    {
+                                        var rawReason = string.IsNullOrWhiteSpace(completedEvt.ErrorMessage)
+                                            ? "Harness quota exceeded (429)."
+                                            : completedEvt.ErrorMessage;
+                                        var cooldownUntil = ResolveCooldownUntil(completedEvt.RetryAfter, now);
+                                        if (profile.Status == HarnessAccountStatus.Cooldown &&
+                                            profile.CooldownUntil is not null &&
+                                            profile.CooldownUntil.Value > cooldownUntil)
+                                        {
+                                            cooldownUntil = profile.CooldownUntil.Value;
+                                        }
+
+                                        profile.Status = HarnessAccountStatus.Cooldown;
+                                        profile.CooldownUntil = cooldownUntil;
+                                        profile.StatusReason = rawReason.Length <= 500 ? rawReason : rawReason[..500];
+                                        profile.UpdatedAt = now;
+                                    }
+                                    else if (isCompletedOk &&
+                                             profile.Status == HarnessAccountStatus.Cooldown &&
+                                             (profile.CooldownUntil is null || profile.CooldownUntil <= now))
+                                    {
+                                        profile.Status = HarnessAccountStatus.Active;
+                                        profile.CooldownUntil = null;
+                                        profile.StatusReason = null;
+                                        profile.UpdatedAt = now;
+                                    }
+                                }
                             }
                         }
                     }
@@ -630,6 +676,24 @@ public sealed class RunnerEventProcessor(
         (RunStatus.Cancelling, RunStatus.Cancelled or RunStatus.Failed or RunStatus.TimedOut) => true,
         _ => false
     };
+
+    private static DateTimeOffset ResolveCooldownUntil(DateTimeOffset? requestedRetryAfter, DateTimeOffset now)
+    {
+        if (requestedRetryAfter is null)
+        {
+            return now + DefaultQuotaCooldown;
+        }
+
+        var minUntil = now + MinQuotaCooldown;
+        var maxUntil = now + MaxQuotaCooldown;
+
+        if (requestedRetryAfter.Value < minUntil)
+        {
+            return minUntil;
+        }
+
+        return requestedRetryAfter.Value > maxUntil ? maxUntil : requestedRetryAfter.Value;
+    }
 
     private static bool IsCompatibleProtocolVersion(string? version)
     {

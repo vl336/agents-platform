@@ -29,10 +29,14 @@ public sealed record AgyAuthResult(
     bool ReusedExistingSession,
     bool SessionUpdated,
     string? ErrorCode = null,
-    string? ErrorMessage = null)
+    string? ErrorMessage = null,
+    string? CapturedSessionBundleBase64 = null)
 {
-    public static AgyAuthResult Ok(bool reusedExistingSession, bool sessionUpdated = false) =>
-        new(true, reusedExistingSession, sessionUpdated);
+    public static AgyAuthResult Ok(
+        bool reusedExistingSession,
+        bool sessionUpdated = false,
+        string? capturedSessionBundleBase64 = null) =>
+        new(true, reusedExistingSession, sessionUpdated, CapturedSessionBundleBase64: capturedSessionBundleBase64);
 
     public static AgyAuthResult NeedsReauth(string errorMessage) =>
         new(false, false, false, ProtocolErrorCodes.NeedsReauth, errorMessage);
@@ -282,7 +286,10 @@ public sealed partial class AgyAuthAdapter(
                     RunLogLevel.Info,
                     "agy authorization succeeded and session state was saved to ControlPlane.",
                     cancellationToken).ConfigureAwait(false);
-                return AgyAuthResult.Ok(reusedExistingSession: false, sessionUpdated: true);
+                return AgyAuthResult.Ok(
+                    reusedExistingSession: false,
+                    sessionUpdated: true,
+                    capturedSessionBundleBase64: sessionBundle);
             }
 
             await context.Events.LogAsync(

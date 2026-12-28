@@ -60,9 +60,20 @@ public static class TaskEndpoints
             "mock.authUrl",
             "mock.expectedAuthCode",
             "mock.authTimeoutSeconds",
-            "mock.fail"
+            "mock.fail",
+            "agy.model",
+            "agy.effort",
+            "agy.mode"
         ],
         StringComparer.Ordinal);
+
+    private static readonly HashSet<string> AllowedAgyEfforts = new(
+        ["none", "low", "medium", "high", "xhigh", "max"],
+        StringComparer.OrdinalIgnoreCase);
+
+    private static readonly HashSet<string> AllowedAgyModes = new(
+        ["accept-edits", "auto", "plan"],
+        StringComparer.OrdinalIgnoreCase);
 
     private static readonly HashSet<string> InsecureDevOnlyOptionKeys = new(
         [
@@ -675,6 +686,11 @@ public static class TaskEndpoints
 
             if (AllowedOptionKeys.Contains(key))
             {
+                if (!TryValidateAllowedOptionValue(key, value, out error))
+                {
+                    return false;
+                }
+
                 continue;
             }
 
@@ -694,6 +710,46 @@ public static class TaskEndpoints
         }
 
         return true;
+    }
+
+    private static bool TryValidateAllowedOptionValue(string key, string? value, out string? error)
+    {
+        error = null;
+        var trimmed = value?.Trim() ?? string.Empty;
+
+        switch (key)
+        {
+            case "agy.model":
+                if (trimmed.Length == 0 || trimmed.Length > 128 || !char.IsLetterOrDigit(trimmed[0]) ||
+                    trimmed.Any(c => !(char.IsLetterOrDigit(c) || c is '.' or '_' or ':' or '/' or '-')))
+                {
+                    error = "Option 'agy.model' must start with an alphanumeric character and contain only [a-zA-Z0-9._:/-].";
+                    return false;
+                }
+
+                return true;
+
+            case "agy.effort":
+                if (!AllowedAgyEfforts.Contains(trimmed))
+                {
+                    error = "Option 'agy.effort' must be one of: none, low, medium, high, xhigh, max.";
+                    return false;
+                }
+
+                return true;
+
+            case "agy.mode":
+                if (!AllowedAgyModes.Contains(trimmed))
+                {
+                    error = "Option 'agy.mode' must be one of: accept-edits, auto, plan.";
+                    return false;
+                }
+
+                return true;
+
+            default:
+                return true;
+        }
     }
 
     private static bool IsValidBranchName(string branchName)
