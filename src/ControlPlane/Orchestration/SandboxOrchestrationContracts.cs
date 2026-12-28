@@ -95,7 +95,8 @@ public sealed record StartSandboxRequest(
     HarnessType HarnessType,
     string AuthToken,
     string? SessionBundleBase64 = null,
-    string? GitHubToken = null);
+    string? GitHubToken = null,
+    string? GoogleWorkspaceConfigJson = null);
 
 public sealed record StartedSandbox(
     string PvcName,

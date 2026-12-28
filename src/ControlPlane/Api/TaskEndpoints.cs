@@ -63,7 +63,9 @@ public static class TaskEndpoints
             "mock.fail",
             "agy.model",
             "agy.effort",
-            "agy.mode"
+            "agy.mode",
+            "google.docs.enabled",
+            "google.docs.documentId"
         ],
         StringComparer.Ordinal);
 
@@ -742,6 +744,26 @@ public static class TaskEndpoints
                 if (!AllowedAgyModes.Contains(trimmed))
                 {
                     error = "Option 'agy.mode' must be one of: accept-edits, auto, plan.";
+                    return false;
+                }
+
+                return true;
+
+            case "google.docs.enabled":
+                if (!string.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(trimmed, "false", StringComparison.OrdinalIgnoreCase))
+                {
+                    error = "Option 'google.docs.enabled' must be 'true' or 'false'.";
+                    return false;
+                }
+
+                return true;
+
+            case "google.docs.documentId":
+                if (trimmed.Length < 4 || trimmed.Length > 128 ||
+                    trimmed.Any(c => !(char.IsLetterOrDigit(c) || c is '_' or '-')))
+                {
+                    error = "Option 'google.docs.documentId' must be 4-128 chars of [a-zA-Z0-9_-].";
                     return false;
                 }
 
