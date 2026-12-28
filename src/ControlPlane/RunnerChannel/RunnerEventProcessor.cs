@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using ControlPlane.Data;
 using ControlPlane.Data.Entities;
+using ControlPlane.Integrations;
 using ControlPlane.Orchestration;
 using ControlPlane.Services;
 using Microsoft.AspNetCore.SignalR;
@@ -23,7 +24,8 @@ public sealed class RunnerEventProcessor(
     ISandboxOrchestrator sandboxOrchestrator,
     ISessionStateProtector sessionStateProtector,
     ILogger<RunnerEventProcessor> logger,
-    TimeProvider? timeProvider = null)
+    TimeProvider? timeProvider = null,
+    IIssueTrackerPublisher? issueTrackerPublisher = null)
 {
     private static readonly JsonSerializerOptions MetadataJsonOptions = CreateMetadataJsonOptions();
     private static readonly TimeSpan DefaultQuotaCooldown = TimeSpan.FromMinutes(15);
@@ -125,6 +127,10 @@ public sealed class RunnerEventProcessor(
         StartTaskCommand? startTaskToSend = null;
         string? podNameToCleanup = null;
         var markTerminal = false;
+        AgentTask? taskSnapshotForPublish = null;
+        TaskRun? runSnapshotForPublish = null;
+        string? lastAgentMessageForPublish = null;
+        AuthRequiredEvent? authRequiredForPublish = null;
 
         var ack = await strategy.ExecuteAsync(
             async ct =>
@@ -132,6 +138,10 @@ public sealed class RunnerEventProcessor(
                 startTaskToSend = null;
                 podNameToCleanup = null;
                 markTerminal = false;
+                taskSnapshotForPublish = null;
+                runSnapshotForPublish = null;
+                lastAgentMessageForPublish = null;
+                authRequiredForPublish = null;
 
                 await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
                 await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
@@ -257,10 +267,32 @@ public sealed class RunnerEventProcessor(
                         }
                     }
 
+                    if (evt is AuthRequiredEvent authReqEvt &&
+                        task is not null &&
+                        !string.IsNullOrWhiteSpace(task.ExternalProvider))
+                    {
+                        taskSnapshotForPublish = task;
+                        authRequiredForPublish = authReqEvt;
+                    }
+
                     if (evt is RunCompletedEvent completedEvt)
                     {
                         markTerminal = true;
                         podNameToCleanup = run.PodName;
+
+                        if (task is not null && !string.IsNullOrWhiteSpace(task.ExternalProvider))
+                        {
+                            taskSnapshotForPublish = task;
+                            runSnapshotForPublish = run;
+                            lastAgentMessageForPublish = await db.TaskMessages
+                                .AsNoTracking()
+                                .Where(m => m.RunId == run.Id && m.Kind == TaskMessageKind.AgentMessage)
+                                .OrderByDescending(m => m.Sequence)
+                                .ThenByDescending(m => m.CreatedAt)
+                                .Select(m => m.Content)
+                                .FirstOrDefaultAsync(ct)
+                                .ConfigureAwait(false);
+                        }
 
                         if (run.HarnessProfileId.HasValue)
                         {
@@ -338,17 +370,38 @@ public sealed class RunnerEventProcessor(
             },
             cancellationToken).ConfigureAwait(false);
 
-        if (ack.Accepted)
+        if (ack.Accepted && !ack.Duplicate)
         {
             if (startTaskToSend is not null)
             {
                 await connectionRegistry.EnqueueAndSendAsync(claims.RunId, startTaskToSend, cancellationToken).ConfigureAwait(false);
             }
 
+            if (issueTrackerPublisher is not null &&
+                taskSnapshotForPublish is not null &&
+                authRequiredForPublish is not null)
+            {
+                await issueTrackerPublisher.PublishAuthRequiredAsync(
+                    taskSnapshotForPublish,
+                    authRequiredForPublish,
+                    CancellationToken.None).ConfigureAwait(false);
+            }
+
             if (markTerminal)
             {
                 tokenService.MarkTerminal(claims.RunId);
                 connectionRegistry.CloseRun(claims.RunId, abortActiveConnection: false);
+
+                if (issueTrackerPublisher is not null &&
+                    taskSnapshotForPublish is not null &&
+                    runSnapshotForPublish is not null)
+                {
+                    await issueTrackerPublisher.PublishRunCompletedAsync(
+                        taskSnapshotForPublish,
+                        runSnapshotForPublish,
+                        lastAgentMessageForPublish,
+                        CancellationToken.None).ConfigureAwait(false);
+                }
 
                 try
                 {
@@ -359,6 +412,10 @@ public sealed class RunnerEventProcessor(
                     logger.LogWarning(ex, "Post-completion cleanup failed for run {RunId}; reconciler will retry.", claims.RunId);
                 }
             }
+        }
+        else if (ack.Accepted && ack.Duplicate && startTaskToSend is not null)
+        {
+            await connectionRegistry.EnqueueAndSendAsync(claims.RunId, startTaskToSend, cancellationToken).ConfigureAwait(false);
         }
 
         return ack;
