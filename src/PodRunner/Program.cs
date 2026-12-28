@@ -152,9 +152,10 @@ try
     var egressGuard = new EgressGuard(egressOptions, loggerFactory.CreateLogger<EgressGuard>());
     var workspacePreparer = new GitWorkspacePreparer(loggerFactory.CreateLogger<GitWorkspacePreparer>());
     var agyAuthAdapter = new AgyAuthAdapter(loggerFactory.CreateLogger<AgyAuthAdapter>());
+    var agyHarness = new AgyAgentHarness(agyAuthAdapter, loggerFactory.CreateLogger<AgyAgentHarness>());
     var harnessFactory = new HarnessRegistry([
         new MockAgentHarness(),
-        new AgyAuthHarness(agyAuthAdapter)
+        agyHarness
     ]);
     var orchestrator = new RunOrchestrator(
         client,

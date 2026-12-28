@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using Shared.Protocol;
 
@@ -55,6 +56,12 @@ public static partial class AgyAuthErrorClassifier
 
     [GeneratedRegex(@"(?i)(""(?:access_token|refresh_token|id_token|client_secret|authorization_code)""\s*:\s*"")[^""]*("")", RegexOptions.Compiled)]
     private static partial Regex JsonSecretRegex();
+
+    [GeneratedRegex(@"(?i)(?:retry[-_\s]?after|try\s+again\s+in|reset[s]?\s+in)\s*[:=]?\s*(\d+)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours)?", RegexOptions.Compiled)]
+    private static partial Regex RelativeRetryAfterRegex();
+
+    [GeneratedRegex(@"(?i)(?:reset[s]?\s+at|retry[-_\s]?after|until)\s*[:=]?\s*(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))", RegexOptions.Compiled)]
+    private static partial Regex IsoTimestampRetryAfterRegex();
 
     public static AgyErrorKind Classify(string? output)
     {
@@ -121,5 +128,53 @@ public static partial class AgyAuthErrorClassifier
         return cleaned.Length <= maxLength
             ? cleaned
             : cleaned[..maxLength] + "...";
+    }
+
+    /// <summary>
+    /// Attempts to extract a quota reset / retry-after timestamp from CLI error output.
+    /// Supports ISO-8601 timestamps and relative durations (e.g. "retry-after: 120", "try again in 15m").
+    /// </summary>
+    public static DateTimeOffset? TryParseRetryAfter(string? output, DateTimeOffset now)
+    {
+        if (string.IsNullOrWhiteSpace(output))
+        {
+            return null;
+        }
+
+        var isoMatch = IsoTimestampRetryAfterRegex().Match(output);
+        if (isoMatch.Success &&
+            DateTimeOffset.TryParse(
+                isoMatch.Groups[1].Value,
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                out var parsedTimestamp) &&
+            parsedTimestamp > now)
+        {
+            var maxFuture = now.AddHours(24);
+            return parsedTimestamp <= maxFuture ? parsedTimestamp : maxFuture;
+        }
+
+        var relMatch = RelativeRetryAfterRegex().Match(output);
+        if (relMatch.Success &&
+            int.TryParse(relMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var amount) &&
+            amount > 0)
+        {
+            var unit = relMatch.Groups[2].Value.ToLowerInvariant();
+            var delay = unit switch
+            {
+                "m" or "min" or "mins" or "minute" or "minutes" => TimeSpan.FromMinutes(amount),
+                "h" or "hr" or "hrs" or "hour" or "hours" => TimeSpan.FromHours(amount),
+                _ => TimeSpan.FromSeconds(amount)
+            };
+
+            if (delay > TimeSpan.FromHours(24))
+            {
+                delay = TimeSpan.FromHours(24);
+            }
+
+            return now + delay;
+        }
+
+        return null;
     }
 }

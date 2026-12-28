@@ -208,6 +208,7 @@ public sealed class RunOrchestrator(
                         summary: result.Summary,
                         errorCode: result.ErrorCode,
                         errorMessage: result.ErrorMessage,
+                        retryAfter: result.RetryAfter,
                         cancellationToken: reportCts.Token).ConfigureAwait(false);
 
                     return result.Outcome;

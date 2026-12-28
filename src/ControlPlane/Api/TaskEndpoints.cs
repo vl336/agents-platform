@@ -60,7 +60,10 @@ public static class TaskEndpoints
             "mock.authUrl",
             "mock.expectedAuthCode",
             "mock.authTimeoutSeconds",
-            "mock.fail"
+            "mock.fail",
+            "agy.model",
+            "agy.effort",
+            "agy.mode"
         ],
         StringComparer.Ordinal);
 
