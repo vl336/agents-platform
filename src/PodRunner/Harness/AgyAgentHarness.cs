@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
+using PodRunner.Integrations;
 using PodRunner.Security;
 using Shared.Protocol;
 
@@ -85,7 +86,7 @@ public sealed partial class AgyAgentHarness(
         var baselineSessionBundle = authResult.CapturedSessionBundleBase64 ?? context.InitialSessionBundleBase64;
 
         // 2. Build non-interactive streaming agy command.
-        var arguments = BuildArguments(context.Command.Options);
+        var arguments = new List<string>(BuildArguments(context.Command.Options));
         var env = new Dictionary<string, string>(context.ProxyEnvironment, StringComparer.Ordinal)
         {
             ["HOME"] = homeDirectory,
@@ -95,6 +96,22 @@ public sealed partial class AgyAgentHarness(
             ["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true",
             ["NO_COLOR"] = "1"
         };
+
+        string? mcpSettingsPath = null;
+        var googleWorkspaceConfig = GoogleWorkspacePodRuntime.TryParse(context.GoogleWorkspaceConfigJson);
+        if (googleWorkspaceConfig is not null)
+        {
+            env[ProtocolConstants.GoogleWorkspaceAccessTokenEnvironmentVariable] = googleWorkspaceConfig.AccessToken;
+            env["GOOGLE_DOCS_API_BASE_URL"] = googleWorkspaceConfig.DocsApiBaseUrl;
+            env["GOOGLE_DRIVE_API_BASE_URL"] = googleWorkspaceConfig.DriveApiBaseUrl;
+
+            mcpSettingsPath = GoogleWorkspacePodRuntime.WriteMcpSettingsFile(homeDirectory, googleWorkspaceConfig);
+            if (!string.IsNullOrWhiteSpace(mcpSettingsPath))
+            {
+                arguments.Add("--settings");
+                arguments.Add(mcpSettingsPath);
+            }
+        }
 
         var startInfo = ChildProcessEnvironment.CreateStartInfo(
             _options.Executable,
@@ -206,6 +223,11 @@ public sealed partial class AgyAgentHarness(
             if (stderrTask is not null)
             {
                 await AwaitBackgroundTaskSafeAsync(stderrTask).ConfigureAwait(false);
+            }
+
+            if (!string.IsNullOrWhiteSpace(mcpSettingsPath))
+            {
+                try { File.Delete(mcpSettingsPath); } catch { }
             }
 
             stdinGate.Dispose();

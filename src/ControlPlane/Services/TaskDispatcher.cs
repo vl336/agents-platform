@@ -1,7 +1,9 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using ControlPlane.Data;
 using ControlPlane.Data.Entities;
 using ControlPlane.Integrations;
+using ControlPlane.Integrations.GoogleWorkspace;
 using ControlPlane.Orchestration;
 using ControlPlane.RunnerChannel;
 using Microsoft.EntityFrameworkCore;
@@ -28,10 +30,11 @@ public sealed record DispatchedSandboxRun(
     string PodName,
     string AuthToken,
     string? SessionBundleBase64 = null,
-    string? GitHubToken = null)
+    string? GitHubToken = null,
+    string? GoogleWorkspaceConfigJson = null)
 {
     public override string ToString() =>
-        $"DispatchedSandboxRun {{ TaskId = {TaskId}, RunId = {RunId}, PvcName = {PvcName}, PodName = {PodName}, AuthToken = [REDACTED], HasSession = {!string.IsNullOrWhiteSpace(SessionBundleBase64)}, HasGitHubToken = {!string.IsNullOrWhiteSpace(GitHubToken)} }}";
+        $"DispatchedSandboxRun {{ TaskId = {TaskId}, RunId = {RunId}, PvcName = {PvcName}, PodName = {PodName}, AuthToken = [REDACTED], HasSession = {!string.IsNullOrWhiteSpace(SessionBundleBase64)}, HasGitHubToken = {!string.IsNullOrWhiteSpace(GitHubToken)}, HasGoogleWorkspace = {!string.IsNullOrWhiteSpace(GoogleWorkspaceConfigJson)} }}";
 }
 
 /// <summary>
@@ -47,7 +50,8 @@ public sealed class TaskDispatcher(
     ISessionStateProtector sessionStateProtector,
     IOptions<TaskDispatcherOptions> optionsAccessor,
     ILogger<TaskDispatcher> logger,
-    ISandboxVcsTokenProvider? vcsTokenProvider = null)
+    ISandboxVcsTokenProvider? vcsTokenProvider = null,
+    IGoogleWorkspaceTokenService? googleWorkspaceTokenService = null)
 {
     private readonly TaskDispatcherOptions _options = optionsAccessor.Value;
 
@@ -146,6 +150,22 @@ public sealed class TaskDispatcher(
 
             var authToken = tokenService.IssueToken(run.Id, task.Id, expectedPodName);
             var scopedGitHubToken = vcsTokenProvider?.ResolveTokenForRepository(task.RepositoryUrl);
+            string? googleWorkspaceConfigJson = null;
+            if (IsGoogleDocsRequested(task.OptionsJson))
+            {
+                if (googleWorkspaceTokenService is null || !googleWorkspaceTokenService.IsConfigured)
+                {
+                    throw new InvalidOperationException("Google Workspace integration is not configured in ControlPlane.");
+                }
+
+                googleWorkspaceConfigJson = await googleWorkspaceTokenService
+                    .BuildPodConfigJsonAsync(cancellationToken)
+                    .ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(googleWorkspaceConfigJson))
+                {
+                    throw new InvalidOperationException("Google Workspace integration failed to produce a pod configuration.");
+                }
+            }
 
             var started = await sandboxOrchestrator.StartSandboxAsync(
                 new StartSandboxRequest(
@@ -157,7 +177,8 @@ public sealed class TaskDispatcher(
                     HarnessType: run.HarnessType,
                     AuthToken: authToken,
                     SessionBundleBase64: sessionBundleBase64,
-                    GitHubToken: scopedGitHubToken),
+                    GitHubToken: scopedGitHubToken,
+                    GoogleWorkspaceConfigJson: googleWorkspaceConfigJson),
                 cancellationToken).ConfigureAwait(false);
 
             if (!string.Equals(started.PvcName, expectedPvcName, StringComparison.Ordinal) ||
@@ -168,13 +189,14 @@ public sealed class TaskDispatcher(
             }
 
             logger.LogInformation(
-                "Dispatched task {TaskId} run {RunId} -> Pod '{PodName}' on PVC '{PvcName}' (hasSession={HasSession}, hasVcsToken={HasVcsToken})",
+                "Dispatched task {TaskId} run {RunId} -> Pod '{PodName}' on PVC '{PvcName}' (hasSession={HasSession}, hasVcsToken={HasVcsToken}, hasGoogleWorkspace={HasGoogleWorkspace})",
                 task.Id,
                 run.Id,
                 started.PodName,
                 started.PvcName,
                 !string.IsNullOrWhiteSpace(sessionBundleBase64),
-                !string.IsNullOrWhiteSpace(scopedGitHubToken));
+                !string.IsNullOrWhiteSpace(scopedGitHubToken),
+                !string.IsNullOrWhiteSpace(googleWorkspaceConfigJson));
 
             return new DispatchedSandboxRun(
                 task.Id,
@@ -183,7 +205,8 @@ public sealed class TaskDispatcher(
                 started.PodName,
                 authToken,
                 sessionBundleBase64,
-                scopedGitHubToken);
+                scopedGitHubToken,
+                googleWorkspaceConfigJson);
         }
         catch (Exception ex)
         {
@@ -379,6 +402,51 @@ public sealed class TaskDispatcher(
         catch (Exception ex)
         {
             logger.LogError(ex, "Failed to mark profile {ProfileId} as NeedsReauth after decrypt error.", profileId);
+        }
+    }
+
+    private static bool IsGoogleDocsRequested(string? optionsJson)
+    {
+        if (string.IsNullOrWhiteSpace(optionsJson))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(optionsJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            if (doc.RootElement.TryGetProperty("google.docs.enabled", out var enabledProp) &&
+                enabledProp.ValueKind == JsonValueKind.String)
+            {
+                var enabledVal = enabledProp.GetString()?.Trim();
+                if (string.Equals(enabledVal, "false", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                if (string.Equals(enabledVal, "true", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            if (doc.RootElement.TryGetProperty("google.docs.documentId", out var docIdProp) &&
+                docIdProp.ValueKind == JsonValueKind.String &&
+                !string.IsNullOrWhiteSpace(docIdProp.GetString()))
+            {
+                return true;
+            }
+
+            return false;
+        }
+        catch (JsonException)
+        {
+            return false;
         }
     }
 }

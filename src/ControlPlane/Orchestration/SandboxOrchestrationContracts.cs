@@ -95,7 +95,12 @@ public sealed record StartSandboxRequest(
     HarnessType HarnessType,
     string AuthToken,
     string? SessionBundleBase64 = null,
-    string? GitHubToken = null);
+    string? GitHubToken = null,
+    string? GoogleWorkspaceConfigJson = null)
+{
+    public override string ToString() =>
+        $"StartSandboxRequest {{ TaskId = {TaskId}, RunId = {RunId}, ExistingPvcName = {ExistingPvcName}, ProxyProfile = {ProxyProfile}, ProxyPort = {ProxyPort}, HarnessType = {HarnessType}, AuthToken = [REDACTED], HasSession = {!string.IsNullOrWhiteSpace(SessionBundleBase64)}, HasGitHubToken = {!string.IsNullOrWhiteSpace(GitHubToken)}, HasGoogleWorkspace = {!string.IsNullOrWhiteSpace(GoogleWorkspaceConfigJson)} }}";
+}
 
 public sealed record StartedSandbox(
     string PvcName,

@@ -75,7 +75,8 @@ public sealed record HarnessExecutionContext(
     IInteractiveAuthHandler AuthHandler,
     IHarnessEventSink Events,
     string? InitialSessionBundleBase64 = null,
-    string? HomeDirectory = null);
+    string? HomeDirectory = null,
+    string? GoogleWorkspaceConfigJson = null);
 
 public sealed record HarnessResult(
     RunOutcome Outcome,
