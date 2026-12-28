@@ -126,7 +126,7 @@ public sealed class RunOrchestrator(
 
                     var userMessages = Channel.CreateUnbounded<UserMessageCommand>(new UnboundedChannelOptions
                     {
-                        SingleReader = true,
+                        SingleReader = false,
                         SingleWriter = true
                     });
                     var userInputResponses = Channel.CreateUnbounded<UserInputResponseCommand>(new UnboundedChannelOptions

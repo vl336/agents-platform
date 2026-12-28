@@ -289,21 +289,31 @@ public sealed class RunnerEventProcessor(
                                             ? "Authorization required."
                                             : completedEvt.ErrorMessage;
                                         profile.Status = HarnessAccountStatus.NeedsReauth;
+                                        profile.CooldownUntil = null;
                                         profile.StatusReason = rawReason.Length <= 500 ? rawReason : rawReason[..500];
                                         profile.UpdatedAt = now;
                                     }
-                                    else if (isQuotaExceeded)
+                                    else if (isQuotaExceeded && profile.Status != HarnessAccountStatus.NeedsReauth)
                                     {
                                         var rawReason = string.IsNullOrWhiteSpace(completedEvt.ErrorMessage)
                                             ? "Harness quota exceeded (429)."
                                             : completedEvt.ErrorMessage;
                                         var cooldownUntil = ResolveCooldownUntil(completedEvt.RetryAfter, now);
+                                        if (profile.Status == HarnessAccountStatus.Cooldown &&
+                                            profile.CooldownUntil is not null &&
+                                            profile.CooldownUntil.Value > cooldownUntil)
+                                        {
+                                            cooldownUntil = profile.CooldownUntil.Value;
+                                        }
+
                                         profile.Status = HarnessAccountStatus.Cooldown;
                                         profile.CooldownUntil = cooldownUntil;
                                         profile.StatusReason = rawReason.Length <= 500 ? rawReason : rawReason[..500];
                                         profile.UpdatedAt = now;
                                     }
-                                    else if (isCompletedOk && profile.Status == HarnessAccountStatus.Cooldown)
+                                    else if (isCompletedOk &&
+                                             profile.Status == HarnessAccountStatus.Cooldown &&
+                                             (profile.CooldownUntil is null || profile.CooldownUntil <= now))
                                     {
                                         profile.Status = HarnessAccountStatus.Active;
                                         profile.CooldownUntil = null;

@@ -75,6 +75,19 @@ public sealed class AgyAgentHarnessTests : IDisposable
 
         var capped = AgyAuthErrorClassifier.TryParseRetryAfter("Quota resets at 2030-01-01T00:00:00Z", now);
         Assert.Equal(now.AddHours(24), capped);
+
+        // Regression checks for critic findings: past ISO, milliseconds, huge int overflow, non-HTTP 401/403/429 false positives.
+        var pastIso = AgyAuthErrorClassifier.TryParseRetryAfter("Quota resets at 2020-01-01T00:00:00Z", now);
+        Assert.Null(pastIso);
+
+        var millis = AgyAuthErrorClassifier.TryParseRetryAfter("retry-after: 500ms", now);
+        Assert.Equal(now.AddSeconds(1), millis);
+
+        var hugeHours = AgyAuthErrorClassifier.TryParseRetryAfter("try again in 999999999 hours", now);
+        Assert.Equal(now.AddHours(24), hugeHours);
+
+        Assert.Equal(AgyErrorKind.Unknown, AgyAuthErrorClassifier.Classify("Connection failed on port 4012 (trace_id=403999)"));
+        Assert.Equal(AgyErrorKind.Unknown, AgyAuthErrorClassifier.Classify("Processed 429 items in batch"));
     }
 
     [Fact]
@@ -102,7 +115,7 @@ public sealed class AgyAgentHarnessTests : IDisposable
 
         var invalidArgs = AgyAgentHarness.BuildArguments(new Dictionary<string, string>
         {
-            ["agy.model"] = "bad model; rm -rf /",
+            ["agy.model"] = "--injected-flag",
             ["agy.effort"] = "invalid",
             ["agy.mode"] = "evil"
         });

@@ -16,7 +16,9 @@ public sealed record AgyStreamEvent(
     AgyStreamEventKind Kind,
     string? Text = null,
     bool IsError = false,
-    string? ErrorMessage = null);
+    string? ErrorMessage = null,
+    bool IsDelta = false,
+    string? ToolProgress = null);
 
 /// <summary>
 /// Formats NDJSON user turns and parses NDJSON output events for
@@ -74,7 +76,9 @@ public static class AgyStreamJsonParser
             {
                 "result" or "turn_complete" or "done" or "final" => ParseTurnResult(root),
                 "error" => ParseError(root, trimmed),
-                "assistant" or "message" or "content_block_delta" or "text" or "delta" => ParseAssistantOrProgress(root, trimmed),
+                "content_block_delta" or "delta" => ParseAssistantOrProgress(root, trimmed, isDelta: true),
+                "assistant" or "message" or "text" => ParseAssistantOrProgress(root, trimmed, isDelta: false),
+                "user" => new AgyStreamEvent(AgyStreamEventKind.ProgressLog, Text: "[user] turn accepted"),
                 "tool_use" or "tool_call" => ParseToolEvent(root, "tool"),
                 "tool_result" => ParseToolEvent(root, "tool_result"),
                 "thinking" or "status" or "system" or "init" => ParseStatusEvent(root, type),
@@ -124,15 +128,20 @@ public static class AgyStreamJsonParser
             ErrorMessage: errorText);
     }
 
-    private static AgyStreamEvent ParseAssistantOrProgress(JsonElement root, string rawLine)
+    private static AgyStreamEvent ParseAssistantOrProgress(JsonElement root, string rawLine, bool isDelta)
     {
         var text = ExtractText(root);
+        var toolSummary = ExtractToolUsesFromMessage(root);
+
         if (!string.IsNullOrWhiteSpace(text))
         {
-            return new AgyStreamEvent(AgyStreamEventKind.AssistantText, Text: text);
+            return new AgyStreamEvent(
+                AgyStreamEventKind.AssistantText,
+                Text: text,
+                IsDelta: isDelta,
+                ToolProgress: toolSummary);
         }
 
-        var toolSummary = ExtractToolUsesFromMessage(root);
         if (!string.IsNullOrWhiteSpace(toolSummary))
         {
             return new AgyStreamEvent(AgyStreamEventKind.ProgressLog, Text: toolSummary);

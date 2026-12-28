@@ -34,7 +34,7 @@ public sealed partial class AgyAgentHarness(
         ["accept-edits", "auto", "plan"],
         StringComparer.OrdinalIgnoreCase);
 
-    [GeneratedRegex(@"^[a-zA-Z0-9._:/-]{1,128}$", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$", RegexOptions.Compiled)]
     private static partial Regex ValidModelRegex();
 
     private readonly IAgyAuthAdapter _authAdapter = authAdapter ?? throw new ArgumentNullException(nameof(authAdapter));
@@ -82,6 +82,8 @@ public sealed partial class AgyAgentHarness(
                 RetryAfter: retryAfter);
         }
 
+        var baselineSessionBundle = authResult.CapturedSessionBundleBase64 ?? context.InitialSessionBundleBase64;
+
         // 2. Build non-interactive streaming agy command.
         var arguments = BuildArguments(context.Command.Options);
         var env = new Dictionary<string, string>(context.ProxyEnvironment, StringComparer.Ordinal)
@@ -126,15 +128,22 @@ public sealed partial class AgyAgentHarness(
         var hasError = false;
 
         using var forwardCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Task? forwardTask = null;
+        Task? stderrTask = null;
 
         try
         {
             // Send initial prompt as the first NDJSON user turn.
-            await WriteTurnAsync(process, context.Command.Prompt, stdinGate, () => stdinClosed, () => pendingTurns++, cancellationToken)
-                .ConfigureAwait(false);
+            await WriteTurnAsync(
+                process,
+                context.Command.Prompt,
+                stdinGate,
+                () => stdinClosed,
+                () => Interlocked.Increment(ref pendingTurns),
+                cancellationToken).ConfigureAwait(false);
 
             // Background task to forward any live follow-up user messages while stdin is open.
-            var forwardTask = ForwardUserMessagesAsync(
+            forwardTask = ForwardUserMessagesAsync(
                 process,
                 context,
                 stdinGate,
@@ -142,7 +151,7 @@ public sealed partial class AgyAgentHarness(
                 () => Interlocked.Increment(ref pendingTurns),
                 forwardCts.Token);
 
-            var stderrTask = ReadStderrAsync(process.StandardError, context.Events, stderrBuffer, stderrLock, cancellationToken);
+            stderrTask = ReadStderrAsync(process.StandardError, context.Events, stderrBuffer, stderrLock, cancellationToken);
 
             var stdoutTask = ReadStdoutAsync(
                 process,
@@ -150,6 +159,7 @@ public sealed partial class AgyAgentHarness(
                 stdinGate,
                 () => stdinClosed,
                 () => stdinClosed = true,
+                () => Volatile.Read(ref pendingTurns),
                 () => Interlocked.Increment(ref pendingTurns),
                 () => Interlocked.Decrement(ref pendingTurns),
                 summary => lastFinalSummary = summary,
@@ -166,16 +176,10 @@ public sealed partial class AgyAgentHarness(
             await forwardCts.CancelAsync().ConfigureAwait(false);
             await CloseStdinSafeAsync(process, stdinGate, () => stdinClosed, () => stdinClosed = true).ConfigureAwait(false);
 
-            try
-            {
-                await forwardTask.ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                // Normal shutdown of user-message forwarder.
-            }
-
-            await stderrTask.ConfigureAwait(false);
+            await AwaitBackgroundTaskSafeAsync(forwardTask).ConfigureAwait(false);
+            await AwaitBackgroundTaskSafeAsync(stderrTask).ConfigureAwait(false);
+            forwardTask = null;
+            stderrTask = null;
 
             using var exitGraceCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             exitGraceCts.CancelAfter(_options.ShutdownGracePeriod);
@@ -191,7 +195,19 @@ public sealed partial class AgyAgentHarness(
         }
         finally
         {
+            try { await forwardCts.CancelAsync().ConfigureAwait(false); } catch { }
             TryKillProcess(process);
+
+            if (forwardTask is not null)
+            {
+                await AwaitBackgroundTaskSafeAsync(forwardTask).ConfigureAwait(false);
+            }
+
+            if (stderrTask is not null)
+            {
+                await AwaitBackgroundTaskSafeAsync(stderrTask).ConfigureAwait(false);
+            }
+
             stdinGate.Dispose();
         }
 
@@ -245,7 +261,7 @@ public sealed partial class AgyAgentHarness(
         }
 
         // Persist updated session bundle if agy refreshed OAuth tokens during the run.
-        await TryReportUpdatedSessionAsync(homeDirectory, context, cancellationToken).ConfigureAwait(false);
+        await TryReportUpdatedSessionAsync(homeDirectory, baselineSessionBundle, context, cancellationToken).ConfigureAwait(false);
 
         return new HarnessResult(
             RunOutcome.Completed,
@@ -312,9 +328,9 @@ public sealed partial class AgyAgentHarness(
             }
 
             var line = AgyStreamJsonParser.FormatUserTurnNdjson(prompt);
-            incrementPending();
             await process.StandardInput.WriteLineAsync(line.AsMemory(), cancellationToken).ConfigureAwait(false);
             await process.StandardInput.FlushAsync(cancellationToken).ConfigureAwait(false);
+            incrementPending();
         }
         finally
         {
@@ -360,32 +376,44 @@ public sealed partial class AgyAgentHarness(
     {
         try
         {
-            await foreach (var userMsg in context.UserMessages.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            while (await context.UserMessages.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
             {
-                if (isClosed())
-                {
-                    break;
-                }
-
-                await context.Events.LogAsync(
-                    RunLogLevel.Info,
-                    $"Forwarding follow-up user message {userMsg.MessageId} to agy.",
-                    cancellationToken).ConfigureAwait(false);
-
+                UserMessageCommand? forwarded = null;
+                await stdinGate.WaitAsync(cancellationToken).ConfigureAwait(false);
                 try
                 {
-                    await WriteTurnAsync(
-                        process,
-                        userMsg.Content,
-                        stdinGate,
-                        isClosed,
-                        incrementPending,
-                        cancellationToken).ConfigureAwait(false);
+                    if (isClosed())
+                    {
+                        break;
+                    }
+
+                    if (!context.UserMessages.TryRead(out var userMsg))
+                    {
+                        continue;
+                    }
+
+                    var line = AgyStreamJsonParser.FormatUserTurnNdjson(userMsg.Content);
+                    await process.StandardInput.WriteLineAsync(line.AsMemory(), cancellationToken).ConfigureAwait(false);
+                    await process.StandardInput.FlushAsync(cancellationToken).ConfigureAwait(false);
+                    incrementPending();
+                    forwarded = userMsg;
                 }
                 catch (IOException ex)
                 {
-                    _logger.LogDebug(ex, "agy stdin closed while forwarding user message {MessageId}.", userMsg.MessageId);
+                    _logger.LogDebug(ex, "agy stdin closed while forwarding follow-up user message.");
                     break;
+                }
+                finally
+                {
+                    stdinGate.Release();
+                }
+
+                if (forwarded is not null)
+                {
+                    await context.Events.LogAsync(
+                        RunLogLevel.Info,
+                        $"Forwarded follow-up user message {forwarded.MessageId} to agy.",
+                        cancellationToken).ConfigureAwait(false);
                 }
             }
         }
@@ -401,6 +429,7 @@ public sealed partial class AgyAgentHarness(
         SemaphoreSlim stdinGate,
         Func<bool> isClosed,
         Action markClosed,
+        Func<int> readPending,
         Func<int> incrementPending,
         Func<int> decrementPending,
         Action<string> setLastFinalSummary,
@@ -409,6 +438,7 @@ public sealed partial class AgyAgentHarness(
     {
         var currentMessageId = Guid.NewGuid();
         var currentTurnText = new StringBuilder();
+        var sawDeltaInTurn = false;
 
         while (await process.StandardOutput.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
         {
@@ -424,19 +454,43 @@ public sealed partial class AgyAgentHarness(
                 case AgyStreamEventKind.Log:
                     if (!string.IsNullOrWhiteSpace(evt.Text))
                     {
-                        await context.Events.LogAsync(RunLogLevel.Info, evt.Text, cancellationToken).ConfigureAwait(false);
+                        await context.Events.LogAsync(
+                            RunLogLevel.Info,
+                            AgyAuthErrorClassifier.RedactSecrets(evt.Text),
+                            cancellationToken).ConfigureAwait(false);
                     }
                     break;
 
                 case AgyStreamEventKind.AssistantText:
+                    if (!string.IsNullOrWhiteSpace(evt.ToolProgress))
+                    {
+                        await context.Events.LogAsync(
+                            RunLogLevel.Info,
+                            AgyAuthErrorClassifier.RedactSecrets(evt.ToolProgress),
+                            cancellationToken).ConfigureAwait(false);
+                    }
+
                     if (!string.IsNullOrEmpty(evt.Text))
                     {
-                        currentTurnText.Append(evt.Text);
-                        await context.Events.SendAgentMessageAsync(
-                            currentMessageId,
-                            evt.Text,
-                            isFinal: false,
-                            cancellationToken).ConfigureAwait(false);
+                        if (evt.IsDelta)
+                        {
+                            sawDeltaInTurn = true;
+                            currentTurnText.Append(evt.Text);
+                            await context.Events.SendAgentMessageAsync(
+                                currentMessageId,
+                                evt.Text,
+                                isFinal: false,
+                                cancellationToken).ConfigureAwait(false);
+                        }
+                        else if (!sawDeltaInTurn)
+                        {
+                            currentTurnText.Append(evt.Text);
+                            await context.Events.SendAgentMessageAsync(
+                                currentMessageId,
+                                evt.Text,
+                                isFinal: false,
+                                cancellationToken).ConfigureAwait(false);
+                        }
                     }
                     break;
 
@@ -478,23 +532,24 @@ public sealed partial class AgyAgentHarness(
 
                     currentMessageId = Guid.NewGuid();
                     currentTurnText.Clear();
+                    sawDeltaInTurn = false;
 
                     var remaining = decrementPending();
                     if (remaining <= 0)
                     {
-                        // Check atomically under stdinGate if a follow-up user message is already queued;
-                        // otherwise close stdin so agy exits cleanly.
+                        // Re-check pendingTurns inside stdinGate before closing stdin so a concurrent
+                        // follow-up write from ForwardUserMessagesAsync is never cut off.
                         await stdinGate.WaitAsync(cancellationToken).ConfigureAwait(false);
                         try
                         {
-                            if (!isClosed())
+                            if (!isClosed() && readPending() <= 0)
                             {
                                 if (context.UserMessages.TryRead(out var queuedMsg))
                                 {
-                                    incrementPending();
                                     var ndjson = AgyStreamJsonParser.FormatUserTurnNdjson(queuedMsg.Content);
                                     await process.StandardInput.WriteLineAsync(ndjson.AsMemory(), cancellationToken).ConfigureAwait(false);
                                     await process.StandardInput.FlushAsync(cancellationToken).ConfigureAwait(false);
+                                    incrementPending();
                                 }
                                 else
                                 {
@@ -555,6 +610,7 @@ public sealed partial class AgyAgentHarness(
 
     private async Task TryReportUpdatedSessionAsync(
         string homeDirectory,
+        string? baselineSessionBundle,
         HarnessExecutionContext context,
         CancellationToken cancellationToken)
     {
@@ -562,7 +618,7 @@ public sealed partial class AgyAgentHarness(
         {
             var latestBundle = AgySessionStore.CaptureBundle(homeDirectory);
             if (!string.IsNullOrWhiteSpace(latestBundle) &&
-                !string.Equals(latestBundle, context.InitialSessionBundleBase64, StringComparison.Ordinal))
+                !string.Equals(latestBundle, baselineSessionBundle, StringComparison.Ordinal))
             {
                 await context.Events.ReportSessionStateAsync(latestBundle, cancellationToken).ConfigureAwait(false);
             }
@@ -570,6 +626,22 @@ public sealed partial class AgyAgentHarness(
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning(ex, "Failed to capture/report refreshed agy session state after run completion.");
+        }
+    }
+
+    private static async Task AwaitBackgroundTaskSafeAsync(Task task)
+    {
+        try
+        {
+            await task.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected on shutdown/cancellation.
+        }
+        catch (IOException)
+        {
+            // Expected when process terminates.
         }
     }
 

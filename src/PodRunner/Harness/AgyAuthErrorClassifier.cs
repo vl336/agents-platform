@@ -19,13 +19,12 @@ public static partial class AgyAuthErrorClassifier
 {
     private static readonly string[] NeedsReauthMarkers =
     [
-        "401",
-        "403",
         "invalid_grant",
         "invalid_client",
         "access_denied",
         "unauthorized",
         "unauthenticated",
+        "forbidden",
         "not signed in",
         "token expired",
         "token has been expired or revoked",
@@ -38,12 +37,17 @@ public static partial class AgyAuthErrorClassifier
 
     private static readonly string[] QuotaMarkers =
     [
-        "429",
         "resource_exhausted",
         "quota exceeded",
         "rate limit",
         "too many requests"
     ];
+
+    [GeneratedRegex(@"(?i)(?:http(?:/\d(?:\.\d)?)?|status(?:\s+code)?|error|code)\s*[:=]?\s*(?:401|403)\b", RegexOptions.Compiled)]
+    private static partial Regex HttpAuthStatusRegex();
+
+    [GeneratedRegex(@"(?i)(?:http(?:/\d(?:\.\d)?)?|status(?:\s+code)?|error|code)\s*[:=]?\s*429\b", RegexOptions.Compiled)]
+    private static partial Regex HttpQuotaStatusRegex();
 
     [GeneratedRegex(@"https?://[^\s""'<>]+", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex UrlRegex();
@@ -57,7 +61,7 @@ public static partial class AgyAuthErrorClassifier
     [GeneratedRegex(@"(?i)(""(?:access_token|refresh_token|id_token|client_secret|authorization_code)""\s*:\s*"")[^""]*("")", RegexOptions.Compiled)]
     private static partial Regex JsonSecretRegex();
 
-    [GeneratedRegex(@"(?i)(?:retry[-_\s]?after|try\s+again\s+in|reset[s]?\s+in)\s*[:=]?\s*(\d+)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours)?", RegexOptions.Compiled)]
+    [GeneratedRegex(@"(?i)(?:retry[-_\s]?after|try\s+again\s+in|reset[s]?\s+in)\s*[:=]?\s*(\d+)\s*(ms|msec|millisecond|milliseconds|s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours)?\b", RegexOptions.Compiled)]
     private static partial Regex RelativeRetryAfterRegex();
 
     [GeneratedRegex(@"(?i)(?:reset[s]?\s+at|retry[-_\s]?after|until)\s*[:=]?\s*(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))", RegexOptions.Compiled)]
@@ -78,12 +82,22 @@ public static partial class AgyAuthErrorClassifier
             }
         }
 
+        if (HttpAuthStatusRegex().IsMatch(output))
+        {
+            return AgyErrorKind.NeedsReauth;
+        }
+
         foreach (var marker in QuotaMarkers)
         {
             if (output.Contains(marker, StringComparison.OrdinalIgnoreCase))
             {
                 return AgyErrorKind.QuotaExceeded;
             }
+        }
+
+        if (HttpQuotaStatusRegex().IsMatch(output))
+        {
+            return AgyErrorKind.QuotaExceeded;
         }
 
         return AgyErrorKind.Unknown;
@@ -96,6 +110,19 @@ public static partial class AgyAuthErrorClassifier
         _ => null
     };
 
+    public static string RedactSecrets(string raw)
+    {
+        if (string.IsNullOrEmpty(raw))
+        {
+            return raw;
+        }
+
+        var cleaned = QuerySecretRegex().Replace(raw, "$1=[REDACTED]");
+        cleaned = BearerTokenRegex().Replace(cleaned, "$1[REDACTED]");
+        cleaned = JsonSecretRegex().Replace(cleaned, "$1[REDACTED]$2");
+        return cleaned;
+    }
+
     public static string SanitizeErrorMessage(string? raw, string fallback, int maxLength = 320)
     {
         if (string.IsNullOrWhiteSpace(raw))
@@ -103,9 +130,7 @@ public static partial class AgyAuthErrorClassifier
             return fallback;
         }
 
-        var cleaned = QuerySecretRegex().Replace(raw, "$1=[REDACTED]");
-        cleaned = BearerTokenRegex().Replace(cleaned, "$1[REDACTED]");
-        cleaned = JsonSecretRegex().Replace(cleaned, "$1[REDACTED]$2");
+        var cleaned = RedactSecrets(raw);
         cleaned = UrlRegex().Replace(cleaned, match =>
         {
             if (Uri.TryCreate(match.Value, UriKind.Absolute, out var uri))
@@ -142,34 +167,48 @@ public static partial class AgyAuthErrorClassifier
         }
 
         var isoMatch = IsoTimestampRetryAfterRegex().Match(output);
-        if (isoMatch.Success &&
-            DateTimeOffset.TryParse(
-                isoMatch.Groups[1].Value,
-                CultureInfo.InvariantCulture,
-                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
-                out var parsedTimestamp) &&
-            parsedTimestamp > now)
+        if (isoMatch.Success)
         {
-            var maxFuture = now.AddHours(24);
-            return parsedTimestamp <= maxFuture ? parsedTimestamp : maxFuture;
+            if (DateTimeOffset.TryParse(
+                    isoMatch.Groups[1].Value,
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                    out var parsedTimestamp) &&
+                parsedTimestamp > now)
+            {
+                var maxFuture = now.AddHours(24);
+                return parsedTimestamp <= maxFuture ? parsedTimestamp : maxFuture;
+            }
+
+            // Do not fall through to relative regex (which could misparse the year as seconds).
+            return null;
         }
 
         var relMatch = RelativeRetryAfterRegex().Match(output);
         if (relMatch.Success &&
-            int.TryParse(relMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var amount) &&
+            long.TryParse(relMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var amount) &&
             amount > 0)
         {
             var unit = relMatch.Groups[2].Value.ToLowerInvariant();
-            var delay = unit switch
+            TimeSpan delay;
+            switch (unit)
             {
-                "m" or "min" or "mins" or "minute" or "minutes" => TimeSpan.FromMinutes(amount),
-                "h" or "hr" or "hrs" or "hour" or "hours" => TimeSpan.FromHours(amount),
-                _ => TimeSpan.FromSeconds(amount)
-            };
-
-            if (delay > TimeSpan.FromHours(24))
-            {
-                delay = TimeSpan.FromHours(24);
+                case "ms" or "msec" or "millisecond" or "milliseconds":
+                    delay = TimeSpan.FromMilliseconds(Math.Min(amount, 86_400_000L));
+                    if (delay < TimeSpan.FromSeconds(1))
+                    {
+                        delay = TimeSpan.FromSeconds(1);
+                    }
+                    break;
+                case "m" or "min" or "mins" or "minute" or "minutes":
+                    delay = TimeSpan.FromMinutes(Math.Min(amount, 24L * 60L));
+                    break;
+                case "h" or "hr" or "hrs" or "hour" or "hours":
+                    delay = TimeSpan.FromHours(Math.Min(amount, 24L));
+                    break;
+                default:
+                    delay = TimeSpan.FromSeconds(Math.Min(amount, 24L * 3600L));
+                    break;
             }
 
             return now + delay;
