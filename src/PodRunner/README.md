@@ -26,3 +26,21 @@ minikube -p agents-platform image load agents-platform/pod-runner-base:local
 ```powershell
 docker run --rm --read-only --entrypoint sh agents-platform/pod-runner-base:local -c "id && git --version && gh --version && dotnet --list-runtimes"
 ```
+
+---
+
+## Производный образ с харнессом `agy` (`Dockerfile.agy`, `T4.1`)
+
+- **Базовый слой:** `ARG BASE_IMAGE=agents-platform/pod-runner-base:local` (glibc-based Ubuntu Noble, `.NET 10`, `git`, `gh`, `ca-certificates`, `UID/GID 10001`).
+- **Установка `agy`:** воспроизводимая загрузка зафиксированного релиза (`ARG AGY_VERSION=1.6.4`, `AGY_BUILD_ID`, `AGY_SHA512_AMD64`/`AGY_SHA512_ARM64` из официальных release manifests для `linux_amd64` / `linux_arm64`) напрямую из `https://storage.googleapis.com/antigravity-public/antigravity-cli/...` с проверкой `sha512sum -c` (без запуска удалённого bash-скрипта от `root`) и установкой в `/usr/local/bin/agy` (`0:0`, `0755`). Временный `curl` удаляется после установки.
+- **Системные зависимости `agy`:** glibc-based Linux (`amd64`/`arm64`, Alpine/musl не поддерживается) и `ca-certificates` (инструменты рабочего процесса `git` и `gh` наследуются из `pod-runner-base`).
+- **Отключение автообновлений:** задано `ENV AGY_CLI_DISABLE_AUTO_UPDATE=true` для совместимости с `readOnlyRootFilesystem: true` и ограниченным `emptyDir` `/home/agent`.
+
+### Сборка, проверка и загрузка в Minikube
+
+```powershell
+docker build -f src/PodRunner/Dockerfile -t agents-platform/pod-runner-base:local .
+docker build -f src/PodRunner/Dockerfile.agy -t agents-platform/pod-runner-agy:local .
+docker run --rm --read-only --tmpfs /tmp --tmpfs /home/agent:uid=10001,gid=10001 --entrypoint sh agents-platform/pod-runner-agy:local -c "id && agy --version"
+minikube -p agents-platform image load agents-platform/pod-runner-agy:local
+```
