@@ -71,7 +71,8 @@ public static class ChildProcessEnvironment
 
     private static readonly HashSet<string> ForbiddenKeys = new(
         [
-            ProtocolConstants.TokenEnvironmentVariable
+            ProtocolConstants.TokenEnvironmentVariable,
+            ProtocolConstants.SessionBundleEnvironmentVariable
         ],
         StringComparer.OrdinalIgnoreCase);
 

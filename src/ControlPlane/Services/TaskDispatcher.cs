@@ -24,7 +24,8 @@ public sealed record DispatchedSandboxRun(
     Guid RunId,
     string PvcName,
     string PodName,
-    string AuthToken);
+    string AuthToken,
+    string? SessionBundleBase64 = null);
 
 /// <summary>
 /// Claims Pending tasks from PostgreSQL, issues per-run Runner Tokens, starts sandbox Pods
@@ -36,6 +37,7 @@ public sealed class TaskDispatcher(
     ISandboxOrchestrator sandboxOrchestrator,
     IRunnerTokenService tokenService,
     RunnerConnectionRegistry connectionRegistry,
+    ISessionStateProtector sessionStateProtector,
     IOptions<TaskDispatcherOptions> optionsAccessor,
     ILogger<TaskDispatcher> logger)
 {
@@ -58,17 +60,50 @@ public sealed class TaskDispatcher(
         try
         {
             ProxyProfileEntity? proxyProfile;
+            HarnessAccountProfile? harnessProfile = null;
             await using (var db = await dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false))
             {
                 proxyProfile = await db.ProxyProfiles
                     .AsNoTracking()
                     .FirstOrDefaultAsync(p => p.Name == run.ProxyProfile, cancellationToken)
                     .ConfigureAwait(false);
+
+                if (run.HarnessProfileId.HasValue)
+                {
+                    harnessProfile = await db.HarnessAccountProfiles
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(p => p.Id == run.HarnessProfileId.Value, cancellationToken)
+                        .ConfigureAwait(false);
+                }
             }
 
             if (proxyProfile is null || !proxyProfile.IsEnabled)
             {
                 throw new InvalidOperationException($"Proxy profile '{run.ProxyProfile}' is missing or disabled.");
+            }
+
+            string? sessionBundleBase64 = null;
+            if (run.HarnessProfileId.HasValue)
+            {
+                if (harnessProfile is null)
+                {
+                    throw new InvalidOperationException($"Harness profile '{run.HarnessProfileId}' does not exist.");
+                }
+
+                var now = DateTimeOffset.UtcNow;
+                if (harnessProfile.Status is HarnessAccountStatus.NeedsReauth or HarnessAccountStatus.Disabled ||
+                    (harnessProfile.Status == HarnessAccountStatus.Cooldown &&
+                     harnessProfile.CooldownUntil is not null &&
+                     harnessProfile.CooldownUntil > now))
+                {
+                    throw new InvalidOperationException(
+                        $"Harness profile '{harnessProfile.Name}' is unavailable (status={harnessProfile.Status}).");
+                }
+
+                if (!string.IsNullOrWhiteSpace(harnessProfile.SessionStateEncrypted))
+                {
+                    sessionBundleBase64 = sessionStateProtector.Decrypt(harnessProfile.SessionStateEncrypted);
+                }
             }
 
             // Persist deterministic PodName & PvcName BEFORE creating the Pod so fast-starting Pods
@@ -86,7 +121,8 @@ public sealed class TaskDispatcher(
                     ProxyProfile: run.ProxyProfile,
                     ProxyPort: proxyProfile.ProxyPort,
                     HarnessType: run.HarnessType,
-                    AuthToken: authToken),
+                    AuthToken: authToken,
+                    SessionBundleBase64: sessionBundleBase64),
                 cancellationToken).ConfigureAwait(false);
 
             if (!string.Equals(started.PvcName, expectedPvcName, StringComparison.Ordinal) ||
@@ -97,13 +133,14 @@ public sealed class TaskDispatcher(
             }
 
             logger.LogInformation(
-                "Dispatched task {TaskId} run {RunId} -> Pod '{PodName}' on PVC '{PvcName}'",
+                "Dispatched task {TaskId} run {RunId} -> Pod '{PodName}' on PVC '{PvcName}' (hasSession={HasSession})",
                 task.Id,
                 run.Id,
                 started.PodName,
-                started.PvcName);
+                started.PvcName,
+                !string.IsNullOrWhiteSpace(sessionBundleBase64));
 
-            return new DispatchedSandboxRun(task.Id, run.Id, started.PvcName, started.PodName, authToken);
+            return new DispatchedSandboxRun(task.Id, run.Id, started.PvcName, started.PodName, authToken, sessionBundleBase64);
         }
         catch (Exception ex)
         {

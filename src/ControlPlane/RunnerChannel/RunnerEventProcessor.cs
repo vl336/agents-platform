@@ -3,6 +3,7 @@ using System.Text.Json;
 using ControlPlane.Data;
 using ControlPlane.Data.Entities;
 using ControlPlane.Orchestration;
+using ControlPlane.Services;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -20,6 +21,7 @@ public sealed class RunnerEventProcessor(
     RunnerConnectionRegistry connectionRegistry,
     IRunnerTokenService tokenService,
     ISandboxOrchestrator sandboxOrchestrator,
+    ISessionStateProtector sessionStateProtector,
     ILogger<RunnerEventProcessor> logger,
     TimeProvider? timeProvider = null)
 {
@@ -85,6 +87,33 @@ public sealed class RunnerEventProcessor(
                 LastCommittedSequence: 0,
                 EventRejectCode.PayloadTooLarge,
                 $"RunLogEvent.Text exceeds MaxLogChunkBytes ({ProtocolConstants.MaxLogChunkBytes} bytes).");
+        }
+
+        if (evt is SessionStateUpdatedEvent sessionSizeEvt)
+        {
+            if (string.IsNullOrWhiteSpace(sessionSizeEvt.SessionBundleBase64))
+            {
+                return new EventAck(
+                    evt.EventId,
+                    evt.Sequence,
+                    Accepted: false,
+                    Duplicate: false,
+                    LastCommittedSequence: 0,
+                    EventRejectCode.None,
+                    "SessionStateUpdatedEvent.SessionBundleBase64 must not be empty.");
+            }
+
+            if (Encoding.UTF8.GetByteCount(sessionSizeEvt.SessionBundleBase64) > ProtocolConstants.MaxSessionBundleBytes)
+            {
+                return new EventAck(
+                    evt.EventId,
+                    evt.Sequence,
+                    Accepted: false,
+                    Duplicate: false,
+                    LastCommittedSequence: 0,
+                    EventRejectCode.PayloadTooLarge,
+                    $"SessionStateUpdatedEvent.SessionBundleBase64 exceeds MaxSessionBundleBytes ({ProtocolConstants.MaxSessionBundleBytes} bytes).");
+            }
         }
 
         await using var probeDb = await dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
@@ -204,10 +233,45 @@ public sealed class RunnerEventProcessor(
                         startTaskToSend = await BuildStartTaskCommandAsync(db, run, task, now, ct).ConfigureAwait(false);
                     }
 
-                    if (evt is RunCompletedEvent)
+                    if (evt is SessionStateUpdatedEvent sessionEvt && run.HarnessProfileId.HasValue)
+                    {
+                        var profile = await db.HarnessAccountProfiles
+                            .FromSqlInterpolated($"SELECT * FROM \"HarnessAccountProfiles\" WHERE \"Id\" = {run.HarnessProfileId.Value} FOR UPDATE")
+                            .FirstOrDefaultAsync(ct)
+                            .ConfigureAwait(false);
+
+                        if (profile is not null)
+                        {
+                            profile.SessionStateEncrypted = sessionStateProtector.Encrypt(sessionEvt.SessionBundleBase64);
+                            profile.Status = HarnessAccountStatus.Active;
+                            profile.StatusReason = null;
+                            profile.CooldownUntil = null;
+                            profile.UpdatedAt = now;
+                        }
+                    }
+
+                    if (evt is RunCompletedEvent completedEvt)
                     {
                         markTerminal = true;
                         podNameToCleanup = run.PodName;
+
+                        if (run.HarnessProfileId.HasValue &&
+                            string.Equals(completedEvt.ErrorCode, ProtocolErrorCodes.NeedsReauth, StringComparison.OrdinalIgnoreCase))
+                        {
+                            var profile = await db.HarnessAccountProfiles
+                                .FromSqlInterpolated($"SELECT * FROM \"HarnessAccountProfiles\" WHERE \"Id\" = {run.HarnessProfileId.Value} FOR UPDATE")
+                                .FirstOrDefaultAsync(ct)
+                                .ConfigureAwait(false);
+
+                            if (profile is not null)
+                            {
+                                profile.Status = HarnessAccountStatus.NeedsReauth;
+                                profile.StatusReason = string.IsNullOrWhiteSpace(completedEvt.ErrorMessage)
+                                    ? "Authorization required."
+                                    : completedEvt.ErrorMessage;
+                                profile.UpdatedAt = now;
+                            }
+                        }
                     }
 
                     await db.SaveChangesAsync(ct).ConfigureAwait(false);
@@ -471,6 +535,22 @@ public sealed class RunnerEventProcessor(
                     Content = inputReq.Question,
                     MetadataJson = JsonSerializer.Serialize(new { inputReq.RequestId, inputReq.Options }, MetadataJsonOptions),
                     CreatedAt = inputReq.Timestamp
+                };
+                return null;
+
+            case SessionStateUpdatedEvent sessionEvt:
+                // Never persist plaintext session bundle in TaskMessages.
+                message = new TaskMessage
+                {
+                    Id = Guid.NewGuid(),
+                    TaskId = run.TaskId,
+                    RunId = run.Id,
+                    Kind = TaskMessageKind.SystemEvent,
+                    Sequence = sessionEvt.Sequence,
+                    EventId = sessionEvt.EventId,
+                    Content = "Harness session state updated.",
+                    MetadataJson = JsonSerializer.Serialize(new { run.HarnessProfileId }, MetadataJsonOptions),
+                    CreatedAt = sessionEvt.Timestamp
                 };
                 return null;
 

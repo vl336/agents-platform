@@ -82,6 +82,13 @@ public sealed record RunCompletedEvent(
     string? ErrorCode = null,
     string? ErrorMessage = null) : IRunnerEvent;
 
+public sealed record SessionStateUpdatedEvent(
+    Guid EventId,
+    Guid RunId,
+    long Sequence,
+    DateTimeOffset Timestamp,
+    string SessionBundleBase64) : IRunnerEvent;
+
 public sealed record HeartbeatMessage(
     Guid RunId,
     RunStatus Status,

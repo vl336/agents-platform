@@ -15,6 +15,7 @@ public static class RunnerChannelExtensions
         builder.Services.Configure<TaskDispatcherOptions>(
             builder.Configuration.GetSection(TaskDispatcherOptions.SectionName));
 
+        builder.Services.AddSingleton<ISessionStateProtector, AesGcmSessionStateProtector>();
         builder.Services.AddSingleton<IRunnerTokenService, RunnerTokenService>();
         builder.Services.AddSingleton<RunnerConnectionRegistry>();
         builder.Services.AddSingleton<IRunnerCommandDispatcher>(sp => sp.GetRequiredService<RunnerConnectionRegistry>());

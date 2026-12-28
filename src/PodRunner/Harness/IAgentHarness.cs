@@ -55,6 +55,10 @@ public interface IHarnessEventSink
         string question,
         IReadOnlyList<string>? options = null,
         CancellationToken cancellationToken = default);
+
+    Task ReportSessionStateAsync(
+        string sessionBundleBase64,
+        CancellationToken cancellationToken = default);
 }
 
 public sealed record AuthPromptRequest(
@@ -69,7 +73,9 @@ public sealed record HarnessExecutionContext(
     ChannelReader<UserMessageCommand> UserMessages,
     ChannelReader<UserInputResponseCommand> UserInputResponses,
     IInteractiveAuthHandler AuthHandler,
-    IHarnessEventSink Events);
+    IHarnessEventSink Events,
+    string? InitialSessionBundleBase64 = null,
+    string? HomeDirectory = null);
 
 public sealed record HarnessResult(
     RunOutcome Outcome,

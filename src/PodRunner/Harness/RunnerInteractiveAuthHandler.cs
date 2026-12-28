@@ -140,4 +140,9 @@ public sealed class RunnerHarnessEventSink(IRunnerChannelClient channelClient) :
         IReadOnlyList<string>? options = null,
         CancellationToken cancellationToken = default) =>
         _channelClient.RequestUserInputAsync(requestId, question, options, cancellationToken);
+
+    public Task ReportSessionStateAsync(
+        string sessionBundleBase64,
+        CancellationToken cancellationToken = default) =>
+        _channelClient.SendSessionStateAsync(sessionBundleBase64, cancellationToken);
 }

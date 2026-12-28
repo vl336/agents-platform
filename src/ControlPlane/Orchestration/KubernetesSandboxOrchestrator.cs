@@ -38,7 +38,13 @@ public sealed class KubernetesSandboxOrchestrator(
 
         await EnsurePvcExistsAsync(pvcName, request.TaskId, cancellationToken).ConfigureAwait(false);
         await WaitForPvcReleaseAsync(pvcName, cancellationToken).ConfigureAwait(false);
-        await CreateRunSecretAsync(secretName, request.TaskId, request.RunId, request.AuthToken, cancellationToken).ConfigureAwait(false);
+        await CreateRunSecretAsync(
+            secretName,
+            request.TaskId,
+            request.RunId,
+            request.AuthToken,
+            request.SessionBundleBase64,
+            cancellationToken).ConfigureAwait(false);
 
         try
         {
@@ -224,9 +230,16 @@ public sealed class KubernetesSandboxOrchestrator(
         Guid taskId,
         Guid runId,
         string authToken,
+        string? sessionBundleBase64,
         CancellationToken cancellationToken)
     {
-        var secret = KubernetesSandboxSpecBuilder.BuildRunSecret(secretName, taskId, runId, authToken, _options);
+        var secret = KubernetesSandboxSpecBuilder.BuildRunSecret(
+            secretName,
+            taskId,
+            runId,
+            authToken,
+            _options,
+            sessionBundleBase64);
 
         try
         {
