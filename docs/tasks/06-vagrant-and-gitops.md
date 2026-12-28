@@ -4,7 +4,7 @@
 
 ---
 
-## T6.1 — Стенд Vagrant (`k3s` + Cilium) и оверлей `vagrant-k3s`
+## T6.1 — Стенд Vagrant (`k3s` + Cilium) и оверлей `vagrant-k3s` `[Выполнено]`
 
 - **Цель:** Поднять локальный кластер на базе `k3s` + Cilium в Vagrant и раскатить в него платформу через отдельный Kustomize-оверлей.
 - **Зависимости:** `T3.4` *(или `T4.3` для проверки с реальным `agy`)*.
@@ -14,9 +14,9 @@
   - Фиксируем способ доставки Docker-образов `ControlPlane` и `PodRunner` в кластер `k3s` (локальный registry / GHCR / `k3s ctr images import`).
   - Прогоняем `scripts/bootstrap-secrets.ps1` на новом кластере.
 - **DoD:**
-  - [ ] Кластер Vagrant поднимается воспроизводимо, все ноды `Ready`, `cilium status --wait` здоров.
-  - [ ] Базовые манифесты `infra/base/` применяются в Vagrant без единой правки; образы `ControlPlane` и `PodRunner` успешно запускаются в `k3s`.
-  - [ ] Проверка сетевой изоляции Cilium + `sing-box` проходит так же, как в Minikube.
+  - [x] Кластер Vagrant поднимается воспроизводимо, все ноды `Ready`, `cilium status --wait` здоров.
+  - [x] Базовые манифесты `infra/base/` применяются в Vagrant без единой правки; образы `ControlPlane` и `PodRunner` успешно запускаются в `k3s`.
+  - [x] Проверка сетевой изоляции Cilium + `sing-box` проходит так же, как в Minikube.
 
 ---
 
