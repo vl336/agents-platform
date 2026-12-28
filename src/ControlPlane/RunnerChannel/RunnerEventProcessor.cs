@@ -323,6 +323,19 @@ public sealed class RunnerEventProcessor(
             .FirstOrDefaultAsync(p => p.Name == run.ProxyProfile, ct)
             .ConfigureAwait(false);
 
+        IReadOnlyDictionary<string, string>? options = null;
+        if (!string.IsNullOrWhiteSpace(task.OptionsJson))
+        {
+            try
+            {
+                options = JsonSerializer.Deserialize<Dictionary<string, string>>(task.OptionsJson, MetadataJsonOptions);
+            }
+            catch (JsonException)
+            {
+                options = null;
+            }
+        }
+
         // Deterministic CommandId = run.Id so any re-issued StartTaskCommand is safely deduplicated by PodRunner.
         return new StartTaskCommand(
             CommandId: run.Id,
@@ -335,7 +348,8 @@ public sealed class RunnerEventProcessor(
             ProxyProfile: run.ProxyProfile,
             IssuedAt: now,
             ExpectedExitIp: proxyProfile?.ExpectedExitIp,
-            ExpectedExitCidr: proxyProfile?.ExpectedExitCidr);
+            ExpectedExitCidr: proxyProfile?.ExpectedExitCidr,
+            Options: options);
     }
 
     private static EventAck? ApplyEventToEntities(

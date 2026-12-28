@@ -1,0 +1,175 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: control-plane
+  namespace: platform-control
+  labels:
+    app.kubernetes.io/name: control-plane
+    app.kubernetes.io/part-of: agents-platform
+    app.kubernetes.io/component: control-plane
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: control-plane
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: control-plane
+        app.kubernetes.io/part-of: agents-platform
+        app.kubernetes.io/component: control-plane
+    spec:
+      serviceAccountName: control-plane
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10002
+        runAsGroup: 10002
+        fsGroup: 10002
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: migrate
+          image: agents-platform/control-plane:local
+          imagePullPolicy: IfNotPresent
+          args:
+            - "--migrate-only"
+          env:
+            - name: POSTGRES_HOST
+              value: "postgres.platform-control.svc.cluster.local"
+            - name: POSTGRES_PORT
+              value: "5432"
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: platform-control-secrets
+                  key: POSTGRES_USER
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: platform-control-secrets
+                  key: POSTGRES_PASSWORD
+            - name: POSTGRES_DB
+              valueFrom:
+                secretKeyRef:
+                  name: platform-control-secrets
+                  key: POSTGRES_DB
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+              ephemeral-storage: 64Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+              ephemeral-storage: 256Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      containers:
+        - name: control-plane
+          image: agents-platform/control-plane:local
+          imagePullPolicy: IfNotPresent
+          ports:
+            # 8080: Runner SignalR hub (/hubs/runner) + probes — reachable from agent-sandboxes.
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            # 8081: Operator HTTP API (/api/*) — blocked for agent-sandboxes by CiliumNetworkPolicy.
+            - name: api
+              containerPort: 8081
+              protocol: TCP
+          env:
+            - name: ASPNETCORE_URLS
+              value: "http://+:8080;http://+:8081"
+            - name: ControlPlane__OperatorApiPort
+              value: "8081"
+            - name: POSTGRES_HOST
+              value: "postgres.platform-control.svc.cluster.local"
+            - name: POSTGRES_PORT
+              value: "5432"
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: platform-control-secrets
+                  key: POSTGRES_USER
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: platform-control-secrets
+                  key: POSTGRES_PASSWORD
+            - name: POSTGRES_DB
+              valueFrom:
+                secretKeyRef:
+                  name: platform-control-secrets
+                  key: POSTGRES_DB
+            - name: RUNNER_TOKEN_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: platform-control-secrets
+                  key: RUNNER_TOKEN_SIGNING_KEY
+            - name: Database__AutoMigrate
+              value: "false"
+            - name: Sandbox__Mode
+              value: "Kubernetes"
+            - name: Sandbox__Namespace
+              value: "agent-sandboxes"
+            - name: Sandbox__BaseRunnerImage
+              value: "agents-platform/pod-runner-base:local"
+            - name: Sandbox__ImagePullPolicy
+              value: "IfNotPresent"
+            - name: Sandbox__ControlPlaneUrl
+              value: "http://control-plane.platform-control.svc.cluster.local:8080"
+            - name: Sandbox__SingBoxHost
+              value: "sing-box.proxy-system.svc.cluster.local"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+              ephemeral-storage: 64Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+              ephemeral-storage: 256Mi
+          startupProbe:
+            httpGet:
+              path: /alive
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /alive
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            timeoutSeconds: 5
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 128Mi

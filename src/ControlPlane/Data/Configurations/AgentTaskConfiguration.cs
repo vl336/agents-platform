@@ -46,6 +46,9 @@ public class AgentTaskConfiguration : IEntityTypeConfiguration<AgentTask>
             .HasMaxLength(32)
             .IsRequired();
 
+        builder.Property(t => t.OptionsJson)
+            .HasColumnType("jsonb");
+
         builder.Property(t => t.CreatedAt)
             .HasDefaultValueSql("now()");
 

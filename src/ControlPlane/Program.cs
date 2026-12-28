@@ -1,3 +1,4 @@
+using ControlPlane.Api;
 using ControlPlane.Data;
 using ControlPlane.Extensions;
 using ControlPlane.Orchestration;
@@ -11,6 +12,7 @@ builder.AddControlPlaneDatabase("agents-platform");
 builder.AddSandboxOrchestration();
 builder.AddRunnerChannel();
 
+builder.Services.ConfigureHttpJsonOptions(options => ProtocolJson.Configure(options.SerializerOptions));
 builder.Services.AddOpenApi();
 
 await using var app = builder.Build();
@@ -50,10 +52,31 @@ if (migrateOnly || autoMigrate)
     }
 }
 
+// L4 port separation defense-in-depth:
+// When ControlPlane:OperatorApiPort is configured (e.g. 8081 in K8s while 8080 is exposed to agent-sandboxes),
+// block all /api/* requests arriving on any other port (such as the runner SignalR port 8080).
+var operatorApiPort = builder.Configuration.GetValue<int?>("ControlPlane:OperatorApiPort");
+if (operatorApiPort is > 0)
+{
+    app.Use(async (context, next) =>
+    {
+        if (context.Request.Path.StartsWithSegments("/api") &&
+            context.Connection.LocalPort != operatorApiPort.Value)
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            await context.Response.WriteAsJsonAsync(new { error = "Operator API is not exposed on the runner port." });
+            return;
+        }
+
+        await next();
+    });
+}
+
 app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapDefaultEndpoints();
+app.MapControlPlaneApi();
 app.MapHub<RunnerHub>(ProtocolConstants.RunnerHubPath);
 
 if (app.Environment.IsDevelopment())
