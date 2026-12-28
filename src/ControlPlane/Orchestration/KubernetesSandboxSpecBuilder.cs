@@ -147,6 +147,55 @@ public static class KubernetesSandboxSpecBuilder
         var image = ResolveImage(request.HarnessType, options);
         var proxyUrl = $"http://{options.SingBoxHost}:{request.ProxyPort}";
 
+        var envVars = new List<V1EnvVar>
+        {
+            new() { Name = "CONTROL_PLANE_URL", Value = options.ControlPlaneUrl },
+            new() { Name = "RUNNER_RUN_ID", Value = request.RunId.ToString("D") },
+            new() { Name = "PROXY_URL", Value = proxyUrl },
+            new() { Name = "WORKSPACE_DIR", Value = "/workspace" },
+            new() { Name = "HOME", Value = "/home/agent" },
+            new() { Name = "TMPDIR", Value = "/tmp" },
+            new()
+            {
+                Name = "POD_NAME",
+                ValueFrom = new V1EnvVarSource
+                {
+                    FieldRef = new V1ObjectFieldSelector { FieldPath = "metadata.name" }
+                }
+            },
+            new()
+            {
+                Name = ProtocolConstants.TokenEnvironmentVariable,
+                ValueFrom = new V1EnvVarSource
+                {
+                    SecretKeyRef = new V1SecretKeySelector
+                    {
+                        Name = secretName,
+                        Key = ProtocolConstants.TokenEnvironmentVariable
+                    }
+                }
+            }
+        };
+
+        if (!string.IsNullOrWhiteSpace(options.EgressCheckUrl))
+        {
+            envVars.Add(new V1EnvVar { Name = "EGRESS_CHECK_URL", Value = options.EgressCheckUrl.Trim() });
+        }
+
+        if (!string.IsNullOrWhiteSpace(options.EgressCheckFallbackUrl))
+        {
+            envVars.Add(new V1EnvVar { Name = "EGRESS_CHECK_FALLBACK_URL", Value = options.EgressCheckFallbackUrl.Trim() });
+        }
+
+        if (options.EgressCheckTimeoutSeconds is > 0)
+        {
+            envVars.Add(new V1EnvVar
+            {
+                Name = "EGRESS_CHECK_TIMEOUT_SECONDS",
+                Value = options.EgressCheckTimeoutSeconds.Value.ToString()
+            });
+        }
+
         return new V1Pod
         {
             ApiVersion = "v1",
@@ -216,35 +265,7 @@ public static class KubernetesSandboxSpecBuilder
                                 ["ephemeral-storage"] = new ResourceQuantity(options.EphemeralStorageLimit)
                             }
                         },
-                        Env =
-                        [
-                            new V1EnvVar { Name = "CONTROL_PLANE_URL", Value = options.ControlPlaneUrl },
-                            new V1EnvVar { Name = "RUNNER_RUN_ID", Value = request.RunId.ToString("D") },
-                            new V1EnvVar { Name = "PROXY_URL", Value = proxyUrl },
-                            new V1EnvVar { Name = "WORKSPACE_DIR", Value = "/workspace" },
-                            new V1EnvVar { Name = "HOME", Value = "/home/agent" },
-                            new V1EnvVar { Name = "TMPDIR", Value = "/tmp" },
-                            new V1EnvVar
-                            {
-                                Name = "POD_NAME",
-                                ValueFrom = new V1EnvVarSource
-                                {
-                                    FieldRef = new V1ObjectFieldSelector { FieldPath = "metadata.name" }
-                                }
-                            },
-                            new V1EnvVar
-                            {
-                                Name = ProtocolConstants.TokenEnvironmentVariable,
-                                ValueFrom = new V1EnvVarSource
-                                {
-                                    SecretKeyRef = new V1SecretKeySelector
-                                    {
-                                        Name = secretName,
-                                        Key = ProtocolConstants.TokenEnvironmentVariable
-                                    }
-                                }
-                            }
-                        ],
+                        Env = envVars,
                         VolumeMounts =
                         [
                             new V1VolumeMount { Name = "workspace", MountPath = "/workspace" },

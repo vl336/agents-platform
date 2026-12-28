@@ -1,3 +1,4 @@
+using ControlPlane.Api;
 using ControlPlane.Data;
 using ControlPlane.Extensions;
 using ControlPlane.Orchestration;
@@ -11,6 +12,7 @@ builder.AddControlPlaneDatabase("agents-platform");
 builder.AddSandboxOrchestration();
 builder.AddRunnerChannel();
 
+builder.Services.ConfigureHttpJsonOptions(options => ProtocolJson.Configure(options.SerializerOptions));
 builder.Services.AddOpenApi();
 
 await using var app = builder.Build();
@@ -54,6 +56,7 @@ app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapDefaultEndpoints();
+app.MapControlPlaneApi();
 app.MapHub<RunnerHub>(ProtocolConstants.RunnerHubPath);
 
 if (app.Environment.IsDevelopment())

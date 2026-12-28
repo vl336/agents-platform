@@ -23,6 +23,12 @@ public sealed class SandboxOrchestrationOptions
 
     public string SingBoxHost { get; set; } = "sing-box.proxy-system.svc.cluster.local";
 
+    public string? EgressCheckUrl { get; set; }
+
+    public string? EgressCheckFallbackUrl { get; set; }
+
+    public int? EgressCheckTimeoutSeconds { get; set; }
+
     public string PvcSize { get; set; } = "2Gi";
 
     public string? StorageClassName { get; set; }

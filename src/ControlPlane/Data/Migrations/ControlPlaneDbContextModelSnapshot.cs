@@ -46,6 +46,9 @@ namespace ControlPlane.Data.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
+                    b.Property<string>("OptionsJson")
+                        .HasColumnType("jsonb");
+
                     b.Property<string>("Prompt")
                         .IsRequired()
                         .HasColumnType("text");

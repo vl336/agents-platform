@@ -55,7 +55,7 @@
 
 ---
 
-## T3.4 — Тестовый HTTP API, деплой `ControlPlane` и сквозной e2e в Minikube
+## T3.4 — Тестовый HTTP API, деплой `ControlPlane` и сквозной e2e в Minikube `[Выполнено]`
 
 - **Цель:** Развернуть `ControlPlane` в Minikube и убедиться, что вся платформа работает целиком от начала до конца.
 - **Зависимости:** `T1.4`, `T2.4`, `T3.3`.
@@ -65,5 +65,5 @@
   - Добавляем манифесты `ControlPlane` в `infra/base/apps/` (метка пода `app.kubernetes.io/name: control-plane` и внутренний порт `8080/TCP` в `platform-control`, синхронизированные с `infra/base/network-policies/agent-sandboxes-base.yaml`) и собираем `src/ControlPlane/Dockerfile`.
   - Прогоняем полный сквозной сценарий в Minikube с заглушкой харнесса.
 - **DoD:**
-  - [ ] В Minikube пройдена полная цепочка без ручных костылей: *создание задачи → создание PVC и Pod → проверка Egress Guard через `sing-box` → живой обмен сообщениями → завершение и удаление Pod + временного Secret → отправка нового сообщения → новый Pod видит файл, созданный на PVC в прошлом запуске*.
-  - [ ] Подтверждено, что под из `agent-sandboxes` не может подключиться напрямую к реальному PostgreSQL в `platform-control`.
+  - [x] В Minikube пройдена полная цепочка без ручных костылей: *создание задачи → создание PVC и Pod → проверка Egress Guard через `sing-box` → живой обмен сообщениями → завершение и удаление Pod + временного Secret → отправка нового сообщения → новый Pod видит файл, созданный на PVC в прошлом запуске*.
+  - [x] Подтверждено, что под из `agent-sandboxes` не может подключиться напрямую к реальному PostgreSQL в `platform-control`.
