@@ -114,6 +114,11 @@ public sealed class GoogleWorkspaceIntegrationTests : IDisposable
         Assert.Contains("google-workspace", content, StringComparison.Ordinal);
         Assert.Contains("ya29.test-token", content, StringComparison.Ordinal);
         Assert.Contains("@modelcontextprotocol/server-gdrive", content, StringComparison.Ordinal);
+
+        // Regression check for critic CRITICAL #1: AgySessionStore MUST NEVER capture Google Workspace MCP settings/tokens!
+        var capturedAgyBundle = global::PodRunner.Harness.AgySessionStore.CaptureBundle(home);
+        Assert.Null(capturedAgyBundle);
+        Assert.DoesNotContain("ya29.test-token", config.ToString(), StringComparison.Ordinal);
     }
 
     [Theory]

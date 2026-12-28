@@ -11,4 +11,8 @@ public sealed record GoogleWorkspacePodConfig(
     string DocsApiBaseUrl,
     string DriveApiBaseUrl,
     string? McpServerCommand = null,
-    IReadOnlyList<string>? McpServerArgs = null);
+    IReadOnlyList<string>? McpServerArgs = null)
+{
+    public override string ToString() =>
+        $"GoogleWorkspacePodConfig {{ AccessToken = [REDACTED], ExpiresAt = {ExpiresAt:O}, DocsApiBaseUrl = {DocsApiBaseUrl}, DriveApiBaseUrl = {DriveApiBaseUrl}, McpServerCommand = {McpServerCommand} }}";
+}

@@ -97,6 +97,7 @@ public sealed partial class AgyAgentHarness(
             ["NO_COLOR"] = "1"
         };
 
+        string? mcpSettingsPath = null;
         var googleWorkspaceConfig = GoogleWorkspacePodRuntime.TryParse(context.GoogleWorkspaceConfigJson);
         if (googleWorkspaceConfig is not null)
         {
@@ -104,7 +105,7 @@ public sealed partial class AgyAgentHarness(
             env["GOOGLE_DOCS_API_BASE_URL"] = googleWorkspaceConfig.DocsApiBaseUrl;
             env["GOOGLE_DRIVE_API_BASE_URL"] = googleWorkspaceConfig.DriveApiBaseUrl;
 
-            var mcpSettingsPath = GoogleWorkspacePodRuntime.WriteMcpSettingsFile(homeDirectory, googleWorkspaceConfig);
+            mcpSettingsPath = GoogleWorkspacePodRuntime.WriteMcpSettingsFile(homeDirectory, googleWorkspaceConfig);
             if (!string.IsNullOrWhiteSpace(mcpSettingsPath))
             {
                 arguments.Add("--settings");
@@ -222,6 +223,11 @@ public sealed partial class AgyAgentHarness(
             if (stderrTask is not null)
             {
                 await AwaitBackgroundTaskSafeAsync(stderrTask).ConfigureAwait(false);
+            }
+
+            if (!string.IsNullOrWhiteSpace(mcpSettingsPath))
+            {
+                try { File.Delete(mcpSettingsPath); } catch { }
             }
 
             stdinGate.Dispose();

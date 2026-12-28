@@ -237,7 +237,8 @@ public static class AgySessionStore
 
             if (entry is FileInfo file)
             {
-                if (ExcludedFileExtensions.Contains(file.Extension, StringComparer.OrdinalIgnoreCase))
+                if (ExcludedFileExtensions.Contains(file.Extension, StringComparer.OrdinalIgnoreCase) ||
+                    file.Name.StartsWith("google-workspace-mcp", StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }

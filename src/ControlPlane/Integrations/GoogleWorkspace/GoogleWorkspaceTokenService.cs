@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -32,6 +34,7 @@ public sealed class GoogleWorkspaceTokenService(
 
     private string? _cachedAccessToken;
     private DateTimeOffset _cachedExpiresAt = DateTimeOffset.MinValue;
+    private string? _cachedCredentialFingerprint;
 
     public bool IsConfigured => optionsAccessor.Value.IsConfigured();
 
@@ -74,8 +77,11 @@ public sealed class GoogleWorkspaceTokenService(
         string refreshToken,
         CancellationToken cancellationToken)
     {
+        var fingerprint = ComputeCredentialFingerprint(tokenEndpoint, clientId, clientSecret, refreshToken);
         var now = _timeProvider.GetUtcNow();
-        if (!string.IsNullOrEmpty(_cachedAccessToken) && _cachedExpiresAt > now + RefreshSafetyMargin)
+        if (!string.IsNullOrEmpty(_cachedAccessToken) &&
+            string.Equals(_cachedCredentialFingerprint, fingerprint, StringComparison.Ordinal) &&
+            _cachedExpiresAt > now + RefreshSafetyMargin)
         {
             return (_cachedAccessToken, _cachedExpiresAt);
         }
@@ -84,7 +90,9 @@ public sealed class GoogleWorkspaceTokenService(
         try
         {
             now = _timeProvider.GetUtcNow();
-            if (!string.IsNullOrEmpty(_cachedAccessToken) && _cachedExpiresAt > now + RefreshSafetyMargin)
+            if (!string.IsNullOrEmpty(_cachedAccessToken) &&
+                string.Equals(_cachedCredentialFingerprint, fingerprint, StringComparison.Ordinal) &&
+                _cachedExpiresAt > now + RefreshSafetyMargin)
             {
                 return (_cachedAccessToken, _cachedExpiresAt);
             }
@@ -103,12 +111,14 @@ public sealed class GoogleWorkspaceTokenService(
 
             if (!response.IsSuccessStatusCode)
             {
-                var safePreview = body.Length > 200 ? body[..200] : body;
+                var oauthErrorCode = TryExtractOAuthErrorCode(body);
                 logger.LogError(
-                    "Google OAuth token refresh failed with HTTP {StatusCode}.",
-                    (int)response.StatusCode);
+                    "Google OAuth token refresh failed with HTTP {StatusCode} (error={OAuthError}).",
+                    (int)response.StatusCode,
+                    oauthErrorCode ?? "unknown");
+                var suffix = oauthErrorCode is not null ? $" ({oauthErrorCode})" : string.Empty;
                 throw new InvalidOperationException(
-                    $"Google Workspace OAuth token refresh failed (HTTP {(int)response.StatusCode}): {safePreview}");
+                    $"Google Workspace OAuth token refresh failed with HTTP {(int)response.StatusCode}{suffix}.");
             }
 
             using var doc = JsonDocument.Parse(body);
@@ -128,6 +138,7 @@ public sealed class GoogleWorkspaceTokenService(
             var expiresAt = now.AddSeconds(expiresInSeconds);
             _cachedAccessToken = accessToken;
             _cachedExpiresAt = expiresAt;
+            _cachedCredentialFingerprint = fingerprint;
 
             logger.LogInformation(
                 "Refreshed Google Workspace OAuth access token (expires at {ExpiresAt:O}).",
@@ -142,6 +153,46 @@ public sealed class GoogleWorkspaceTokenService(
     }
 
     public void Dispose() => _refreshGate.Dispose();
+
+    private static string ComputeCredentialFingerprint(
+        string tokenEndpoint,
+        string clientId,
+        string clientSecret,
+        string refreshToken)
+    {
+        var input = $"{tokenEndpoint}\0{clientId}\0{clientSecret}\0{refreshToken}";
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(input)));
+    }
+
+    private static string? TryExtractOAuthErrorCode(string? body)
+    {
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("error", out var errProp) &&
+                errProp.ValueKind == JsonValueKind.String)
+            {
+                var err = errProp.GetString()?.Trim();
+                if (!string.IsNullOrEmpty(err) && err.Length <= 64 &&
+                    err.All(c => char.IsLetterOrDigit(c) || c is '_' or '-'))
+                {
+                    return err;
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            // Ignore non-JSON error payloads.
+        }
+
+        return null;
+    }
 
     private static JsonSerializerOptions CreateJsonOptions()
     {

@@ -35,7 +35,8 @@ public static class GoogleWorkspacePodRuntime
     }
 
     /// <summary>
-    /// Writes a session-only MCP settings file for <c>agy --settings</c> with restricted <c>0600</c> permissions on Unix.
+    /// Writes a session-only MCP settings file for <c>agy --settings</c> outside
+    /// <c>AgySessionStore</c> directories (<c>.runtime/</c>) with atomic <c>0600</c> permissions on Unix.
     /// Returns <c>null</c> if no MCP server command is configured.
     /// </summary>
     public static string? WriteMcpSettingsFile(string homeDirectory, GoogleWorkspacePodConfig config)
@@ -48,10 +49,21 @@ public static class GoogleWorkspacePodRuntime
             return null;
         }
 
-        var dir = Path.Combine(homeDirectory, ".config", "antigravity-cli");
+        var dir = Path.Combine(homeDirectory, ".runtime");
         Directory.CreateDirectory(dir);
+        if (!OperatingSystem.IsWindows())
+        {
+            try
+            {
+                File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+            catch
+            {
+                // Best effort.
+            }
+        }
 
-        var settingsPath = Path.Combine(dir, "google-workspace-mcp.json");
+        var settingsPath = Path.Combine(dir, $"google-workspace-mcp-{Guid.NewGuid():N}.json");
         var settingsPayload = new
         {
             mcpServers = new Dictionary<string, object>
@@ -70,19 +82,21 @@ public static class GoogleWorkspacePodRuntime
             }
         };
 
-        var json = JsonSerializer.Serialize(settingsPayload, new JsonSerializerOptions { WriteIndented = true });
-        File.WriteAllText(settingsPath, json);
-
+        var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(settingsPayload, new JsonSerializerOptions { WriteIndented = true });
+        var fileOptions = new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            Share = FileShare.None
+        };
         if (!OperatingSystem.IsWindows())
         {
-            try
-            {
-                File.SetUnixFileMode(settingsPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            }
-            catch
-            {
-                // Best effort.
-            }
+            fileOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
+        using (var fs = new FileStream(settingsPath, fileOptions))
+        {
+            fs.Write(jsonBytes, 0, jsonBytes.Length);
         }
 
         return settingsPath;

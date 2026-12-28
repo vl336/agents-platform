@@ -58,11 +58,20 @@ public sealed partial class GoogleDocsClient : IGoogleDocsClient, IDisposable
             if (proxyEnvironment is not null &&
                 (proxyEnvironment.TryGetValue("HTTPS_PROXY", out var proxyRaw) ||
                  proxyEnvironment.TryGetValue("HTTP_PROXY", out proxyRaw)) &&
-                !string.IsNullOrWhiteSpace(proxyRaw) &&
-                Uri.TryCreate(proxyRaw, UriKind.Absolute, out var proxyUri))
+                !string.IsNullOrWhiteSpace(proxyRaw))
             {
+                if (!Uri.TryCreate(proxyRaw.Trim(), UriKind.Absolute, out var proxyUri))
+                {
+                    throw new ArgumentException($"Invalid proxy URI in ProxyEnvironment: '{proxyRaw}'.", nameof(proxyEnvironment));
+                }
+
+                var (cleanProxyUri, credentials) = SplitProxyCredentials(proxyUri);
                 handler.UseProxy = true;
-                handler.Proxy = new WebProxy(proxyUri);
+                handler.Proxy = new WebProxy(cleanProxyUri)
+                {
+                    BypassProxyOnLocal = false,
+                    Credentials = credentials
+                };
             }
             else
             {
@@ -205,6 +214,20 @@ public sealed partial class GoogleDocsClient : IGoogleDocsClient, IDisposable
         }
     }
 
+    private static (Uri CleanUri, NetworkCredential? Credentials) SplitProxyCredentials(Uri proxyUri)
+    {
+        if (string.IsNullOrEmpty(proxyUri.UserInfo))
+        {
+            return (proxyUri, null);
+        }
+
+        var parts = proxyUri.UserInfo.Split(':', 2);
+        var user = Uri.UnescapeDataString(parts[0]);
+        var pass = parts.Length > 1 ? Uri.UnescapeDataString(parts[1]) : string.Empty;
+        var builder = new UriBuilder(proxyUri) { UserName = string.Empty, Password = string.Empty };
+        return (builder.Uri, new NetworkCredential(user, pass));
+    }
+
     private static string ExtractPlainText(JsonElement root)
     {
         if (!root.TryGetProperty("body", out var body) ||
@@ -216,30 +239,68 @@ public sealed partial class GoogleDocsClient : IGoogleDocsClient, IDisposable
         }
 
         var sb = new StringBuilder();
-        foreach (var structural in content.EnumerateArray())
+        ExtractStructuralElements(content, sb);
+        return sb.ToString();
+    }
+
+    private static void ExtractStructuralElements(JsonElement contentArray, StringBuilder sb)
+    {
+        foreach (var structural in contentArray.EnumerateArray())
         {
-            if (structural.ValueKind != JsonValueKind.Object ||
-                !structural.TryGetProperty("paragraph", out var paragraph) ||
-                paragraph.ValueKind != JsonValueKind.Object ||
-                !paragraph.TryGetProperty("elements", out var elements) ||
-                elements.ValueKind != JsonValueKind.Array)
+            if (structural.ValueKind != JsonValueKind.Object)
             {
                 continue;
             }
 
-            foreach (var elem in elements.EnumerateArray())
+            if (structural.TryGetProperty("paragraph", out var paragraph) &&
+                paragraph.ValueKind == JsonValueKind.Object &&
+                paragraph.TryGetProperty("elements", out var elements) &&
+                elements.ValueKind == JsonValueKind.Array)
             {
-                if (elem.ValueKind == JsonValueKind.Object &&
-                    elem.TryGetProperty("textRun", out var textRun) &&
-                    textRun.ValueKind == JsonValueKind.Object &&
-                    textRun.TryGetProperty("content", out var textProp) &&
-                    textProp.ValueKind == JsonValueKind.String)
+                foreach (var elem in elements.EnumerateArray())
                 {
-                    sb.Append(textProp.GetString());
+                    if (elem.ValueKind == JsonValueKind.Object &&
+                        elem.TryGetProperty("textRun", out var textRun) &&
+                        textRun.ValueKind == JsonValueKind.Object &&
+                        textRun.TryGetProperty("content", out var textProp) &&
+                        textProp.ValueKind == JsonValueKind.String)
+                    {
+                        sb.Append(textProp.GetString());
+                    }
                 }
             }
-        }
+            else if (structural.TryGetProperty("table", out var table) &&
+                     table.ValueKind == JsonValueKind.Object &&
+                     table.TryGetProperty("tableRows", out var rows) &&
+                     rows.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var row in rows.EnumerateArray())
+                {
+                    if (row.ValueKind != JsonValueKind.Object ||
+                        !row.TryGetProperty("tableCells", out var cells) ||
+                        cells.ValueKind != JsonValueKind.Array)
+                    {
+                        continue;
+                    }
 
-        return sb.ToString();
+                    foreach (var cell in cells.EnumerateArray())
+                    {
+                        if (cell.ValueKind == JsonValueKind.Object &&
+                            cell.TryGetProperty("content", out var cellContent) &&
+                            cellContent.ValueKind == JsonValueKind.Array)
+                        {
+                            ExtractStructuralElements(cellContent, sb);
+                        }
+                    }
+                }
+            }
+            else if (structural.TryGetProperty("tableOfContents", out var toc) &&
+                     toc.ValueKind == JsonValueKind.Object &&
+                     toc.TryGetProperty("content", out var tocContent) &&
+                     tocContent.ValueKind == JsonValueKind.Array)
+            {
+                ExtractStructuralElements(tocContent, sb);
+            }
+        }
     }
 }

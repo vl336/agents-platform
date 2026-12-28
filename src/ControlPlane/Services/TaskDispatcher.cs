@@ -151,11 +151,20 @@ public sealed class TaskDispatcher(
             var authToken = tokenService.IssueToken(run.Id, task.Id, expectedPodName);
             var scopedGitHubToken = vcsTokenProvider?.ResolveTokenForRepository(task.RepositoryUrl);
             string? googleWorkspaceConfigJson = null;
-            if (googleWorkspaceTokenService is not null && IsGoogleDocsRequested(task.OptionsJson))
+            if (IsGoogleDocsRequested(task.OptionsJson))
             {
+                if (googleWorkspaceTokenService is null || !googleWorkspaceTokenService.IsConfigured)
+                {
+                    throw new InvalidOperationException("Google Workspace integration is not configured in ControlPlane.");
+                }
+
                 googleWorkspaceConfigJson = await googleWorkspaceTokenService
                     .BuildPodConfigJsonAsync(cancellationToken)
                     .ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(googleWorkspaceConfigJson))
+                {
+                    throw new InvalidOperationException("Google Workspace integration failed to produce a pod configuration.");
+                }
             }
 
             var started = await sandboxOrchestrator.StartSandboxAsync(
@@ -412,10 +421,18 @@ public sealed class TaskDispatcher(
             }
 
             if (doc.RootElement.TryGetProperty("google.docs.enabled", out var enabledProp) &&
-                enabledProp.ValueKind == JsonValueKind.String &&
-                string.Equals(enabledProp.GetString()?.Trim(), "true", StringComparison.OrdinalIgnoreCase))
+                enabledProp.ValueKind == JsonValueKind.String)
             {
-                return true;
+                var enabledVal = enabledProp.GetString()?.Trim();
+                if (string.Equals(enabledVal, "false", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                if (string.Equals(enabledVal, "true", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
             }
 
             if (doc.RootElement.TryGetProperty("google.docs.documentId", out var docIdProp) &&
