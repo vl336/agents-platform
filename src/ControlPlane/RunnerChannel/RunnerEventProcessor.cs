@@ -728,7 +728,7 @@ public sealed class RunnerEventProcessor(
         (RunStatus.Running, RunStatus.WaitingForAuth or RunStatus.WaitingForInput or RunStatus.Cancelling or RunStatus.Completed or RunStatus.Failed or RunStatus.TimedOut) => true,
         (RunStatus.WaitingForAuth, RunStatus.Running or RunStatus.WaitingForAuth or RunStatus.Cancelling or RunStatus.Failed or RunStatus.TimedOut) => true,
         (RunStatus.WaitingForInput, RunStatus.Running or RunStatus.Cancelling or RunStatus.Failed or RunStatus.TimedOut) => true,
-        (RunStatus.Cancelling, RunStatus.Cancelled or RunStatus.Failed or RunStatus.TimedOut) => true,
+        (RunStatus.Cancelling, RunStatus.Cancelling or RunStatus.Completed or RunStatus.Cancelled or RunStatus.Failed or RunStatus.TimedOut) => true,
         _ => false
     };
 

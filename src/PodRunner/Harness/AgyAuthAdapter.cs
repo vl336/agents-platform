@@ -164,8 +164,12 @@ public sealed partial class AgyAuthAdapter(
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
                 TryKillProcess(process);
-                await ObserveTasksSafeAsync(stdoutTask, stderrTask).ConfigureAwait(false);
                 return new ProcessOutput(-1, string.Empty, "Timed out waiting for 'agy login --status'.");
+            }
+            finally
+            {
+                TryKillProcess(process);
+                await ObserveTasksSafeAsync(stdoutTask, stderrTask).ConfigureAwait(false);
             }
         }
         finally

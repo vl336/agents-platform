@@ -90,6 +90,21 @@ public sealed class AuditRegressionTests
         Assert.Contains("[REDACTED]", formatted);
     }
 
+    [Theory]
+    [InlineData(RunStatus.Cancelling, RunStatus.Cancelling, true)]
+    [InlineData(RunStatus.Cancelling, RunStatus.Completed, true)]
+    [InlineData(RunStatus.Cancelling, RunStatus.Cancelled, true)]
+    [InlineData(RunStatus.Cancelling, RunStatus.Failed, true)]
+    [InlineData(RunStatus.Cancelling, RunStatus.TimedOut, true)]
+    [InlineData(RunStatus.Cancelling, RunStatus.Running, false)]
+    public void RunnerEventProcessor_IsValidTransition_AllowsIdempotentCancellingAndCompletedRace(
+        RunStatus from,
+        RunStatus to,
+        bool expected)
+    {
+        Assert.Equal(expected, RunnerEventProcessor.IsValidTransition(from, to));
+    }
+
     private sealed class MutableTimeProvider(DateTimeOffset start) : TimeProvider
     {
         private DateTimeOffset _now = start;

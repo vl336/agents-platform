@@ -765,6 +765,7 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                                     next.Event.GetType().Name,
                                     next.Event.Sequence,
                                     consecutiveConnectedFailures);
+                                _stopReconnecting = true;
                                 FailAllPending(ex);
                                 return;
                             }

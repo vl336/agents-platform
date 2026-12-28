@@ -154,10 +154,16 @@ public sealed class TaskMessagingService(
             }
 
             // Race: the active run closed/completed right between our DB commit and EnqueueAndSendAsync.
-            // Re-queue the task unless another active run has already started for this task.
-            var newActiveRunId = await RequeueAfterMissedLiveDeliveryAsync(taskId, content, now, cancellationToken).ConfigureAwait(false);
-            if (newActiveRunId.HasValue)
+            // Re-queue the task unless another active run has already started for this task (bounded retry).
+            for (var attempt = 0; attempt < 2; attempt++)
             {
+                var newActiveRunId = await RequeueAfterMissedLiveDeliveryAsync(taskId, content, now, cancellationToken).ConfigureAwait(false);
+                if (!newActiveRunId.HasValue)
+                {
+                    requeuedForNewPod = true;
+                    break;
+                }
+
                 var retryCommand = new UserMessageCommand(
                     CommandId: Guid.NewGuid(),
                     RunId: newActiveRunId.Value,
@@ -169,12 +175,7 @@ public sealed class TaskMessagingService(
                 {
                     return new SendUserMessageResult(messageId, DeliveredLive: true, RequeuedForNewPod: false, ActiveRunId: newActiveRunId.Value);
                 }
-
-                // If the replacement run also closed before enqueue, fall through without overwriting an active run.
-                return new SendUserMessageResult(messageId, DeliveredLive: false, RequeuedForNewPod: false, ActiveRunId: null);
             }
-
-            requeuedForNewPod = true;
         }
 
         logger.LogInformation(
