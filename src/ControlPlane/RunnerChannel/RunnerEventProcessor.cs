@@ -326,7 +326,14 @@ public sealed class RunnerEventProcessor(
         IReadOnlyDictionary<string, string>? options = null;
         if (!string.IsNullOrWhiteSpace(task.OptionsJson))
         {
-            options = JsonSerializer.Deserialize<Dictionary<string, string>>(task.OptionsJson, MetadataJsonOptions);
+            try
+            {
+                options = JsonSerializer.Deserialize<Dictionary<string, string>>(task.OptionsJson, MetadataJsonOptions);
+            }
+            catch (JsonException)
+            {
+                options = null;
+            }
         }
 
         // Deterministic CommandId = run.Id so any re-issued StartTaskCommand is safely deduplicated by PodRunner.

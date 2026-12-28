@@ -32,12 +32,13 @@ RUN groupadd --gid "${CP_GID}" controlplane \
 
 COPY --from=build --chown=0:0 /out /app
 
-ENV ASPNETCORE_URLS=http://+:8080 \
+ENV ASPNETCORE_URLS=http://+:8080;http://+:8081 \
+    HOME=/tmp \
     DOTNET_EnableDiagnostics=0 \
     DOTNET_NOLOGO=1
 
 WORKDIR /app
-EXPOSE 8080
+EXPOSE 8080 8081
 
 USER ${CP_UID}:${CP_GID}
 

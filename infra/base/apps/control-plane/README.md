@@ -3,11 +3,12 @@
 Манифесты сервиса оркестрации и SignalR-хаба `ControlPlane` (`T3.4`).
 
 - **Namespace:** `platform-control`
-- **Service:** `control-plane.platform-control.svc.cluster.local:8080` (`ClusterIP`, внутренний доступ + `kubectl port-forward`)
-- **Метка пода:** `app.kubernetes.io/name: control-plane`, порт `8080/TCP` (синхронизировано с `infra/base/network-policies/agent-sandboxes-base.yaml`)
+- **Service:** `control-plane.platform-control.svc.cluster.local` (`ClusterIP`):
+  - Порт **`8080/TCP`** (`http`) — SignalR-хаб `/hubs/runner` и probes `/health`, `/alive` (доступен из `agent-sandboxes` по `agent-sandboxes-base.yaml`; запросы к `/api/*` на порту `8080` отклоняются с `403 Forbidden`).
+  - Порт **`8081/TCP`** (`api`) — операторский HTTP API `/api/*` (заблокирован для `agent-sandboxes` политикой Cilium, используется через `kubectl port-forward`).
 - **ServiceAccount:** `control-plane` (RBAC права строго в `agent-sandboxes`)
 - **Миграции:** `initContainer` `migrate` (`--migrate-only`, под `pg_advisory_lock`)
-- **Безопасность:** `Pod Security: restricted` (`UID/GID 10002`, `readOnlyRootFilesystem: true`, `emptyDir` для `/tmp`).
+- **Безопасность:** `Pod Security: restricted` (`UID/GID 10002`, `readOnlyRootFilesystem: true`, `emptyDir` для `/tmp`, `strategy: Recreate`).
 
 ## Сборка, загрузка и деплой в Minikube
 
@@ -18,8 +19,8 @@ kubectl --context agents-platform apply -k infra/base/apps/control-plane
 kubectl --context agents-platform -n platform-control rollout status deployment/control-plane --timeout=120s
 ```
 
-## Доступ к тестовому HTTP API (только через port-forward)
+## Доступ к операторскому HTTP API (только через port-forward на порт 8081)
 
 ```powershell
-kubectl --context agents-platform -n platform-control port-forward svc/control-plane 8080:8080
+kubectl --context agents-platform -n platform-control port-forward svc/control-plane 8081:8081
 ```

@@ -1,8 +1,13 @@
+using System.Net;
 using System.Text.Json;
 using ControlPlane.Data;
 using ControlPlane.Data.Entities;
+using ControlPlane.Orchestration;
 using ControlPlane.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
+using Npgsql;
 using Shared.Protocol;
 
 namespace ControlPlane.Api;
@@ -34,6 +39,31 @@ public sealed record UpsertProxyProfileRequest(
 
 public static class TaskEndpoints
 {
+    private const int MaxOptionsCount = 20;
+    private const int MaxOptionKeyLength = 64;
+    private const int MaxOptionValueLength = 256;
+
+    private static readonly HashSet<string> AllowedOptionKeys = new(
+        [
+            "mock.targetFile",
+            "mock.steps",
+            "mock.stepDelayMs",
+            "mock.waitForUserMessages",
+            "mock.requireAuth",
+            "mock.authUrl",
+            "mock.expectedAuthCode",
+            "mock.authTimeoutSeconds",
+            "mock.fail"
+        ],
+        StringComparer.Ordinal);
+
+    private static readonly HashSet<string> InsecureDevOnlyOptionKeys = new(
+        [
+            "egressGuard.allowSkip",
+            "workspace.skipGit"
+        ],
+        StringComparer.Ordinal);
+
     private static readonly JsonSerializerOptions JsonOptions = CreateJsonOptions();
 
     public static IEndpointRouteBuilder MapControlPlaneApi(this IEndpointRouteBuilder app)
@@ -58,6 +88,8 @@ public static class TaskEndpoints
     private static async Task<IResult> CreateTaskAsync(
         CreateTaskRequest request,
         IDbContextFactory<ControlPlaneDbContext> dbFactory,
+        IHostEnvironment environment,
+        IConfiguration configuration,
         CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(request.Title) ||
@@ -68,10 +100,47 @@ public static class TaskEndpoints
             return Results.BadRequest(new { error = "Title, Prompt, RepositoryUrl, and BranchName are required." });
         }
 
-        if (!Uri.TryCreate(request.RepositoryUrl.Trim(), UriKind.Absolute, out var repoUri) ||
+        var title = request.Title.Trim();
+        var repoUrl = request.RepositoryUrl.Trim();
+        var branchName = request.BranchName.Trim();
+
+        if (title.Length > 200)
+        {
+            return Results.BadRequest(new { error = "Title must not exceed 200 characters." });
+        }
+
+        if (repoUrl.Length > 500)
+        {
+            return Results.BadRequest(new { error = "RepositoryUrl must not exceed 500 characters." });
+        }
+
+        if (branchName.Length > 200 || !IsValidBranchName(branchName))
+        {
+            return Results.BadRequest(new { error = $"BranchName '{branchName}' is not a valid git branch name." });
+        }
+
+        if (!Uri.TryCreate(repoUrl, UriKind.Absolute, out var repoUri) ||
             (repoUri.Scheme != Uri.UriSchemeHttp && repoUri.Scheme != Uri.UriSchemeHttps))
         {
             return Results.BadRequest(new { error = "RepositoryUrl must be an absolute http:// or https:// URL." });
+        }
+
+        if (!string.IsNullOrEmpty(repoUri.UserInfo))
+        {
+            return Results.BadRequest(new { error = "RepositoryUrl must not contain embedded credentials." });
+        }
+
+        if (!Enum.IsDefined(request.HarnessType))
+        {
+            return Results.BadRequest(new { error = $"Unsupported HarnessType '{request.HarnessType}'." });
+        }
+
+        var allowInsecureOptions = environment.IsDevelopment() ||
+            configuration.GetValue("Sandbox:AllowInsecureOptions", defaultValue: false);
+
+        if (!TryValidateOptions(request.Options, allowInsecureOptions, out var optionsError))
+        {
+            return Results.BadRequest(new { error = optionsError });
         }
 
         var proxyProfileName = string.IsNullOrWhiteSpace(request.ProxyProfile)
@@ -80,12 +149,17 @@ public static class TaskEndpoints
 
         await using var db = await dbFactory.CreateDbContextAsync(ct);
 
-        var profileExists = await db.ProxyProfiles
+        var profile = await db.ProxyProfiles
             .AsNoTracking()
-            .AnyAsync(p => p.Name == proxyProfileName, ct);
-        if (!profileExists)
+            .FirstOrDefaultAsync(p => p.Name == proxyProfileName, ct);
+        if (profile is null)
         {
             return Results.BadRequest(new { error = $"ProxyProfile '{proxyProfileName}' does not exist." });
+        }
+
+        if (!profile.IsEnabled)
+        {
+            return Results.BadRequest(new { error = $"ProxyProfile '{proxyProfileName}' is disabled." });
         }
 
         if (request.HarnessProfileId.HasValue)
@@ -103,11 +177,11 @@ public static class TaskEndpoints
         var task = new AgentTask
         {
             Id = Guid.NewGuid(),
-            Title = request.Title.Trim(),
+            Title = title,
             Prompt = request.Prompt,
             Status = AgentTaskStatus.Pending,
-            RepositoryUrl = request.RepositoryUrl.Trim(),
-            BranchName = request.BranchName.Trim(),
+            RepositoryUrl = repoUrl,
+            BranchName = branchName,
             ProxyProfile = proxyProfileName,
             HarnessType = request.HarnessType,
             HarnessProfileId = request.HarnessProfileId,
@@ -128,7 +202,14 @@ public static class TaskEndpoints
             CreatedAt = now
         });
 
-        await db.SaveChangesAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation })
+        {
+            return Results.BadRequest(new { error = "Referenced ProxyProfile or HarnessProfileId is invalid." });
+        }
 
         return Results.Created($"/api/tasks/{task.Id}", new
         {
@@ -178,8 +259,14 @@ public static class TaskEndpoints
     private static async Task<IResult> GetTaskDetailsAsync(
         Guid taskId,
         IDbContextFactory<ControlPlaneDbContext> dbFactory,
-        CancellationToken ct)
+        int messageLimit = 200,
+        int runLimit = 50,
+        bool includeLogs = true,
+        CancellationToken ct = default)
     {
+        var boundedMessageLimit = Math.Clamp(messageLimit, 1, 1000);
+        var boundedRunLimit = Math.Clamp(runLimit, 1, 200);
+
         await using var db = await dbFactory.CreateDbContextAsync(ct);
 
         var task = await db.AgentTasks
@@ -194,7 +281,8 @@ public static class TaskEndpoints
         var runs = await db.TaskRuns
             .AsNoTracking()
             .Where(r => r.TaskId == taskId)
-            .OrderBy(r => r.StartedAt)
+            .OrderByDescending(r => r.StartedAt)
+            .Take(boundedRunLimit)
             .Select(r => new
             {
                 r.Id,
@@ -214,12 +302,22 @@ public static class TaskEndpoints
             })
             .ToListAsync(ct);
 
-        var messages = await db.TaskMessages
+        runs.Reverse();
+
+        var messageQuery = db.TaskMessages
             .AsNoTracking()
-            .Where(m => m.TaskId == taskId)
-            .OrderBy(m => m.CreatedAt)
-            .ThenBy(m => m.Sequence)
-            .ThenBy(m => m.Id)
+            .Where(m => m.TaskId == taskId);
+
+        if (!includeLogs)
+        {
+            messageQuery = messageQuery.Where(m => m.Kind != TaskMessageKind.Log);
+        }
+
+        var messages = await messageQuery
+            .OrderByDescending(m => m.CreatedAt)
+            .ThenByDescending(m => m.Sequence)
+            .ThenByDescending(m => m.Id)
+            .Take(boundedMessageLimit)
             .Select(m => new
             {
                 m.Id,
@@ -231,6 +329,8 @@ public static class TaskEndpoints
                 m.CreatedAt
             })
             .ToListAsync(ct);
+
+        messages.Reverse();
 
         return Results.Ok(new
         {
@@ -336,12 +436,40 @@ public static class TaskEndpoints
         IDbContextFactory<ControlPlaneDbContext> dbFactory,
         CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(name) || request.ProxyPort is < 1 or > 65535)
+        var trimmedName = name?.Trim() ?? string.Empty;
+        try
         {
-            return Results.BadRequest(new { error = "Valid profile name and ProxyPort (1-65535) are required." });
+            SandboxResourceNames.ValidateDnsLabel(trimmedName, nameof(name));
+        }
+        catch (ArgumentException ex)
+        {
+            return Results.BadRequest(new { error = ex.Message });
         }
 
-        var trimmedName = name.Trim();
+        if (request.ProxyPort is < 1 or > 65535)
+        {
+            return Results.BadRequest(new { error = "ProxyPort must be between 1 and 65535." });
+        }
+
+        var expectedIp = string.IsNullOrWhiteSpace(request.ExpectedExitIp) ? null : request.ExpectedExitIp.Trim();
+        var expectedCidr = string.IsNullOrWhiteSpace(request.ExpectedExitCidr) ? null : request.ExpectedExitCidr.Trim();
+        var description = string.IsNullOrWhiteSpace(request.Description) ? null : request.Description.Trim();
+
+        if (expectedIp is not null && (expectedIp.Length > 64 || !IPAddress.TryParse(expectedIp, out _)))
+        {
+            return Results.BadRequest(new { error = $"ExpectedExitIp '{expectedIp}' is not a valid IP address." });
+        }
+
+        if (expectedCidr is not null && (expectedCidr.Length > 64 || !IPNetwork.TryParse(expectedCidr, out _)))
+        {
+            return Results.BadRequest(new { error = $"ExpectedExitCidr '{expectedCidr}' is not a valid CIDR network." });
+        }
+
+        if (description is not null && description.Length > 500)
+        {
+            return Results.BadRequest(new { error = "Description must not exceed 500 characters." });
+        }
+
         var now = DateTimeOffset.UtcNow;
 
         await using var db = await dbFactory.CreateDbContextAsync(ct);
@@ -352,10 +480,10 @@ public static class TaskEndpoints
             {
                 Name = trimmedName,
                 ProxyPort = request.ProxyPort,
-                ExpectedExitIp = request.ExpectedExitIp,
-                ExpectedExitCidr = request.ExpectedExitCidr,
+                ExpectedExitIp = expectedIp,
+                ExpectedExitCidr = expectedCidr,
                 IsEnabled = request.IsEnabled,
-                Description = request.Description,
+                Description = description,
                 CreatedAt = now,
                 UpdatedAt = now
             };
@@ -364,15 +492,113 @@ public static class TaskEndpoints
         else
         {
             existing.ProxyPort = request.ProxyPort;
-            existing.ExpectedExitIp = request.ExpectedExitIp;
-            existing.ExpectedExitCidr = request.ExpectedExitCidr;
+            existing.ExpectedExitIp = expectedIp;
+            existing.ExpectedExitCidr = expectedCidr;
             existing.IsEnabled = request.IsEnabled;
-            existing.Description = request.Description;
+            existing.Description = description;
             existing.UpdatedAt = now;
         }
 
-        await db.SaveChangesAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            return Results.Conflict(new { error = $"ProxyPort {request.ProxyPort} or profile '{trimmedName}' conflicts with an existing profile." });
+        }
+
         return Results.Ok(existing);
+    }
+
+    private static bool TryValidateOptions(
+        Dictionary<string, string>? options,
+        bool allowInsecureOptions,
+        out string? error)
+    {
+        error = null;
+        if (options is null || options.Count == 0)
+        {
+            return true;
+        }
+
+        if (options.Count > MaxOptionsCount)
+        {
+            error = $"Options cannot contain more than {MaxOptionsCount} entries.";
+            return false;
+        }
+
+        foreach (var (key, value) in options)
+        {
+            if (string.IsNullOrWhiteSpace(key) || key.Length > MaxOptionKeyLength)
+            {
+                error = $"Option key '{key}' is invalid or too long.";
+                return false;
+            }
+
+            if (value is not null && value.Length > MaxOptionValueLength)
+            {
+                error = $"Option value for '{key}' exceeds {MaxOptionValueLength} characters.";
+                return false;
+            }
+
+            if (AllowedOptionKeys.Contains(key))
+            {
+                continue;
+            }
+
+            if (InsecureDevOnlyOptionKeys.Contains(key))
+            {
+                if (!allowInsecureOptions)
+                {
+                    error = $"Option '{key}' is disabled outside Development unless Sandbox:AllowInsecureOptions=true.";
+                    return false;
+                }
+
+                continue;
+            }
+
+            error = $"Option key '{key}' is not allowed.";
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsValidBranchName(string branchName)
+    {
+        if (string.IsNullOrWhiteSpace(branchName) ||
+            branchName == "@" ||
+            branchName.StartsWith('-') ||
+            branchName.StartsWith('/') ||
+            branchName.EndsWith('/') ||
+            branchName.EndsWith('.') ||
+            branchName.Contains("..", StringComparison.Ordinal) ||
+            branchName.Contains("//", StringComparison.Ordinal) ||
+            branchName.Contains("@{", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        foreach (var ch in branchName)
+        {
+            if (char.IsControl(ch) || char.IsWhiteSpace(ch) || ch is '~' or '^' or ':' or '?' or '*' or '[' or '\\')
+            {
+                return false;
+            }
+        }
+
+        foreach (var segment in branchName.Split('/'))
+        {
+            if (segment.Length == 0 ||
+                segment.StartsWith('.') ||
+                segment.EndsWith(".lock", StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static JsonSerializerOptions CreateJsonOptions()

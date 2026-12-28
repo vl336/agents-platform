@@ -9,6 +9,8 @@ metadata:
     app.kubernetes.io/component: control-plane
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: control-plane
@@ -21,6 +23,8 @@ spec:
     spec:
       serviceAccountName: control-plane
       automountServiceAccountToken: true
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
         runAsUser: 10002
@@ -35,6 +39,10 @@ spec:
           args:
             - "--migrate-only"
           env:
+            - name: POSTGRES_HOST
+              value: "postgres.platform-control.svc.cluster.local"
+            - name: POSTGRES_PORT
+              value: "5432"
             - name: POSTGRES_USER
               valueFrom:
                 secretKeyRef:
@@ -50,13 +58,6 @@ spec:
                 secretKeyRef:
                   name: platform-control-secrets
                   key: POSTGRES_DB
-            - name: RUNNER_TOKEN_SIGNING_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: platform-control-secrets
-                  key: RUNNER_TOKEN_SIGNING_KEY
-            - name: ConnectionStrings__agents-platform
-              value: "Host=postgres.platform-control.svc.cluster.local;Port=5432;Database=$(POSTGRES_DB);Username=$(POSTGRES_USER);Password=$(POSTGRES_PASSWORD)"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -66,9 +67,11 @@ spec:
             requests:
               cpu: 100m
               memory: 128Mi
+              ephemeral-storage: 64Mi
             limits:
               cpu: 500m
               memory: 512Mi
+              ephemeral-storage: 256Mi
           volumeMounts:
             - name: tmp
               mountPath: /tmp
@@ -77,12 +80,23 @@ spec:
           image: agents-platform/control-plane:local
           imagePullPolicy: IfNotPresent
           ports:
+            # 8080: Runner SignalR hub (/hubs/runner) + probes — reachable from agent-sandboxes.
             - name: http
               containerPort: 8080
               protocol: TCP
+            # 8081: Operator HTTP API (/api/*) — blocked for agent-sandboxes by CiliumNetworkPolicy.
+            - name: api
+              containerPort: 8081
+              protocol: TCP
           env:
             - name: ASPNETCORE_URLS
-              value: "http://+:8080"
+              value: "http://+:8080;http://+:8081"
+            - name: ControlPlane__OperatorApiPort
+              value: "8081"
+            - name: POSTGRES_HOST
+              value: "postgres.platform-control.svc.cluster.local"
+            - name: POSTGRES_PORT
+              value: "5432"
             - name: POSTGRES_USER
               valueFrom:
                 secretKeyRef:
@@ -103,8 +117,6 @@ spec:
                 secretKeyRef:
                   name: platform-control-secrets
                   key: RUNNER_TOKEN_SIGNING_KEY
-            - name: ConnectionStrings__agents-platform
-              value: "Host=postgres.platform-control.svc.cluster.local;Port=5432;Database=$(POSTGRES_DB);Username=$(POSTGRES_USER);Password=$(POSTGRES_PASSWORD)"
             - name: Database__AutoMigrate
               value: "false"
             - name: Sandbox__Mode
@@ -128,9 +140,18 @@ spec:
             requests:
               cpu: 100m
               memory: 192Mi
+              ephemeral-storage: 64Mi
             limits:
               cpu: "1"
               memory: 512Mi
+              ephemeral-storage: 256Mi
+          startupProbe:
+            httpGet:
+              path: /alive
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 24
           readinessProbe:
             httpGet:
               path: /health
