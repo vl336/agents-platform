@@ -31,9 +31,10 @@ docker run --rm --read-only --entrypoint sh agents-platform/pod-runner-base:loca
 
 ## Производный образ с харнессом `agy` (`Dockerfile.agy`, `T4.1`)
 
-- **Базовый слой:** `agents-platform/pod-runner-base:local` (glibc-based Ubuntu Noble, `.NET 10`, `git`, `gh`, `ca-certificates`, `UID/GID 10001`).
-- **Установка `agy`:** официальный Linux-установщик `https://antigravity.google/cli/install.sh --dir /usr/local/bin` (автоматически определяет `linux_amd64`/`linux_arm64`, сверяет `SHA-512` по официальному release manifest и устанавливает нативный бинарник `/usr/local/bin/agy` с правами `0755`, владелец `root:root`). Временный `curl` удаляется после установки.
-- **Системные зависимости `agy`:** glibc-based Linux (Alpine/musl не поддерживается), `ca-certificates`, `git`, `gh`.
+- **Базовый слой:** `ARG BASE_IMAGE=agents-platform/pod-runner-base:local` (glibc-based Ubuntu Noble, `.NET 10`, `git`, `gh`, `ca-certificates`, `UID/GID 10001`).
+- **Установка `agy`:** воспроизводимая загрузка зафиксированного релиза (`ARG AGY_VERSION=1.6.4`, `AGY_BUILD_ID`, `AGY_SHA512_AMD64`/`AGY_SHA512_ARM64` из официальных release manifests для `linux_amd64` / `linux_arm64`) напрямую из `https://storage.googleapis.com/antigravity-public/antigravity-cli/...` с проверкой `sha512sum -c` (без запуска удалённого bash-скрипта от `root`) и установкой в `/usr/local/bin/agy` (`0:0`, `0755`). Временный `curl` удаляется после установки.
+- **Системные зависимости `agy`:** glibc-based Linux (`amd64`/`arm64`, Alpine/musl не поддерживается) и `ca-certificates` (инструменты рабочего процесса `git` и `gh` наследуются из `pod-runner-base`).
+- **Отключение автообновлений:** задано `ENV AGY_CLI_DISABLE_AUTO_UPDATE=true` для совместимости с `readOnlyRootFilesystem: true` и ограниченным `emptyDir` `/home/agent`.
 
 ### Сборка, проверка и загрузка в Minikube
 
