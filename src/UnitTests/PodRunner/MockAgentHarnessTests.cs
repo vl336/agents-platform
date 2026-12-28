@@ -215,5 +215,8 @@ public sealed class MockAgentHarnessTests : IDisposable
 
         public Task RequestUserInputAsync(Guid requestId, string question, IReadOnlyList<string>? options = null, CancellationToken cancellationToken = default) =>
             Task.CompletedTask;
+
+        public Task ReportSessionStateAsync(string sessionBundleBase64, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
     }
 }

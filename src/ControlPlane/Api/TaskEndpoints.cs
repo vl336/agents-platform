@@ -37,6 +37,13 @@ public sealed record UpsertProxyProfileRequest(
     bool IsEnabled = true,
     string? Description = null);
 
+public sealed record CreateHarnessProfileRequest(
+    string Name,
+    HarnessType HarnessType = HarnessType.Agy);
+
+public sealed record ResetHarnessProfileAuthRequest(
+    bool ClearSession = false);
+
 public static class TaskEndpoints
 {
     private const int MaxOptionsCount = 20;
@@ -81,6 +88,11 @@ public static class TaskEndpoints
         var profiles = app.MapGroup("/api/proxy-profiles");
         profiles.MapGet("/", ListProxyProfilesAsync);
         profiles.MapPut("/{name}", UpsertProxyProfileAsync);
+
+        var harnessProfiles = app.MapGroup("/api/harness-profiles");
+        harnessProfiles.MapGet("/", ListHarnessProfilesAsync);
+        harnessProfiles.MapPost("/", CreateHarnessProfileAsync);
+        harnessProfiles.MapPost("/{profileId:guid}/reset-auth", ResetHarnessProfileAuthAsync);
 
         return app;
     }
@@ -164,12 +176,20 @@ public static class TaskEndpoints
 
         if (request.HarnessProfileId.HasValue)
         {
-            var harnessProfileExists = await db.HarnessAccountProfiles
+            var harnessProfile = await db.HarnessAccountProfiles
                 .AsNoTracking()
-                .AnyAsync(p => p.Id == request.HarnessProfileId.Value, ct);
-            if (!harnessProfileExists)
+                .FirstOrDefaultAsync(p => p.Id == request.HarnessProfileId.Value, ct);
+            if (harnessProfile is null)
             {
                 return Results.BadRequest(new { error = $"HarnessProfileId '{request.HarnessProfileId}' does not exist." });
+            }
+
+            if (harnessProfile.HarnessType != request.HarnessType)
+            {
+                return Results.BadRequest(new
+                {
+                    error = $"HarnessProfileId '{request.HarnessProfileId}' has HarnessType '{harnessProfile.HarnessType}', which does not match task HarnessType '{request.HarnessType}'."
+                });
             }
         }
 
@@ -509,6 +529,117 @@ public static class TaskEndpoints
         }
 
         return Results.Ok(existing);
+    }
+
+    private static async Task<IResult> ListHarnessProfilesAsync(
+        IDbContextFactory<ControlPlaneDbContext> dbFactory,
+        CancellationToken ct)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var items = await db.HarnessAccountProfiles
+            .AsNoTracking()
+            .OrderBy(p => p.Name)
+            .Select(p => new
+            {
+                p.Id,
+                p.Name,
+                p.HarnessType,
+                p.Status,
+                p.CooldownUntil,
+                p.StatusReason,
+                HasSessionState = p.SessionStateEncrypted != null && p.SessionStateEncrypted != "",
+                p.CreatedAt,
+                p.UpdatedAt
+            })
+            .ToListAsync(ct);
+
+        return Results.Ok(items);
+    }
+
+    private static async Task<IResult> CreateHarnessProfileAsync(
+        CreateHarnessProfileRequest request,
+        IDbContextFactory<ControlPlaneDbContext> dbFactory,
+        CancellationToken ct)
+    {
+        var name = request.Name?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(name) || name.Length > 100)
+        {
+            return Results.BadRequest(new { error = "Name is required and must not exceed 100 characters." });
+        }
+
+        if (!Enum.IsDefined(request.HarnessType))
+        {
+            return Results.BadRequest(new { error = $"Unsupported HarnessType '{request.HarnessType}'." });
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var profile = new HarnessAccountProfile
+        {
+            Id = Guid.NewGuid(),
+            Name = name,
+            HarnessType = request.HarnessType,
+            Status = HarnessAccountStatus.Active,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        db.HarnessAccountProfiles.Add(profile);
+
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            return Results.Conflict(new { error = $"Harness profile '{name}' already exists." });
+        }
+
+        return Results.Created($"/api/harness-profiles/{profile.Id}", new
+        {
+            profile.Id,
+            profile.Name,
+            profile.HarnessType,
+            profile.Status,
+            HasSessionState = false,
+            profile.CreatedAt,
+            profile.UpdatedAt
+        });
+    }
+
+    private static async Task<IResult> ResetHarnessProfileAuthAsync(
+        Guid profileId,
+        ResetHarnessProfileAuthRequest? request,
+        IDbContextFactory<ControlPlaneDbContext> dbFactory,
+        CancellationToken ct)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var profile = await db.HarnessAccountProfiles.FirstOrDefaultAsync(p => p.Id == profileId, ct);
+        if (profile is null)
+        {
+            return Results.NotFound(new { error = $"Harness profile '{profileId}' not found." });
+        }
+
+        profile.Status = HarnessAccountStatus.Active;
+        profile.StatusReason = null;
+        profile.CooldownUntil = null;
+        if (request?.ClearSession == true)
+        {
+            profile.SessionStateEncrypted = null;
+        }
+
+        profile.UpdatedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(ct);
+
+        return Results.Ok(new
+        {
+            profile.Id,
+            profile.Name,
+            profile.HarnessType,
+            profile.Status,
+            HasSessionState = !string.IsNullOrWhiteSpace(profile.SessionStateEncrypted),
+            profile.UpdatedAt
+        });
     }
 
     private static bool TryValidateOptions(

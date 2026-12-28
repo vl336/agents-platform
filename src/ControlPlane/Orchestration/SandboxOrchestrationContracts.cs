@@ -93,7 +93,8 @@ public sealed record StartSandboxRequest(
     string ProxyProfile,
     int ProxyPort,
     HarnessType HarnessType,
-    string AuthToken);
+    string AuthToken,
+    string? SessionBundleBase64 = null);
 
 public sealed record StartedSandbox(
     string PvcName,

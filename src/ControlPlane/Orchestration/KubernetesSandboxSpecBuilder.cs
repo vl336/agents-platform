@@ -84,11 +84,22 @@ public static class KubernetesSandboxSpecBuilder
         Guid taskId,
         Guid runId,
         string authToken,
-        SandboxOrchestrationOptions options)
+        SandboxOrchestrationOptions options,
+        string? sessionBundleBase64 = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentException.ThrowIfNullOrWhiteSpace(authToken);
         SandboxResourceNames.ValidateDnsLabel(secretName, nameof(secretName));
+
+        var stringData = new Dictionary<string, string>
+        {
+            [ProtocolConstants.TokenEnvironmentVariable] = authToken
+        };
+
+        if (!string.IsNullOrWhiteSpace(sessionBundleBase64))
+        {
+            stringData[ProtocolConstants.SessionBundleEnvironmentVariable] = sessionBundleBase64;
+        }
 
         return new V1Secret
         {
@@ -108,10 +119,7 @@ public static class KubernetesSandboxSpecBuilder
                     [SandboxResourceNames.RunIdLabel] = runId.ToString("D")
                 }
             },
-            StringData = new Dictionary<string, string>
-            {
-                [ProtocolConstants.TokenEnvironmentVariable] = authToken
-            }
+            StringData = stringData
         };
     }
 
@@ -176,6 +184,23 @@ public static class KubernetesSandboxSpecBuilder
                 }
             }
         };
+
+        if (!string.IsNullOrWhiteSpace(request.SessionBundleBase64))
+        {
+            envVars.Add(new V1EnvVar
+            {
+                Name = ProtocolConstants.SessionBundleEnvironmentVariable,
+                ValueFrom = new V1EnvVarSource
+                {
+                    SecretKeyRef = new V1SecretKeySelector
+                    {
+                        Name = secretName,
+                        Key = ProtocolConstants.SessionBundleEnvironmentVariable,
+                        Optional = true
+                    }
+                }
+            });
+        }
 
         if (!string.IsNullOrWhiteSpace(options.EgressCheckUrl))
         {
