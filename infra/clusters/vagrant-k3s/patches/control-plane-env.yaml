@@ -1,0 +1,19 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: control-plane
+  namespace: platform-control
+spec:
+  template:
+    spec:
+      containers:
+        - name: control-plane
+          env:
+            - name: Sandbox__StorageClassName
+              value: "local-path"
+            - name: Sandbox__BaseRunnerImage
+              value: "agents-platform/pod-runner-base:local"
+            - name: Sandbox__AgyRunnerImage
+              value: "agents-platform/pod-runner-agy:local"
+            - name: Sandbox__ImagePullPolicy
+              value: "IfNotPresent"
