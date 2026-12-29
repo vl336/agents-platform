@@ -49,15 +49,6 @@ public class AgentTaskConfiguration : IEntityTypeConfiguration<AgentTask>
         builder.Property(t => t.OptionsJson)
             .HasColumnType("jsonb");
 
-        builder.Property(t => t.ExternalProvider)
-            .HasMaxLength(32);
-
-        builder.Property(t => t.ExternalKey)
-            .HasMaxLength(256);
-
-        builder.Property(t => t.ExternalMetadataJson)
-            .HasColumnType("jsonb");
-
         builder.Property(t => t.CreatedAt)
             .HasDefaultValueSql("now()");
 
@@ -75,8 +66,5 @@ public class AgentTaskConfiguration : IEntityTypeConfiguration<AgentTask>
         builder.HasIndex(t => t.PvcName);
         builder.HasIndex(t => new { t.CreatedAt, t.Id }, "IX_AgentTasks_PendingQueue")
             .HasFilter("\"Status\" = 'Pending'");
-        builder.HasIndex(t => new { t.ExternalProvider, t.ExternalKey }, "IX_AgentTasks_ExternalSource")
-            .IsUnique()
-            .HasFilter("\"ExternalProvider\" IS NOT NULL AND \"ExternalKey\" IS NOT NULL");
     }
 }

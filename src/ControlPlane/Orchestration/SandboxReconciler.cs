@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using ControlPlane.Data;
 using ControlPlane.Data.Entities;
-using ControlPlane.Integrations;
 using ControlPlane.RunnerChannel;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
@@ -27,8 +26,7 @@ public sealed class SandboxReconciler(
     ILogger<SandboxReconciler> logger,
     TimeProvider? timeProvider = null,
     IRunnerTokenService? tokenService = null,
-    RunnerConnectionRegistry? connectionRegistry = null,
-    IIssueTrackerPublisher? issueTrackerPublisher = null)
+    RunnerConnectionRegistry? connectionRegistry = null)
 {
     private static readonly RunStatus[] TerminalStatuses =
         [RunStatus.Completed, RunStatus.Failed, RunStatus.Cancelled, RunStatus.TimedOut];
@@ -48,7 +46,6 @@ public sealed class SandboxReconciler(
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private readonly IRunnerTokenService? _tokenService = tokenService;
     private readonly RunnerConnectionRegistry? _connectionRegistry = connectionRegistry;
-    private readonly IIssueTrackerPublisher? _issueTrackerPublisher = issueTrackerPublisher;
     private readonly ConcurrentDictionary<Guid, DateTimeOffset> _cancellingObservedAt = new();
 
     public async Task<ReconcileSummary> ReconcileOnceAsync(CancellationToken cancellationToken = default)
@@ -99,11 +96,6 @@ public sealed class SandboxReconciler(
 
             _tokenService?.Revoke(run.Id);
             _connectionRegistry?.CloseRun(run.Id, abortActiveConnection: true);
-
-            if (_issueTrackerPublisher is not null)
-            {
-                await TryEnqueueIssueTrackerNotificationAsync(run, action, now, cancellationToken).ConfigureAwait(false);
-            }
 
             _logger.LogWarning(
                 "Reconciled run {RunId} (task {TaskId}) -> {Status} ({ErrorCode}): {ErrorMessage}",
@@ -216,49 +208,6 @@ public sealed class SandboxReconciler(
                 }
             },
             cancellationToken).ConfigureAwait(false);
-    }
-
-    private async Task TryEnqueueIssueTrackerNotificationAsync(
-        TaskRun run,
-        ReconcileAction action,
-        DateTimeOffset now,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-            var task = await db.AgentTasks
-                .AsNoTracking()
-                .FirstOrDefaultAsync(t => t.Id == run.TaskId, cancellationToken)
-                .ConfigureAwait(false);
-            if (task is null)
-            {
-                return;
-            }
-
-            var completedRun = new TaskRun
-            {
-                Id = run.Id,
-                TaskId = run.TaskId,
-                PodName = run.PodName,
-                PvcName = run.PvcName,
-                ProxyProfile = run.ProxyProfile,
-                HarnessType = run.HarnessType,
-                Status = action.TargetStatus,
-                Outcome = action.Outcome,
-                ErrorCode = action.ErrorCode,
-                ErrorMessage = action.ErrorMessage,
-                Summary = action.ErrorMessage,
-                StartedAt = run.StartedAt,
-                CompletedAt = now
-            };
-
-            _issueTrackerPublisher?.EnqueueRunCompleted(task, completedRun, lastAgentMessage: null);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _logger.LogWarning(ex, "Failed to enqueue issue tracker notification for reconciled run {RunId}.", run.Id);
-        }
     }
 
     private async Task<bool> TryCleanupRunAsync(Guid runId, string? podName, CancellationToken cancellationToken)

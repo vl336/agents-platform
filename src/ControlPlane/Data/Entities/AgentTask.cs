@@ -14,9 +14,6 @@ public class AgentTask
     public required string ProxyProfile { get; set; }
     public HarnessType HarnessType { get; set; } = HarnessType.Mock;
     public string? OptionsJson { get; set; }
-    public string? ExternalProvider { get; set; }
-    public string? ExternalKey { get; set; }
-    public string? ExternalMetadataJson { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
 
