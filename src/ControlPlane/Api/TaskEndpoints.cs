@@ -2,7 +2,6 @@ using System.Net;
 using System.Text.Json;
 using ControlPlane.Data;
 using ControlPlane.Data.Entities;
-using ControlPlane.Integrations.GoogleWorkspace;
 using ControlPlane.Orchestration;
 using ControlPlane.Services;
 using Microsoft.EntityFrameworkCore;
@@ -64,9 +63,7 @@ public static class TaskEndpoints
             "mock.fail",
             "agy.model",
             "agy.effort",
-            "agy.mode",
-            "google.docs.enabled",
-            "google.docs.documentId"
+            "agy.mode"
         ],
         StringComparer.Ordinal);
 
@@ -116,7 +113,6 @@ public static class TaskEndpoints
         IDbContextFactory<ControlPlaneDbContext> dbFactory,
         IHostEnvironment environment,
         IConfiguration configuration,
-        IServiceProvider services,
         CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(request.Title) ||
@@ -168,13 +164,6 @@ public static class TaskEndpoints
         if (!TryValidateOptions(request.Options, allowInsecureOptions, out var optionsError))
         {
             return Results.BadRequest(new { error = optionsError });
-        }
-
-        var googleWorkspaceTokenService = services.GetService<IGoogleWorkspaceTokenService>();
-        if (IsGoogleDocsRequested(request.Options) &&
-            (googleWorkspaceTokenService is null || !googleWorkspaceTokenService.IsConfigured))
-        {
-            return Results.BadRequest(new { error = "Google Workspace integration is not configured in ControlPlane." });
         }
 
         var proxyProfileName = string.IsNullOrWhiteSpace(request.ProxyProfile)
@@ -723,30 +712,6 @@ public static class TaskEndpoints
         return true;
     }
 
-    private static bool IsGoogleDocsRequested(Dictionary<string, string>? options)
-    {
-        if (options is null || options.Count == 0)
-        {
-            return false;
-        }
-
-        if (options.TryGetValue("google.docs.enabled", out var enabledVal))
-        {
-            if (string.Equals(enabledVal?.Trim(), "false", StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            if (string.Equals(enabledVal?.Trim(), "true", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-
-        return options.TryGetValue("google.docs.documentId", out var docId) &&
-               !string.IsNullOrWhiteSpace(docId);
-    }
-
     private static bool TryValidateAllowedOptionValue(string key, string? value, out string? error)
     {
         error = null;
@@ -777,26 +742,6 @@ public static class TaskEndpoints
                 if (!AllowedAgyModes.Contains(trimmed))
                 {
                     error = "Option 'agy.mode' must be one of: accept-edits, auto, plan.";
-                    return false;
-                }
-
-                return true;
-
-            case "google.docs.enabled":
-                if (!string.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(trimmed, "false", StringComparison.OrdinalIgnoreCase))
-                {
-                    error = "Option 'google.docs.enabled' must be 'true' or 'false'.";
-                    return false;
-                }
-
-                return true;
-
-            case "google.docs.documentId":
-                if (trimmed.Length < 4 || trimmed.Length > 128 ||
-                    trimmed.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '_' or '-')))
-                {
-                    error = "Option 'google.docs.documentId' must be 4-128 chars of [a-zA-Z0-9_-].";
                     return false;
                 }
 

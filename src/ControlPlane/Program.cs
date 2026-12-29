@@ -2,7 +2,6 @@ using ControlPlane.Api;
 using ControlPlane.Data;
 using ControlPlane.Extensions;
 using ControlPlane.Integrations.GitHub;
-using ControlPlane.Integrations.GoogleWorkspace;
 using ControlPlane.Orchestration;
 using ControlPlane.RunnerChannel;
 using Shared.Protocol;
@@ -14,7 +13,6 @@ builder.AddControlPlaneDatabase("agents-platform");
 builder.AddSandboxOrchestration();
 builder.AddRunnerChannel();
 builder.AddGitHubIntegration();
-builder.AddGoogleWorkspaceIntegration();
 
 builder.Services.ConfigureHttpJsonOptions(options => ProtocolJson.Configure(options.SerializerOptions));
 builder.Services.AddOpenApi();
@@ -82,7 +80,6 @@ app.UseAuthorization();
 app.MapDefaultEndpoints();
 app.MapControlPlaneApi();
 app.MapGitHubWebhooks();
-app.MapGoogleWorkspaceEndpoints();
 app.MapHub<RunnerHub>(ProtocolConstants.RunnerHubPath);
 
 if (app.Environment.IsDevelopment())

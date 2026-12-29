@@ -10,8 +10,6 @@ public static class ProtocolConstants
     public const string TokenEnvironmentVariable = "RUNNER_AUTH_TOKEN";
     public const string SessionBundleEnvironmentVariable = "HARNESS_SESSION_BUNDLE";
     public const string GitHubTokenEnvironmentVariable = "GH_TOKEN";
-    public const string GoogleWorkspaceConfigEnvironmentVariable = "GOOGLE_WORKSPACE_CONFIG";
-    public const string GoogleWorkspaceAccessTokenEnvironmentVariable = "GOOGLE_WORKSPACE_ACCESS_TOKEN";
     public const string AuthorizationScheme = "Bearer";
 
     public const int DefaultTokenTtlSeconds = 900;

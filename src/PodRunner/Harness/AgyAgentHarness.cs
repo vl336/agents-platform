@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
-using PodRunner.Integrations;
 using PodRunner.Security;
 using Shared.Protocol;
 
@@ -86,7 +85,7 @@ public sealed partial class AgyAgentHarness(
         var baselineSessionBundle = authResult.CapturedSessionBundleBase64 ?? context.InitialSessionBundleBase64;
 
         // 2. Build non-interactive streaming agy command.
-        var arguments = new List<string>(BuildArguments(context.Command.Options));
+        var arguments = BuildArguments(context.Command.Options);
         var env = new Dictionary<string, string>(context.ProxyEnvironment, StringComparer.Ordinal)
         {
             ["HOME"] = homeDirectory,
@@ -97,43 +96,25 @@ public sealed partial class AgyAgentHarness(
             ["NO_COLOR"] = "1"
         };
 
-        string? mcpSettingsPath = null;
-        try
+        var startInfo = ChildProcessEnvironment.CreateStartInfo(
+            _options.Executable,
+            arguments,
+            context.WorkspaceDirectory,
+            env);
+        startInfo.RedirectStandardInput = true;
+        startInfo.RedirectStandardOutput = true;
+        startInfo.RedirectStandardError = true;
+
+        await context.Events.LogAsync(
+            RunLogLevel.Info,
+            $"Starting agy CLI in workspace '{context.WorkspaceDirectory}'.",
+            cancellationToken).ConfigureAwait(false);
+
+        using var process = new Process { StartInfo = startInfo };
+        if (!process.Start())
         {
-            var googleWorkspaceConfig = GoogleWorkspacePodRuntime.TryParse(context.GoogleWorkspaceConfigJson);
-            if (googleWorkspaceConfig is not null)
-            {
-                env[ProtocolConstants.GoogleWorkspaceAccessTokenEnvironmentVariable] = googleWorkspaceConfig.AccessToken;
-                env["GOOGLE_DOCS_API_BASE_URL"] = googleWorkspaceConfig.DocsApiBaseUrl;
-                env["GOOGLE_DRIVE_API_BASE_URL"] = googleWorkspaceConfig.DriveApiBaseUrl;
-
-                mcpSettingsPath = GoogleWorkspacePodRuntime.WriteMcpSettingsFile(homeDirectory, googleWorkspaceConfig);
-                if (!string.IsNullOrWhiteSpace(mcpSettingsPath))
-                {
-                    arguments.Add("--settings");
-                    arguments.Add(mcpSettingsPath);
-                }
-            }
-
-            var startInfo = ChildProcessEnvironment.CreateStartInfo(
-                _options.Executable,
-                arguments,
-                context.WorkspaceDirectory,
-                env);
-            startInfo.RedirectStandardInput = true;
-            startInfo.RedirectStandardOutput = true;
-            startInfo.RedirectStandardError = true;
-
-            await context.Events.LogAsync(
-                RunLogLevel.Info,
-                $"Starting agy CLI in workspace '{context.WorkspaceDirectory}'.",
-                cancellationToken).ConfigureAwait(false);
-
-            using var process = new Process { StartInfo = startInfo };
-            if (!process.Start())
-            {
-                throw new InvalidOperationException($"Failed to start '{_options.Executable}'.");
-            }
+            throw new InvalidOperationException($"Failed to start '{_options.Executable}'.");
+        }
 
         var stdinGate = new SemaphoreSlim(1, 1);
         var stdinClosed = false;
@@ -285,14 +266,6 @@ public sealed partial class AgyAgentHarness(
         return new HarnessResult(
             RunOutcome.Completed,
             Summary: string.IsNullOrWhiteSpace(lastFinalSummary) ? "Agy task completed." : lastFinalSummary);
-        }
-        finally
-        {
-            if (!string.IsNullOrWhiteSpace(mcpSettingsPath))
-            {
-                try { File.Delete(mcpSettingsPath); } catch { }
-            }
-        }
     }
 
     internal static IReadOnlyList<string> BuildArguments(IReadOnlyDictionary<string, string>? options)
