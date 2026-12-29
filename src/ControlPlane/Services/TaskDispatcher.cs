@@ -46,7 +46,7 @@ public sealed class TaskDispatcher(
     ISessionStateProtector sessionStateProtector,
     IOptions<TaskDispatcherOptions> optionsAccessor,
     ILogger<TaskDispatcher> logger,
-    GitHubSandboxTokenProvider? gitHubTokenProvider = null)
+    GitHubSandboxTokenProvider gitHubTokenProvider)
 {
     private readonly TaskDispatcherOptions _options = optionsAccessor.Value;
 
@@ -144,7 +144,7 @@ public sealed class TaskDispatcher(
                 .ConfigureAwait(false);
 
             var authToken = tokenService.IssueToken(run.Id, task.Id, expectedPodName);
-            var scopedGitHubToken = gitHubTokenProvider?.ResolveTokenForRepository(task.RepositoryUrl);
+            var scopedGitHubToken = gitHubTokenProvider.ResolveTokenForRepository(task.RepositoryUrl);
 
             var started = await sandboxOrchestrator.StartSandboxAsync(
                 new StartSandboxRequest(

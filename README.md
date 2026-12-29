@@ -198,3 +198,12 @@ kubectl --context agents-platform exec -n agent-sandboxes dns-test -- sh -c 'nsl
 # Очистка
 kubectl --context agents-platform delete pod net-test dns-test -n agent-sandboxes --ignore-not-found
 ```
+
+## Проброс GitHub-токена в песочницу (`GH_TOKEN`)
+
+Для клонирования приватных репозиториев и работы `gh` CLI внутри пода `ControlPlane` может передавать scoped-токен через per-run Kubernetes `Secret` как `GH_TOKEN`:
+
+- В JSON-конфиге (`Integrations:GitHub`): `RepositorySandboxTokens` (ключ `owner/repo`) или `DefaultSandboxToken` + `AllowedRepositories`.
+- В Kubernetes (где `/` запрещён в ключах Secret/ConfigMap): задайте `GITHUB_SANDBOX_TOKEN` и список `Integrations__GitHub__AllowedRepositories__0=owner/repo`.
+
+Токен не записывается в `.git/config` на PVC — `PodRunner` подключает эфемерный `!gh auth git-credential` для `github.com` и маскирует значение в логах.

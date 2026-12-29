@@ -766,17 +766,15 @@ public sealed partial class GitWorkspacePreparer(
         // without persisting any token in .git/config or passing it on the command line.
         var ghToken = Environment.GetEnvironmentVariable(ProtocolConstants.GitHubTokenEnvironmentVariable);
         if (!string.IsNullOrWhiteSpace(ghToken) &&
-            (string.Equals(repoUri.Host, "github.com", StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(repoUri.Host, "www.github.com", StringComparison.OrdinalIgnoreCase)) &&
+            string.Equals(repoUri.Host, "github.com", StringComparison.OrdinalIgnoreCase) &&
             IsExecutableOnPath("gh"))
         {
-            var host = repoUri.Host.ToLowerInvariant();
             args.Add("-c");
             args.Add("credential.helper=");
             args.Add("-c");
-            args.Add($"credential.https://{host}.helper=");
+            args.Add("credential.https://github.com.helper=");
             args.Add("-c");
-            args.Add($"credential.https://{host}.helper=!gh auth git-credential");
+            args.Add("credential.https://github.com.helper=!gh auth git-credential");
         }
 
         return args;

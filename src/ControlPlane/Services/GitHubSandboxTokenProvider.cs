@@ -14,6 +14,8 @@ public sealed class GitHubSandboxTokenOptions
 
     /// <summary>
     /// Per-repository least-privilege sandbox tokens (key: "owner/repo", value: fine-grained PAT or GitHub App token).
+    /// Note: Kubernetes Secret/ConfigMap keys forbid '/', so in Kubernetes prefer
+    /// <see cref="AllowedRepositories"/> + <c>GITHUB_SANDBOX_TOKEN</c> (or JSON configuration).
     /// </summary>
     public Dictionary<string, string> RepositorySandboxTokens { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 

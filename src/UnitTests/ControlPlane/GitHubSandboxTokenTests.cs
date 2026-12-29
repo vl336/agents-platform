@@ -1,6 +1,7 @@
 using ControlPlane.Orchestration;
 using ControlPlane.Services;
 using Microsoft.Extensions.Options;
+using PodRunner.Harness;
 using Shared.Protocol;
 
 namespace UnitTests.ControlPlane;
@@ -88,5 +89,15 @@ public sealed class GitHubSandboxTokenTests
         Assert.DoesNotContain(
             podWithoutToken.Spec.Containers[0].Env,
             e => e.Name == ProtocolConstants.GitHubTokenEnvironmentVariable);
+    }
+
+    [Theory]
+    [InlineData("error: gh auth failed with ghp_1234567890abcdefghijKLMN", "ghp_1234567890abcdefghijKLMN")]
+    [InlineData("token github_pat_11ABCDEFG_0123456789abcdef rejected", "github_pat_11ABCDEFG_0123456789abcdef")]
+    public void AgyAuthErrorClassifier_RedactSecrets_MasksGitHubTokens(string raw, string secret)
+    {
+        var redacted = AgyAuthErrorClassifier.RedactSecrets(raw);
+        Assert.DoesNotContain(secret, redacted, StringComparison.Ordinal);
+        Assert.Contains("[REDACTED]", redacted, StringComparison.Ordinal);
     }
 }
