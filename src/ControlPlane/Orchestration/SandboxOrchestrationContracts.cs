@@ -29,6 +29,17 @@ public sealed class SandboxOrchestrationOptions
 
     public int? EgressCheckTimeoutSeconds { get; set; }
 
+    /// <summary>
+    /// Optional ConfigMap name containing a custom CA certificate mounted into sandbox pods
+    /// (used for hermetic E2E/test proxies; unset in production).
+    /// </summary>
+    public string? CustomCaConfigMapName { get; set; }
+
+    /// <summary>
+    /// File/key name inside <see cref="CustomCaConfigMapName"/>. Defaults to <c>ca.crt</c>.
+    /// </summary>
+    public string CustomCaCertKey { get; set; } = "ca.crt";
+
     public string PvcSize { get; set; } = "2Gi";
 
     public string? StorageClassName { get; set; }

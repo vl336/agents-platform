@@ -30,6 +30,8 @@
   <ItemGroup>
     <InternalsVisibleTo Include="UnitTests" />
     <InternalsVisibleTo Include="IntegrationTests" />
+    <InternalsVisibleTo Include="TestSupport" />
+    <InternalsVisibleTo Include="E2ETests" />
   </ItemGroup>
 
 </Project>
