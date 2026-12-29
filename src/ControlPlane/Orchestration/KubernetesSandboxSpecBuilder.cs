@@ -221,6 +221,76 @@ public static class KubernetesSandboxSpecBuilder
             });
         }
 
+        var volumeMounts = new List<V1VolumeMount>
+        {
+            new() { Name = "workspace", MountPath = "/workspace" },
+            new() { Name = "tmp", MountPath = "/tmp" },
+            new() { Name = "home", MountPath = "/home/agent" }
+        };
+
+        var volumes = new List<V1Volume>
+        {
+            new()
+            {
+                Name = "workspace",
+                PersistentVolumeClaim = new V1PersistentVolumeClaimVolumeSource
+                {
+                    ClaimName = pvcName
+                }
+            },
+            new()
+            {
+                Name = "tmp",
+                EmptyDir = new V1EmptyDirVolumeSource
+                {
+                    SizeLimit = new ResourceQuantity(options.TmpSizeLimit)
+                }
+            },
+            new()
+            {
+                Name = "home",
+                EmptyDir = new V1EmptyDirVolumeSource
+                {
+                    SizeLimit = new ResourceQuantity(options.HomeSizeLimit)
+                }
+            }
+        };
+
+        if (!string.IsNullOrWhiteSpace(options.CustomCaConfigMapName))
+        {
+            var caKey = string.IsNullOrWhiteSpace(options.CustomCaCertKey)
+                ? "ca.crt"
+                : options.CustomCaCertKey.Trim();
+            const string caMountDir = "/etc/ssl/custom";
+            var caFilePath = $"{caMountDir}/{caKey}";
+
+            volumes.Add(new V1Volume
+            {
+                Name = "custom-ca",
+                ConfigMap = new V1ConfigMapVolumeSource
+                {
+                    Name = options.CustomCaConfigMapName.Trim(),
+                    Items =
+                    [
+                        new V1KeyToPath { Key = caKey, Path = caKey }
+                    ]
+                }
+            });
+
+            volumeMounts.Add(new V1VolumeMount
+            {
+                Name = "custom-ca",
+                MountPath = caMountDir,
+                ReadOnlyProperty = true
+            });
+
+            envVars.Add(new V1EnvVar
+            {
+                Name = "SSL_CERT_FILE",
+                Value = caFilePath
+            });
+        }
+
         return new V1Pod
         {
             ApiVersion = "v1",
@@ -291,41 +361,10 @@ public static class KubernetesSandboxSpecBuilder
                             }
                         },
                         Env = envVars,
-                        VolumeMounts =
-                        [
-                            new V1VolumeMount { Name = "workspace", MountPath = "/workspace" },
-                            new V1VolumeMount { Name = "tmp", MountPath = "/tmp" },
-                            new V1VolumeMount { Name = "home", MountPath = "/home/agent" }
-                        ]
+                        VolumeMounts = volumeMounts
                     }
                 ],
-                Volumes =
-                [
-                    new V1Volume
-                    {
-                        Name = "workspace",
-                        PersistentVolumeClaim = new V1PersistentVolumeClaimVolumeSource
-                        {
-                            ClaimName = pvcName
-                        }
-                    },
-                    new V1Volume
-                    {
-                        Name = "tmp",
-                        EmptyDir = new V1EmptyDirVolumeSource
-                        {
-                            SizeLimit = new ResourceQuantity(options.TmpSizeLimit)
-                        }
-                    },
-                    new V1Volume
-                    {
-                        Name = "home",
-                        EmptyDir = new V1EmptyDirVolumeSource
-                        {
-                            SizeLimit = new ResourceQuantity(options.HomeSizeLimit)
-                        }
-                    }
-                ]
+                Volumes = volumes
             }
         };
     }
