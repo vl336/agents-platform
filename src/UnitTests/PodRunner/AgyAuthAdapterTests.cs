@@ -24,12 +24,11 @@ public sealed class AgyAuthAdapterTests : IDisposable
     }
 
     [Fact]
-    public async Task EnsureAuthenticatedAsync_InteractiveLogin_SendsUrl_SubmitsCode_AndCapturesReusableSession()
+    public async Task EnsureAuthenticatedAsync_InteractiveLogin_SendsUrl_SubmitsCode_AndReusesLocalHomeSession()
     {
         var fakeAgy = CreateFakeAgyExecutable();
         var workspace = Directory.CreateDirectory(Path.Combine(_tempRoot, "ws")).FullName;
         var home1 = Path.Combine(_tempRoot, "home-1");
-        var home2 = Path.Combine(_tempRoot, "home-2");
 
         var authHandler = new StubAuthHandler("VALID-CODE-42");
         var eventSink = new RecordingEventSink();
@@ -149,6 +148,96 @@ public sealed class AgyAuthAdapterTests : IDisposable
         Assert.Empty(authHandler.Requests);
     }
 
+    [Fact]
+    public async Task EnsureAuthenticatedAsync_StatusTimeout_ReturnsAuthStatusTimeoutWithoutInteractiveLogin()
+    {
+        var slowStatusAgy = CreateCustomStatusAgyExecutable(
+            windowsStatusBody: "ping -n 30 127.0.0.1 >nul\r\nexit /b 1",
+            unixStatusBody: "sleep 30\nexit 1");
+        var workspace = Directory.CreateDirectory(Path.Combine(_tempRoot, "ws-status-timeout")).FullName;
+        var home = Path.Combine(_tempRoot, "home-status-timeout");
+
+        var authHandler = new StubAuthHandler("SHOULD-NOT-BE-CALLED");
+        var eventSink = new RecordingEventSink();
+        var adapter = new AgyAuthAdapter(
+            NullLogger<AgyAuthAdapter>.Instance,
+            new AgyAuthOptions
+            {
+                Executable = slowStatusAgy,
+                StatusTimeout = TimeSpan.FromMilliseconds(350)
+            });
+
+        using var guardCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var result = await adapter.EnsureAuthenticatedAsync(
+            new AgyAuthContext(
+                WorkspaceDirectory: workspace,
+                HomeDirectory: home,
+                ProxyEnvironment: new Dictionary<string, string>(),
+                AuthHandler: authHandler,
+                Events: eventSink),
+            guardCts.Token);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal("AUTH_STATUS_TIMEOUT", result.ErrorCode);
+        Assert.Empty(authHandler.Requests);
+    }
+
+    [Fact]
+    public async Task EnsureAuthenticatedAsync_StatusQuotaExceeded_ReturnsQuotaExceededWithoutInteractiveLogin()
+    {
+        var quotaStatusAgy = CreateCustomStatusAgyExecutable(
+            windowsStatusBody: "echo Error 429 RESOURCE_EXHAUSTED quota exceeded 1>&2\r\nexit /b 1",
+            unixStatusBody: "echo \"Error 429 RESOURCE_EXHAUSTED quota exceeded\" >&2\nexit 1");
+        var workspace = Directory.CreateDirectory(Path.Combine(_tempRoot, "ws-status-quota")).FullName;
+        var home = Path.Combine(_tempRoot, "home-status-quota");
+
+        var authHandler = new StubAuthHandler("SHOULD-NOT-BE-CALLED");
+        var eventSink = new RecordingEventSink();
+        var adapter = new AgyAuthAdapter(
+            NullLogger<AgyAuthAdapter>.Instance,
+            new AgyAuthOptions { Executable = quotaStatusAgy });
+
+        var result = await adapter.EnsureAuthenticatedAsync(
+            new AgyAuthContext(
+                WorkspaceDirectory: workspace,
+                HomeDirectory: home,
+                ProxyEnvironment: new Dictionary<string, string>(),
+                AuthHandler: authHandler,
+                Events: eventSink));
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(ProtocolErrorCodes.QuotaExceeded, result.ErrorCode);
+        Assert.Empty(authHandler.Requests);
+    }
+
+    private string CreateCustomStatusAgyExecutable(string windowsStatusBody, string unixStatusBody)
+    {
+        Directory.CreateDirectory(_tempRoot);
+        var id = Guid.NewGuid().ToString("N");
+
+        if (OperatingSystem.IsWindows())
+        {
+            var scriptPath = Path.Combine(_tempRoot, $"custom-status-{id}.cmd");
+            File.WriteAllText(
+                scriptPath,
+                $"@echo off\r\nif \"%~1\"==\"login\" if \"%~2\"==\"--status\" (\r\n{windowsStatusBody}\r\n)\r\necho UNEXPECTED_LOGIN 1>&2\r\nexit /b 2\r\n");
+            return scriptPath;
+        }
+        else
+        {
+            var scriptPath = Path.Combine(_tempRoot, $"custom-status-{id}.sh");
+            File.WriteAllText(
+                scriptPath,
+                $"#!/usr/bin/env sh\nset -eu\nif [ \"${{1:-}}\" = \"login\" ] && [ \"${{2:-}}\" = \"--status\" ]; then\n{unixStatusBody}\nfi\necho \"UNEXPECTED_LOGIN\" >&2\nexit 2\n");
+            File.SetUnixFileMode(
+                scriptPath,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+            return scriptPath;
+        }
+    }
+
     private string CreateHangingAgyExecutable()
     {
         Directory.CreateDirectory(_tempRoot);
@@ -206,10 +295,6 @@ public sealed class AgyAuthAdapterTests : IDisposable
                 "  echo SECURITY_LEAK: RUNNER_AUTH_TOKEN present 1>&2",
                 "  exit /b 99",
                 ")",
-                "if not \"%HARNESS_SESSION_BUNDLE%\"==\"\" (",
-                "  echo SECURITY_LEAK: HARNESS_SESSION_BUNDLE present 1>&2",
-                "  exit /b 98",
-                ")",
                 "set \"SESSION_FILE=%HOME%\\.gemini\\antigravity-cli\\session.txt\"",
                 "if \"%~1\"==\"login\" if \"%~2\"==\"--status\" goto :status",
                 "if \"%~1\"==\"login\" if \"%~2\"==\"--no-browser\" goto :login",
@@ -252,7 +337,7 @@ public sealed class AgyAuthAdapterTests : IDisposable
             const string sh = """
                 #!/usr/bin/env sh
                 set -eu
-                if [ -n "${RUNNER_AUTH_TOKEN:-}" ] || [ -n "${HARNESS_SESSION_BUNDLE:-}" ]; then
+                if [ -n "${RUNNER_AUTH_TOKEN:-}" ]; then
                   echo "SECURITY_LEAK: forbidden env var present" >&2
                   exit 99
                 fi

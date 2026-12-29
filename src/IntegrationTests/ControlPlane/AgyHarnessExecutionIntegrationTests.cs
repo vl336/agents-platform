@@ -110,6 +110,60 @@ public sealed class AgyHarnessExecutionIntegrationTests(PostgresContainerFixture
         Assert.Contains(taskMessages, m => m.Content.Contains("existingLines=1", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task InteractiveAuth_OnEmptyHome_SendsAuthUrl_ReceivesCode_AndCompletesTask()
+    {
+        var connString = await postgres.CreateDatabaseAsync();
+        await using var host = await TestControlPlaneHost.StartAsync(connString);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        using var http = new HttpClient { BaseAddress = host.BaseUri };
+
+        var fakeAgy = CreateFakeAgyExecutable("workspace");
+        var emptyHomeDir = Directory.CreateDirectory(Path.Combine(_tempRoot, "home-empty")).FullName;
+        var workspaceDir = Directory.CreateDirectory(Path.Combine(_tempRoot, "pvc-interactive")).FullName;
+
+        var taskId = await CreateAgyTaskAsync(http, "Interactive Auth MVP Task", "Hello after login", cts.Token);
+        var run = await host.Dispatcher.DispatchOnceAsync(cts.Token);
+        Assert.NotNull(run);
+
+        var podTask = ExecuteAgyPodAsync(host.BaseUri, run!, fakeAgy, workspaceDir, emptyHomeDir, cts.Token);
+
+        // Wait until ControlPlane records the AuthRequiredEvent emitted by `agy login --no-browser`.
+        Guid authRequestId = Guid.Empty;
+        string? authUrl = null;
+        while (authRequestId == Guid.Empty)
+        {
+            await using var db = await host.DbFactory.CreateDbContextAsync(cts.Token);
+            var authMsg = await db.TaskMessages
+                .AsNoTracking()
+                .Where(m => m.TaskId == taskId && m.Kind == TaskMessageKind.AuthRequest)
+                .FirstOrDefaultAsync(cts.Token);
+
+            if (authMsg is not null)
+            {
+                authUrl = authMsg.Content;
+                using var meta = JsonDocument.Parse(authMsg.MetadataJson!);
+                authRequestId = meta.RootElement.GetProperty("requestId").GetGuid();
+                break;
+            }
+
+            await Task.Delay(100, cts.Token);
+        }
+
+        Assert.StartsWith("https://accounts.google.com/o/oauth2/auth", authUrl, StringComparison.Ordinal);
+
+        // Operator submits the auth code via ControlPlane REST API.
+        var codeResp = await http.PostAsJsonAsync(
+            $"/api/tasks/{taskId}/auth-code",
+            new SubmitAuthCodeRequest(authRequestId, "VALID-CODE-42"),
+            cts.Token);
+        codeResp.EnsureSuccessStatusCode();
+
+        var outcome = await podTask;
+        Assert.Equal(RunOutcome.Completed, outcome);
+        Assert.True(File.Exists(Path.Combine(workspaceDir, "agy-work.log")));
+    }
+
     private string SeedValidHome(string name)
     {
         var homeDir = Path.Combine(_tempRoot, name);
@@ -224,6 +278,18 @@ public sealed class AgyHarnessExecutionIntegrationTests(PostgresContainerFixture
                     if (Test-Path $sessionFile) { exit 0 }
                     exit 1
                   }
+                  if ($args.Count -ge 2 -and $args[0] -eq 'login' -and $args[1] -eq '--no-browser') {
+                    [Console]::Out.WriteLine('Open this URL: https://accounts.google.com/o/oauth2/auth?client_id=test')
+                    [Console]::Out.Flush()
+                    $code = [Console]::In.ReadLine()
+                    if ($code -eq 'VALID-CODE-42') {
+                      $dir = Join-Path $env:HOME '.gemini\antigravity-cli'
+                      New-Item -ItemType Directory -Force -Path $dir | Out-Null
+                      Set-Content -Path (Join-Path $dir 'session.txt') -Value 'VALID'
+                      exit 0
+                    }
+                    exit 1
+                  }
                   while (($line = [Console]::In.ReadLine()) -ne $null) {
                     if ([string]::IsNullOrWhiteSpace($line)) { continue }
                     $obj = $line | ConvertFrom-Json
@@ -260,6 +326,16 @@ public sealed class AgyHarnessExecutionIntegrationTests(PostgresContainerFixture
                   #!/usr/bin/env sh
                   if [ "${1:-}" = "login" ] && [ "${2:-}" = "--status" ]; then
                     [ -f "$HOME/.gemini/antigravity-cli/session.txt" ] && exit 0 || exit 1
+                  fi
+                  if [ "${1:-}" = "login" ] && [ "${2:-}" = "--no-browser" ]; then
+                    echo "Open this URL: https://accounts.google.com/o/oauth2/auth?client_id=test"
+                    IFS= read -r code
+                    if [ "$code" = "VALID-CODE-42" ]; then
+                      mkdir -p "$HOME/.gemini/antigravity-cli"
+                      echo "VALID" > "$HOME/.gemini/antigravity-cli/session.txt"
+                      exit 0
+                    fi
+                    exit 1
                   fi
                   while IFS= read -r line; do
                     [ -z "$line" ] && continue

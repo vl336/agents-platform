@@ -47,10 +47,9 @@ public interface IAgyAuthAdapter
 }
 
 /// <summary>
-/// Manages Antigravity CLI (<c>agy</c>) session restoration, interactive browser-less login
+/// Manages Antigravity CLI (<c>agy</c>) status checks and interactive browser-less login
 /// (<c>agy login --no-browser</c> URL -> code via <see cref="IInteractiveAuthHandler"/>),
-/// session capture back to ControlPlane, and zero-retry fail-fast <see cref="ProtocolErrorCodes.NeedsReauth"/>
-/// on invalid/expired credentials.
+/// failing fast on timeouts, quota limits (429), and invalid credentials.
 /// </summary>
 public sealed partial class AgyAuthAdapter(
     ILogger<AgyAuthAdapter> logger,
@@ -82,6 +81,24 @@ public sealed partial class AgyAuthAdapter(
                 "Existing agy session is already active.",
                 cancellationToken).ConfigureAwait(false);
             return AgyAuthResult.Ok(reusedExistingSession: true);
+        }
+
+        if (statusCheck.ExitCode == -1)
+        {
+            var reason = AgyAuthErrorClassifier.SanitizeErrorMessage(
+                statusCheck.CombinedOutput,
+                "Timed out waiting for 'agy login --status'.");
+            _logger.LogWarning("Timed out running 'agy login --status'; failing fast with AUTH_STATUS_TIMEOUT.");
+            return AgyAuthResult.Failure("AUTH_STATUS_TIMEOUT", reason);
+        }
+
+        if (AgyAuthErrorClassifier.Classify(statusCheck.CombinedOutput) == AgyErrorKind.QuotaExceeded)
+        {
+            var reason = AgyAuthErrorClassifier.SanitizeErrorMessage(
+                statusCheck.CombinedOutput,
+                "agy login --status hit quota limit (429).");
+            _logger.LogWarning("agy login --status hit quota limit (429); failing fast with QUOTA_EXCEEDED.");
+            return AgyAuthResult.Failure(ProtocolErrorCodes.QuotaExceeded, reason);
         }
 
         // Step 2: Run interactive `agy login --no-browser` once (0 retries).

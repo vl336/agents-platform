@@ -55,7 +55,7 @@ public sealed partial class AgyAgentHarness(
               ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
             : context.HomeDirectory;
 
-        // 1. Ensure agy is authenticated (restores stored session or performs interactive URL -> code login).
+        // 1. Ensure agy is authenticated (checks local status or performs interactive URL -> code login).
         var authResult = await _authAdapter.EnsureAuthenticatedAsync(
             new AgyAuthContext(
                 WorkspaceDirectory: context.WorkspaceDirectory,
