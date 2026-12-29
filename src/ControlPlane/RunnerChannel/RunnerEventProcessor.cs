@@ -2,7 +2,6 @@ using System.Text;
 using System.Text.Json;
 using ControlPlane.Data;
 using ControlPlane.Data.Entities;
-using ControlPlane.Integrations;
 using ControlPlane.Orchestration;
 using ControlPlane.Services;
 using Microsoft.AspNetCore.SignalR;
@@ -24,8 +23,7 @@ public sealed class RunnerEventProcessor(
     ISandboxOrchestrator sandboxOrchestrator,
     ISessionStateProtector sessionStateProtector,
     ILogger<RunnerEventProcessor> logger,
-    TimeProvider? timeProvider = null,
-    IIssueTrackerPublisher? issueTrackerPublisher = null)
+    TimeProvider? timeProvider = null)
 {
     private static readonly JsonSerializerOptions MetadataJsonOptions = CreateMetadataJsonOptions();
     private static readonly TimeSpan DefaultQuotaCooldown = TimeSpan.FromMinutes(15);
@@ -127,10 +125,6 @@ public sealed class RunnerEventProcessor(
         StartTaskCommand? startTaskToSend = null;
         string? podNameToCleanup = null;
         var markTerminal = false;
-        AgentTask? taskSnapshotForPublish = null;
-        TaskRun? runSnapshotForPublish = null;
-        string? lastAgentMessageForPublish = null;
-        AuthRequiredEvent? authRequiredForPublish = null;
 
         var ack = await strategy.ExecuteAsync(
             async ct =>
@@ -138,10 +132,6 @@ public sealed class RunnerEventProcessor(
                 startTaskToSend = null;
                 podNameToCleanup = null;
                 markTerminal = false;
-                taskSnapshotForPublish = null;
-                runSnapshotForPublish = null;
-                lastAgentMessageForPublish = null;
-                authRequiredForPublish = null;
 
                 await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
                 await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
@@ -267,32 +257,10 @@ public sealed class RunnerEventProcessor(
                         }
                     }
 
-                    if (evt is AuthRequiredEvent authReqEvt &&
-                        task is not null &&
-                        !string.IsNullOrWhiteSpace(task.ExternalProvider))
-                    {
-                        taskSnapshotForPublish = task;
-                        authRequiredForPublish = authReqEvt;
-                    }
-
                     if (evt is RunCompletedEvent completedEvt)
                     {
                         markTerminal = true;
                         podNameToCleanup = run.PodName;
-
-                        if (task is not null && !string.IsNullOrWhiteSpace(task.ExternalProvider))
-                        {
-                            taskSnapshotForPublish = task;
-                            runSnapshotForPublish = run;
-                            lastAgentMessageForPublish = await db.TaskMessages
-                                .AsNoTracking()
-                                .Where(m => m.RunId == run.Id && m.Kind == TaskMessageKind.AgentMessage)
-                                .OrderByDescending(m => m.Sequence)
-                                .ThenByDescending(m => m.CreatedAt)
-                                .Select(m => m.Content)
-                                .FirstOrDefaultAsync(ct)
-                                .ConfigureAwait(false);
-                        }
 
                         if (run.HarnessProfileId.HasValue)
                         {
@@ -377,13 +345,6 @@ public sealed class RunnerEventProcessor(
                 await connectionRegistry.EnqueueAndSendAsync(claims.RunId, startTaskToSend, cancellationToken).ConfigureAwait(false);
             }
 
-            if (issueTrackerPublisher is not null &&
-                taskSnapshotForPublish is not null &&
-                authRequiredForPublish is not null)
-            {
-                issueTrackerPublisher.EnqueueAuthRequired(taskSnapshotForPublish, authRequiredForPublish);
-            }
-
             if (markTerminal)
             {
                 tokenService.MarkTerminal(claims.RunId);
@@ -396,16 +357,6 @@ public sealed class RunnerEventProcessor(
                 catch (Exception ex)
                 {
                     logger.LogWarning(ex, "Post-completion cleanup failed for run {RunId}; reconciler will retry.", claims.RunId);
-                }
-
-                if (issueTrackerPublisher is not null &&
-                    taskSnapshotForPublish is not null &&
-                    runSnapshotForPublish is not null)
-                {
-                    issueTrackerPublisher.EnqueueRunCompleted(
-                        taskSnapshotForPublish,
-                        runSnapshotForPublish,
-                        lastAgentMessageForPublish);
                 }
             }
         }

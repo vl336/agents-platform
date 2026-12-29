@@ -44,7 +44,6 @@ public sealed class KubernetesSandboxOrchestrator(
             request.RunId,
             request.AuthToken,
             request.SessionBundleBase64,
-            request.GitHubToken,
             cancellationToken).ConfigureAwait(false);
 
         try
@@ -232,7 +231,6 @@ public sealed class KubernetesSandboxOrchestrator(
         Guid runId,
         string authToken,
         string? sessionBundleBase64,
-        string? gitHubToken,
         CancellationToken cancellationToken)
     {
         var secret = KubernetesSandboxSpecBuilder.BuildRunSecret(
@@ -241,8 +239,7 @@ public sealed class KubernetesSandboxOrchestrator(
             runId,
             authToken,
             _options,
-            sessionBundleBase64,
-            gitHubToken);
+            sessionBundleBase64);
 
         try
         {

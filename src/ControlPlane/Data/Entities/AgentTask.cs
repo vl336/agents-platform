@@ -15,9 +15,6 @@ public class AgentTask
     public HarnessType HarnessType { get; set; } = HarnessType.Mock;
     public Guid? HarnessProfileId { get; set; }
     public string? OptionsJson { get; set; }
-    public string? ExternalProvider { get; set; }
-    public string? ExternalKey { get; set; }
-    public string? ExternalMetadataJson { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
 
