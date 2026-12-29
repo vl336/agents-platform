@@ -325,41 +325,6 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
         return Task.CompletedTask;
     }
 
-    public async Task SendSessionStateAsync(
-        string sessionBundleBase64,
-        CancellationToken cancellationToken = default)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        ArgumentException.ThrowIfNullOrWhiteSpace(sessionBundleBase64);
-
-        if (Encoding.UTF8.GetByteCount(sessionBundleBase64) > ProtocolConstants.MaxSessionBundleBytes)
-        {
-            throw new ArgumentException(
-                $"Session bundle exceeds MaxSessionBundleBytes ({ProtocolConstants.MaxSessionBundleBytes} bytes).",
-                nameof(sessionBundleBase64));
-        }
-
-        var ackTcs = new TaskCompletionSource<EventAck>(TaskCreationOptions.RunContinuationsAsynchronously);
-        EnqueueEventLocked(
-            seq => new SessionStateUpdatedEvent(
-                EventId: Guid.NewGuid(),
-                RunId: _options.RunId,
-                Sequence: seq,
-                Timestamp: _timeProvider.GetUtcNow(),
-                SessionBundleBase64: sessionBundleBase64),
-            ackTcs);
-
-        SignalFlush();
-
-        var ack = await ackTcs.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
-        if (!ack.Accepted)
-        {
-            throw new RunnerProtocolException(
-                ack.RejectCode ?? EventRejectCode.None,
-                ack.ErrorMessage ?? $"SessionStateUpdatedEvent rejected with code {ack.RejectCode}.");
-        }
-    }
-
     public async Task SendCompletedAsync(
         RunOutcome outcome,
         string? summary = null,
@@ -1040,7 +1005,6 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
         AgentMessageEvent e => e with { Sequence = sequence },
         AuthRequiredEvent e => e with { Sequence = sequence },
         UserInputRequiredEvent e => e with { Sequence = sequence },
-        SessionStateUpdatedEvent e => e with { Sequence = sequence },
         RunCompletedEvent e => e with { Sequence = sequence },
         _ => throw new NotSupportedException($"Unsupported runner event type: {evt.GetType().Name}")
     };
@@ -1081,7 +1045,6 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
         AgentMessageEvent e => _connection.InvokeAsync<EventAck>(nameof(IControlPlaneHub.ReportAgentMessageAsync), e, ct),
         AuthRequiredEvent e => _connection.InvokeAsync<EventAck>(nameof(IControlPlaneHub.RequestAuthAsync), e, ct),
         UserInputRequiredEvent e => _connection.InvokeAsync<EventAck>(nameof(IControlPlaneHub.RequestUserInputAsync), e, ct),
-        SessionStateUpdatedEvent e => _connection.InvokeAsync<EventAck>(nameof(IControlPlaneHub.ReportSessionStateAsync), e, ct),
         RunCompletedEvent e => _connection.InvokeAsync<EventAck>(nameof(IControlPlaneHub.ReportCompletedAsync), e, ct),
         _ => throw new NotSupportedException($"Unsupported runner event type: {evt.GetType().Name}")
     };

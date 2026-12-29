@@ -47,10 +47,6 @@ public interface IRunnerChannelClient : IAsyncDisposable
         IReadOnlyList<string>? options = null,
         CancellationToken cancellationToken = default);
 
-    Task SendSessionStateAsync(
-        string sessionBundleBase64,
-        CancellationToken cancellationToken = default);
-
     Task SendCompletedAsync(
         RunOutcome outcome,
         string? summary = null,

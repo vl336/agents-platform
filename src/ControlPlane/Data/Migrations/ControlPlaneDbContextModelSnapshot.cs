@@ -49,9 +49,6 @@ namespace ControlPlane.Data.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
-                    b.Property<Guid?>("HarnessProfileId")
-                        .HasColumnType("uuid");
-
                     b.Property<string>("HarnessType")
                         .IsRequired()
                         .HasMaxLength(32)
@@ -97,8 +94,6 @@ namespace ControlPlane.Data.Migrations
 
                     b.HasIndex("CreatedAt");
 
-                    b.HasIndex("HarnessProfileId");
-
                     b.HasIndex("ProxyProfile");
 
                     b.HasIndex("PvcName");
@@ -116,57 +111,6 @@ namespace ControlPlane.Data.Migrations
                         {
                             t.HasCheckConstraint("CK_AgentTasks_PvcName_NotBlank", "\"PvcName\" IS NULL OR btrim(\"PvcName\") <> ''");
                         });
-                });
-
-            modelBuilder.Entity("ControlPlane.Data.Entities.HarnessAccountProfile", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uuid");
-
-                    b.Property<DateTimeOffset?>("CooldownUntil")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<DateTimeOffset>("CreatedAt")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("timestamp with time zone")
-                        .HasDefaultValueSql("now()");
-
-                    b.Property<string>("HarnessType")
-                        .IsRequired()
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
-
-                    b.Property<string>("Name")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("SessionStateEncrypted")
-                        .HasColumnType("text");
-
-                    b.Property<string>("Status")
-                        .IsRequired()
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
-
-                    b.Property<string>("StatusReason")
-                        .HasMaxLength(500)
-                        .HasColumnType("character varying(500)");
-
-                    b.Property<DateTimeOffset>("UpdatedAt")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("timestamp with time zone")
-                        .HasDefaultValueSql("now()");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("Name")
-                        .IsUnique();
-
-                    b.HasIndex("HarnessType", "Status");
-
-                    b.ToTable("HarnessAccountProfiles");
                 });
 
             modelBuilder.Entity("ControlPlane.Data.Entities.ProxyProfileEntity", b =>
@@ -283,9 +227,6 @@ namespace ControlPlane.Data.Migrations
                     b.Property<string>("ErrorMessage")
                         .HasColumnType("text");
 
-                    b.Property<Guid?>("HarnessProfileId")
-                        .HasColumnType("uuid");
-
                     b.Property<string>("HarnessType")
                         .IsRequired()
                         .HasMaxLength(32)
@@ -331,8 +272,6 @@ namespace ControlPlane.Data.Migrations
                         .HasColumnType("uuid");
 
                     b.HasKey("Id");
-
-                    b.HasIndex("HarnessProfileId");
 
                     b.HasIndex("PodName");
 
@@ -393,18 +332,11 @@ namespace ControlPlane.Data.Migrations
 
             modelBuilder.Entity("ControlPlane.Data.Entities.AgentTask", b =>
                 {
-                    b.HasOne("ControlPlane.Data.Entities.HarnessAccountProfile", "HarnessProfile")
-                        .WithMany()
-                        .HasForeignKey("HarnessProfileId")
-                        .OnDelete(DeleteBehavior.Restrict);
-
                     b.HasOne("ControlPlane.Data.Entities.ProxyProfileEntity", null)
                         .WithMany()
                         .HasForeignKey("ProxyProfile")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
-
-                    b.Navigation("HarnessProfile");
                 });
 
             modelBuilder.Entity("ControlPlane.Data.Entities.TaskMessage", b =>
@@ -427,11 +359,6 @@ namespace ControlPlane.Data.Migrations
 
             modelBuilder.Entity("ControlPlane.Data.Entities.TaskRun", b =>
                 {
-                    b.HasOne("ControlPlane.Data.Entities.HarnessAccountProfile", "HarnessProfile")
-                        .WithMany()
-                        .HasForeignKey("HarnessProfileId")
-                        .OnDelete(DeleteBehavior.SetNull);
-
                     b.HasOne("ControlPlane.Data.Entities.ProxyProfileEntity", null)
                         .WithMany()
                         .HasForeignKey("ProxyProfile")
@@ -443,8 +370,6 @@ namespace ControlPlane.Data.Migrations
                         .HasForeignKey("TaskId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
-
-                    b.Navigation("HarnessProfile");
 
                     b.Navigation("Task");
                 });

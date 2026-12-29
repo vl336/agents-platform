@@ -19,7 +19,6 @@ public sealed record CreateTaskRequest(
     string BranchName,
     string? ProxyProfile = null,
     HarnessType HarnessType = HarnessType.Mock,
-    Guid? HarnessProfileId = null,
     Dictionary<string, string>? Options = null);
 
 public sealed record SendMessageRequest(string Content);
@@ -36,13 +35,6 @@ public sealed record UpsertProxyProfileRequest(
     string? ExpectedExitCidr = null,
     bool IsEnabled = true,
     string? Description = null);
-
-public sealed record CreateHarnessProfileRequest(
-    string Name,
-    HarnessType HarnessType = HarnessType.Agy);
-
-public sealed record ResetHarnessProfileAuthRequest(
-    bool ClearSession = false);
 
 public static class TaskEndpoints
 {
@@ -99,11 +91,6 @@ public static class TaskEndpoints
         var profiles = app.MapGroup("/api/proxy-profiles");
         profiles.MapGet("/", ListProxyProfilesAsync);
         profiles.MapPut("/{name}", UpsertProxyProfileAsync);
-
-        var harnessProfiles = app.MapGroup("/api/harness-profiles");
-        harnessProfiles.MapGet("/", ListHarnessProfilesAsync);
-        harnessProfiles.MapPost("/", CreateHarnessProfileAsync);
-        harnessProfiles.MapPost("/{profileId:guid}/reset-auth", ResetHarnessProfileAuthAsync);
 
         return app;
     }
@@ -185,25 +172,6 @@ public static class TaskEndpoints
             return Results.BadRequest(new { error = $"ProxyProfile '{proxyProfileName}' is disabled." });
         }
 
-        if (request.HarnessProfileId.HasValue)
-        {
-            var harnessProfile = await db.HarnessAccountProfiles
-                .AsNoTracking()
-                .FirstOrDefaultAsync(p => p.Id == request.HarnessProfileId.Value, ct);
-            if (harnessProfile is null)
-            {
-                return Results.BadRequest(new { error = $"HarnessProfileId '{request.HarnessProfileId}' does not exist." });
-            }
-
-            if (harnessProfile.HarnessType != request.HarnessType)
-            {
-                return Results.BadRequest(new
-                {
-                    error = $"HarnessProfileId '{request.HarnessProfileId}' has HarnessType '{harnessProfile.HarnessType}', which does not match task HarnessType '{request.HarnessType}'."
-                });
-            }
-        }
-
         var now = DateTimeOffset.UtcNow;
         var task = new AgentTask
         {
@@ -215,7 +183,6 @@ public static class TaskEndpoints
             BranchName = branchName,
             ProxyProfile = proxyProfileName,
             HarnessType = request.HarnessType,
-            HarnessProfileId = request.HarnessProfileId,
             OptionsJson = request.Options is { Count: > 0 }
                 ? JsonSerializer.Serialize(request.Options, JsonOptions)
                 : null,
@@ -239,7 +206,7 @@ public static class TaskEndpoints
         }
         catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation })
         {
-            return Results.BadRequest(new { error = "Referenced ProxyProfile or HarnessProfileId is invalid." });
+            return Results.BadRequest(new { error = "Referenced ProxyProfile is invalid." });
         }
 
         return Results.Created($"/api/tasks/{task.Id}", new
@@ -540,117 +507,6 @@ public static class TaskEndpoints
         }
 
         return Results.Ok(existing);
-    }
-
-    private static async Task<IResult> ListHarnessProfilesAsync(
-        IDbContextFactory<ControlPlaneDbContext> dbFactory,
-        CancellationToken ct)
-    {
-        await using var db = await dbFactory.CreateDbContextAsync(ct);
-        var items = await db.HarnessAccountProfiles
-            .AsNoTracking()
-            .OrderBy(p => p.Name)
-            .Select(p => new
-            {
-                p.Id,
-                p.Name,
-                p.HarnessType,
-                p.Status,
-                p.CooldownUntil,
-                p.StatusReason,
-                HasSessionState = p.SessionStateEncrypted != null && p.SessionStateEncrypted != "",
-                p.CreatedAt,
-                p.UpdatedAt
-            })
-            .ToListAsync(ct);
-
-        return Results.Ok(items);
-    }
-
-    private static async Task<IResult> CreateHarnessProfileAsync(
-        CreateHarnessProfileRequest request,
-        IDbContextFactory<ControlPlaneDbContext> dbFactory,
-        CancellationToken ct)
-    {
-        var name = request.Name?.Trim() ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(name) || name.Length > 100)
-        {
-            return Results.BadRequest(new { error = "Name is required and must not exceed 100 characters." });
-        }
-
-        if (!Enum.IsDefined(request.HarnessType))
-        {
-            return Results.BadRequest(new { error = $"Unsupported HarnessType '{request.HarnessType}'." });
-        }
-
-        var now = DateTimeOffset.UtcNow;
-        var profile = new HarnessAccountProfile
-        {
-            Id = Guid.NewGuid(),
-            Name = name,
-            HarnessType = request.HarnessType,
-            Status = HarnessAccountStatus.Active,
-            CreatedAt = now,
-            UpdatedAt = now
-        };
-
-        await using var db = await dbFactory.CreateDbContextAsync(ct);
-        db.HarnessAccountProfiles.Add(profile);
-
-        try
-        {
-            await db.SaveChangesAsync(ct);
-        }
-        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
-        {
-            return Results.Conflict(new { error = $"Harness profile '{name}' already exists." });
-        }
-
-        return Results.Created($"/api/harness-profiles/{profile.Id}", new
-        {
-            profile.Id,
-            profile.Name,
-            profile.HarnessType,
-            profile.Status,
-            HasSessionState = false,
-            profile.CreatedAt,
-            profile.UpdatedAt
-        });
-    }
-
-    private static async Task<IResult> ResetHarnessProfileAuthAsync(
-        Guid profileId,
-        ResetHarnessProfileAuthRequest? request,
-        IDbContextFactory<ControlPlaneDbContext> dbFactory,
-        CancellationToken ct)
-    {
-        await using var db = await dbFactory.CreateDbContextAsync(ct);
-        var profile = await db.HarnessAccountProfiles.FirstOrDefaultAsync(p => p.Id == profileId, ct);
-        if (profile is null)
-        {
-            return Results.NotFound(new { error = $"Harness profile '{profileId}' not found." });
-        }
-
-        profile.Status = HarnessAccountStatus.Active;
-        profile.StatusReason = null;
-        profile.CooldownUntil = null;
-        if (request?.ClearSession == true)
-        {
-            profile.SessionStateEncrypted = null;
-        }
-
-        profile.UpdatedAt = DateTimeOffset.UtcNow;
-        await db.SaveChangesAsync(ct);
-
-        return Results.Ok(new
-        {
-            profile.Id,
-            profile.Name,
-            profile.HarnessType,
-            profile.Status,
-            HasSessionState = !string.IsNullOrWhiteSpace(profile.SessionStateEncrypted),
-            profile.UpdatedAt
-        });
     }
 
     private static bool TryValidateOptions(

@@ -23,7 +23,6 @@ public interface IControlPlaneHub
     Task<EventAck> ReportAgentMessageAsync(AgentMessageEvent evt);
     Task<EventAck> RequestAuthAsync(AuthRequiredEvent evt);
     Task<EventAck> RequestUserInputAsync(UserInputRequiredEvent evt);
-    Task<EventAck> ReportSessionStateAsync(SessionStateUpdatedEvent evt);
     Task<EventAck> ReportCompletedAsync(RunCompletedEvent evt);
     Task AckCommandAsync(CommandAck ack);
     Task<HeartbeatAck> HeartbeatAsync(HeartbeatMessage message);

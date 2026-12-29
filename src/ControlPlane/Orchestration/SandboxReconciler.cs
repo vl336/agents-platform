@@ -244,7 +244,6 @@ public sealed class SandboxReconciler(
                 PvcName = run.PvcName,
                 ProxyProfile = run.ProxyProfile,
                 HarnessType = run.HarnessType,
-                HarnessProfileId = run.HarnessProfileId,
                 Status = action.TargetStatus,
                 Outcome = action.Outcome,
                 ErrorCode = action.ErrorCode,

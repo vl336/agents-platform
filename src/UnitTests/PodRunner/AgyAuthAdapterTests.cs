@@ -38,70 +38,33 @@ public sealed class AgyAuthAdapterTests : IDisposable
             NullLogger<AgyAuthAdapter>.Instance,
             new AgyAuthOptions { Executable = fakeAgy });
 
-        // Run 1: No stored session -> interactive login URL -> code -> session bundle reported.
+        // Run 1: No session in home1 -> interactive login URL -> code succeeds.
         var result1 = await adapter.EnsureAuthenticatedAsync(new AgyAuthContext(
             WorkspaceDirectory: workspace,
             HomeDirectory: home1,
             ProxyEnvironment: new Dictionary<string, string>(),
             AuthHandler: authHandler,
-            Events: eventSink,
-            InitialSessionBundleBase64: null));
+            Events: eventSink));
 
         Assert.True(result1.Succeeded, result1.ErrorMessage);
         Assert.False(result1.ReusedExistingSession);
-        Assert.True(result1.SessionUpdated);
         Assert.Single(authHandler.Requests);
         Assert.StartsWith("https://accounts.google.com/o/oauth2/auth", authHandler.Requests[0].AuthUrl, StringComparison.Ordinal);
-        Assert.Single(eventSink.ReportedSessions);
 
-        // Run 2: Brand-new HOME with stored session bundle -> reuses session WITHOUT interactive login!
+        // Run 2: Same HOME already has a valid agy session -> reuses session WITHOUT interactive login.
         var authHandler2 = new StubAuthHandler("SHOULD-NOT-BE-CALLED");
         var eventSink2 = new RecordingEventSink();
 
         var result2 = await adapter.EnsureAuthenticatedAsync(new AgyAuthContext(
             WorkspaceDirectory: workspace,
-            HomeDirectory: home2,
+            HomeDirectory: home1,
             ProxyEnvironment: new Dictionary<string, string>(),
             AuthHandler: authHandler2,
-            Events: eventSink2,
-            InitialSessionBundleBase64: eventSink.ReportedSessions[0]));
+            Events: eventSink2));
 
         Assert.True(result2.Succeeded, result2.ErrorMessage);
         Assert.True(result2.ReusedExistingSession);
         Assert.Empty(authHandler2.Requests);
-    }
-
-    [Fact]
-    public async Task EnsureAuthenticatedAsync_InvalidStoredSession_ReturnsNeedsReauthWithZeroRetries()
-    {
-        var fakeAgy = CreateFakeAgyExecutable();
-        var workspace = Directory.CreateDirectory(Path.Combine(_tempRoot, "ws-expired")).FullName;
-        var seedHome = Path.Combine(_tempRoot, "home-expired-seed");
-        var runHome = Path.Combine(_tempRoot, "home-expired-run");
-
-        var agyDir = Path.Combine(seedHome, ".gemini", "antigravity-cli");
-        Directory.CreateDirectory(agyDir);
-        File.WriteAllText(Path.Combine(agyDir, "session.txt"), "EXPIRED");
-        var expiredBundle = AgySessionStore.CaptureBundle(seedHome)!;
-
-        var authHandler = new StubAuthHandler("SHOULD-NOT-BE-CALLED");
-        var eventSink = new RecordingEventSink();
-        var adapter = new AgyAuthAdapter(
-            NullLogger<AgyAuthAdapter>.Instance,
-            new AgyAuthOptions { Executable = fakeAgy });
-
-        var result = await adapter.EnsureAuthenticatedAsync(new AgyAuthContext(
-            WorkspaceDirectory: workspace,
-            HomeDirectory: runHome,
-            ProxyEnvironment: new Dictionary<string, string>(),
-            AuthHandler: authHandler,
-            Events: eventSink,
-            InitialSessionBundleBase64: expiredBundle));
-
-        Assert.False(result.Succeeded);
-        Assert.Equal(ProtocolErrorCodes.NeedsReauth, result.ErrorCode);
-        Assert.Empty(authHandler.Requests);
-        Assert.Empty(eventSink.ReportedSessions);
     }
 
     [Fact]
@@ -122,39 +85,11 @@ public sealed class AgyAuthAdapterTests : IDisposable
             HomeDirectory: home,
             ProxyEnvironment: new Dictionary<string, string>(),
             AuthHandler: authHandler,
-            Events: eventSink,
-            InitialSessionBundleBase64: null));
+            Events: eventSink));
 
         Assert.False(result.Succeeded);
         Assert.Equal(ProtocolErrorCodes.NeedsReauth, result.ErrorCode);
         Assert.Single(authHandler.Requests);
-        Assert.Empty(eventSink.ReportedSessions);
-    }
-
-    [Fact]
-    public async Task EnsureAuthenticatedAsync_CorruptedInitialSessionBundle_ReturnsNeedsReauthImmediately()
-    {
-        var fakeAgy = CreateFakeAgyExecutable();
-        var workspace = Directory.CreateDirectory(Path.Combine(_tempRoot, "ws-corrupt")).FullName;
-        var home = Path.Combine(_tempRoot, "home-corrupt");
-
-        var authHandler = new StubAuthHandler("SHOULD-NOT-BE-CALLED");
-        var eventSink = new RecordingEventSink();
-        var adapter = new AgyAuthAdapter(
-            NullLogger<AgyAuthAdapter>.Instance,
-            new AgyAuthOptions { Executable = fakeAgy });
-
-        var result = await adapter.EnsureAuthenticatedAsync(new AgyAuthContext(
-            WorkspaceDirectory: workspace,
-            HomeDirectory: home,
-            ProxyEnvironment: new Dictionary<string, string>(),
-            AuthHandler: authHandler,
-            Events: eventSink,
-            InitialSessionBundleBase64: "%%%corrupt%%%"));
-
-        Assert.False(result.Succeeded);
-        Assert.Equal(ProtocolErrorCodes.NeedsReauth, result.ErrorCode);
-        Assert.Empty(authHandler.Requests);
     }
 
     [Theory]
@@ -205,8 +140,7 @@ public sealed class AgyAuthAdapterTests : IDisposable
                 HomeDirectory: home,
                 ProxyEnvironment: new Dictionary<string, string>(),
                 AuthHandler: authHandler,
-                Events: eventSink,
-                InitialSessionBundleBase64: null),
+                Events: eventSink),
             guardCts.Token);
 
         Assert.False(result.Succeeded);
@@ -390,11 +324,5 @@ public sealed class AgyAuthAdapterTests : IDisposable
 
         public Task RequestUserInputAsync(Guid requestId, string question, IReadOnlyList<string>? options = null, CancellationToken cancellationToken = default) =>
             Task.CompletedTask;
-
-        public Task ReportSessionStateAsync(string sessionBundleBase64, CancellationToken cancellationToken = default)
-        {
-            ReportedSessions.Add(sessionBundleBase64);
-            return Task.CompletedTask;
-        }
     }
 }

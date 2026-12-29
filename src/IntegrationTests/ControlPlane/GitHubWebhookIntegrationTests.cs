@@ -289,7 +289,6 @@ public sealed class GitHubWebhookIntegrationTests(PostgresContainerFixture postg
             builder.Services.Configure<RunnerAuthOptions>(o => o.SigningKey = TestSigningKey);
             builder.Services.Configure<TaskDispatcherOptions>(o => o.Enabled = false);
 
-            builder.Services.AddSingleton<ISessionStateProtector, AesGcmSessionStateProtector>();
             builder.Services.AddSingleton<IRunnerTokenService, RunnerTokenService>();
             builder.Services.AddSingleton<RunnerConnectionRegistry>();
             builder.Services.AddSingleton<IRunnerCommandDispatcher>(sp => sp.GetRequiredService<RunnerConnectionRegistry>());

@@ -501,7 +501,6 @@ public sealed partial class GitHubWebhookHandler(
                 ? ControlPlaneDatabaseMigrator.DefaultProxyProfileName
                 : options.DefaultProxyProfile.Trim(),
             HarnessType = options.DefaultHarnessType,
-            HarnessProfileId = options.DefaultHarnessProfileId,
             ExternalProvider = GitHubIntegrationOptions.ProviderName,
             ExternalKey = externalKey,
             ExternalMetadataJson = JsonSerializer.Serialize(externalRef, JsonOptions),

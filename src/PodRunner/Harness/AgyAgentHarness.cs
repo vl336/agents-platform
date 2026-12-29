@@ -62,8 +62,7 @@ public sealed partial class AgyAgentHarness(
                 HomeDirectory: homeDirectory,
                 ProxyEnvironment: context.ProxyEnvironment,
                 AuthHandler: context.AuthHandler,
-                Events: context.Events,
-                InitialSessionBundleBase64: context.InitialSessionBundleBase64),
+                Events: context.Events),
             cancellationToken).ConfigureAwait(false);
 
         if (!authResult.Succeeded)
@@ -81,8 +80,6 @@ public sealed partial class AgyAgentHarness(
                 ErrorMessage: authResult.ErrorMessage,
                 RetryAfter: retryAfter);
         }
-
-        var baselineSessionBundle = authResult.CapturedSessionBundleBase64 ?? context.InitialSessionBundleBase64;
 
         // 2. Build non-interactive streaming agy command.
         var arguments = BuildArguments(context.Command.Options);
@@ -259,9 +256,6 @@ public sealed partial class AgyAgentHarness(
                 ErrorCode: "AGY_EXECUTION_FAILED",
                 ErrorMessage: sanitized);
         }
-
-        // Persist updated session bundle if agy refreshed OAuth tokens during the run.
-        await TryReportUpdatedSessionAsync(homeDirectory, baselineSessionBundle, context, cancellationToken).ConfigureAwait(false);
 
         return new HarnessResult(
             RunOutcome.Completed,
@@ -613,27 +607,6 @@ public sealed partial class AgyAgentHarness(
         catch (IOException)
         {
             // Stream closed.
-        }
-    }
-
-    private async Task TryReportUpdatedSessionAsync(
-        string homeDirectory,
-        string? baselineSessionBundle,
-        HarnessExecutionContext context,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            var latestBundle = AgySessionStore.CaptureBundle(homeDirectory);
-            if (!string.IsNullOrWhiteSpace(latestBundle) &&
-                !string.Equals(latestBundle, baselineSessionBundle, StringComparison.Ordinal))
-            {
-                await context.Events.ReportSessionStateAsync(latestBundle, cancellationToken).ConfigureAwait(false);
-            }
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _logger.LogWarning(ex, "Failed to capture/report refreshed agy session state after run completion.");
         }
     }
 

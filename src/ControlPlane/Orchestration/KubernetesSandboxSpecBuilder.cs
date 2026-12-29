@@ -85,7 +85,6 @@ public static class KubernetesSandboxSpecBuilder
         Guid runId,
         string authToken,
         SandboxOrchestrationOptions options,
-        string? sessionBundleBase64 = null,
         string? gitHubToken = null)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -96,11 +95,6 @@ public static class KubernetesSandboxSpecBuilder
         {
             [ProtocolConstants.TokenEnvironmentVariable] = authToken
         };
-
-        if (!string.IsNullOrWhiteSpace(sessionBundleBase64))
-        {
-            stringData[ProtocolConstants.SessionBundleEnvironmentVariable] = sessionBundleBase64;
-        }
 
         if (!string.IsNullOrWhiteSpace(gitHubToken))
         {
@@ -190,23 +184,6 @@ public static class KubernetesSandboxSpecBuilder
                 }
             }
         };
-
-        if (!string.IsNullOrWhiteSpace(request.SessionBundleBase64))
-        {
-            envVars.Add(new V1EnvVar
-            {
-                Name = ProtocolConstants.SessionBundleEnvironmentVariable,
-                ValueFrom = new V1EnvVarSource
-                {
-                    SecretKeyRef = new V1SecretKeySelector
-                    {
-                        Name = secretName,
-                        Key = ProtocolConstants.SessionBundleEnvironmentVariable,
-                        Optional = true
-                    }
-                }
-            });
-        }
 
         if (!string.IsNullOrWhiteSpace(request.GitHubToken))
         {

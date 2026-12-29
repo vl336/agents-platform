@@ -53,13 +53,13 @@ public sealed class AgyHarnessExecutionIntegrationTests(PostgresContainerFixture
         using var http = new HttpClient { BaseAddress = host.BaseUri };
 
         var fakeAgy = CreateFakeAgyExecutable("workspace");
-        var profileId = await CreateProfileWithValidSessionAsync(host, "agy-exec-profile", cts.Token);
+        var sharedHomeDir = SeedValidHome("agy-exec-home");
 
         // Shared directory simulating the task's persistent PVC mounted into Pod 1 and later Pod 2.
         var sharedPvcDir = Directory.CreateDirectory(Path.Combine(_tempRoot, "pvc-shared")).FullName;
 
         // 1. Create Task and dispatch Run 1 (Pod 1).
-        var taskId = await CreateAgyTaskAsync(http, "Agy Persistent Workspace Task", "Create initial work", profileId, cts.Token);
+        var taskId = await CreateAgyTaskAsync(http, "Agy Persistent Workspace Task", "Create initial work", cts.Token);
         var run1 = await host.Dispatcher.DispatchOnceAsync(cts.Token);
         Assert.NotNull(run1);
         Assert.Equal(taskId, run1!.TaskId);
@@ -69,7 +69,7 @@ public sealed class AgyHarnessExecutionIntegrationTests(PostgresContainerFixture
             run1,
             fakeAgy,
             sharedPvcDir,
-            Path.Combine(_tempRoot, "home-pod1"),
+            sharedHomeDir,
             cts.Token);
         Assert.Equal(RunOutcome.Completed, outcome1);
         Assert.True(File.Exists(Path.Combine(sharedPvcDir, "agy-work.log")));
@@ -84,15 +84,15 @@ public sealed class AgyHarnessExecutionIntegrationTests(PostgresContainerFixture
         var run2 = await host.Dispatcher.DispatchOnceAsync(cts.Token);
         Assert.NotNull(run2);
         Assert.Equal(taskId, run2!.TaskId);
-        Assert.NotEqual(run1.RunId, run2.RunId);
         Assert.Equal(run1.PvcName, run2.PvcName); // Same PVC reused!
+        Assert.NotEqual(run1.RunId, run2.RunId);
 
         var outcome2 = await ExecuteAgyPodAsync(
             host.BaseUri,
             run2,
             fakeAgy,
             sharedPvcDir,
-            Path.Combine(_tempRoot, "home-pod2"),
+            sharedHomeDir,
             cts.Token);
         Assert.Equal(RunOutcome.Completed, outcome2);
 
@@ -110,112 +110,19 @@ public sealed class AgyHarnessExecutionIntegrationTests(PostgresContainerFixture
         Assert.Contains(taskMessages, m => m.Content.Contains("existingLines=1", StringComparison.Ordinal));
     }
 
-    [Fact]
-    public async Task QuotaExceeded429_TransitionsProfileToCooldown_BlocksQueueUntilExpiry_AndRecoversToActive()
+    private string SeedValidHome(string name)
     {
-        var connString = await postgres.CreateDatabaseAsync();
-        await using var host = await TestControlPlaneHost.StartAsync(connString);
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-        using var http = new HttpClient { BaseAddress = host.BaseUri };
-
-        var quotaAgy = CreateFakeAgyExecutable("quota429");
-        var okAgy = CreateFakeAgyExecutable("workspace");
-        var profileId = await CreateProfileWithValidSessionAsync(host, "agy-quota-profile", cts.Token);
-
-        var task1Id = await CreateAgyTaskAsync(http, "Task 1 - Hits 429", "Trigger quota limit", profileId, cts.Token);
-        var task2Id = await CreateAgyTaskAsync(http, "Task 2 - Waits For Cooldown", "Run after cooldown", profileId, cts.Token);
-
-        // Run Task 1 -> agy exits with 429 RESOURCE_EXHAUSTED (retry-after: 600).
-        var run1 = await host.Dispatcher.DispatchOnceAsync(cts.Token);
-        Assert.NotNull(run1);
-        Assert.Equal(task1Id, run1!.TaskId);
-
-        var outcome1 = await ExecuteAgyPodAsync(
-            host.BaseUri,
-            run1,
-            quotaAgy,
-            Directory.CreateDirectory(Path.Combine(_tempRoot, "pvc-q1")).FullName,
-            Path.Combine(_tempRoot, "home-q1"),
-            cts.Token);
-        Assert.Equal(RunOutcome.Failed, outcome1);
-
-        // Verify profile is in Cooldown with CooldownUntil in the future.
-        await using (var db = await host.DbFactory.CreateDbContextAsync(cts.Token))
-        {
-            var profile = await db.HarnessAccountProfiles.AsNoTracking().SingleAsync(p => p.Id == profileId, cts.Token);
-            Assert.Equal(HarnessAccountStatus.Cooldown, profile.Status);
-            Assert.NotNull(profile.CooldownUntil);
-            Assert.True(profile.CooldownUntil!.Value > DateTimeOffset.UtcNow.AddSeconds(500));
-
-            var run1Entity = await db.TaskRuns.AsNoTracking().SingleAsync(r => r.Id == run1.RunId, cts.Token);
-            Assert.Equal(ProtocolErrorCodes.QuotaExceeded, run1Entity.ErrorCode);
-        }
-
-        // Queue MUST NOT claim Task 2 while Cooldown is active.
-        var blocked = await host.Dispatcher.DispatchOnceAsync(cts.Token);
-        Assert.Null(blocked);
-
-        // Simulate Cooldown expiry in DB -> Task 2 is now claimed, completes, and profile returns to Active!
-        await using (var db = await host.DbFactory.CreateDbContextAsync(cts.Token))
-        {
-            await db.HarnessAccountProfiles
-                .Where(p => p.Id == profileId)
-                .ExecuteUpdateAsync(
-                    s => s.SetProperty(p => p.CooldownUntil, DateTimeOffset.UtcNow.AddSeconds(-5)),
-                    cts.Token);
-        }
-
-        var run2 = await host.Dispatcher.DispatchOnceAsync(cts.Token);
-        Assert.NotNull(run2);
-        Assert.Equal(task2Id, run2!.TaskId);
-
-        var outcome2 = await ExecuteAgyPodAsync(
-            host.BaseUri,
-            run2,
-            okAgy,
-            Directory.CreateDirectory(Path.Combine(_tempRoot, "pvc-q2")).FullName,
-            Path.Combine(_tempRoot, "home-q2"),
-            cts.Token);
-        Assert.Equal(RunOutcome.Completed, outcome2);
-
-        await using (var db = await host.DbFactory.CreateDbContextAsync(cts.Token))
-        {
-            var profile = await db.HarnessAccountProfiles.AsNoTracking().SingleAsync(p => p.Id == profileId, cts.Token);
-            Assert.Equal(HarnessAccountStatus.Active, profile.Status);
-            Assert.Null(profile.CooldownUntil);
-        }
-    }
-
-    private async Task<Guid> CreateProfileWithValidSessionAsync(TestControlPlaneHost host, string name, CancellationToken ct)
-    {
-        var seedHome = Path.Combine(_tempRoot, $"seed-{name}");
-        var agyDir = Path.Combine(seedHome, ".gemini", "antigravity-cli");
+        var homeDir = Path.Combine(_tempRoot, name);
+        var agyDir = Path.Combine(homeDir, ".gemini", "antigravity-cli");
         Directory.CreateDirectory(agyDir);
         File.WriteAllText(Path.Combine(agyDir, "session.txt"), "VALID");
-        var bundle = AgySessionStore.CaptureBundle(seedHome)!;
-        var encrypted = host.SessionProtector.Encrypt(bundle);
-
-        var profileId = Guid.NewGuid();
-        await using var db = await host.DbFactory.CreateDbContextAsync(ct);
-        db.HarnessAccountProfiles.Add(new HarnessAccountProfile
-        {
-            Id = profileId,
-            Name = name,
-            HarnessType = HarnessType.Agy,
-            Status = HarnessAccountStatus.Active,
-            SessionStateEncrypted = encrypted,
-            CreatedAt = DateTimeOffset.UtcNow,
-            UpdatedAt = DateTimeOffset.UtcNow
-        });
-        await db.SaveChangesAsync(ct);
-        return profileId;
+        return homeDir;
     }
 
     private static async Task<Guid> CreateAgyTaskAsync(
         HttpClient http,
         string title,
         string prompt,
-        Guid harnessProfileId,
         CancellationToken ct)
     {
         var resp = await http.PostAsJsonAsync(
@@ -227,7 +134,6 @@ public sealed class AgyHarnessExecutionIntegrationTests(PostgresContainerFixture
                 BranchName: "ershov/test",
                 ProxyProfile: ControlPlaneDatabaseMigrator.DefaultProxyProfileName,
                 HarnessType: HarnessType.Agy,
-                HarnessProfileId: harnessProfileId,
                 Options: new Dictionary<string, string>
                 {
                     ["egressGuard.allowSkip"] = "true",
@@ -277,8 +183,7 @@ public sealed class AgyHarnessExecutionIntegrationTests(PostgresContainerFixture
             workspacePreparer: null,
             harnessFactory: new HarnessRegistry([wrappedHarness]),
             workspaceDirectory: workspaceDir,
-            loggerFactory: NullLoggerFactory.Instance,
-            initialSessionBundleBase64: dispatched.SessionBundleBase64);
+            loggerFactory: NullLoggerFactory.Instance);
 
         await client.ConnectAndReportReadyAsync(ct);
         var startCmd = Assert.IsType<StartTaskCommand>(await client.Commands.ReadAsync(ct));
@@ -388,7 +293,6 @@ public sealed class AgyHarnessExecutionIntegrationTests(PostgresContainerFixture
         public Uri BaseUri { get; }
         public IDbContextFactory<ControlPlaneDbContext> DbFactory => _app.Services.GetRequiredService<IDbContextFactory<ControlPlaneDbContext>>();
         public TaskDispatcher Dispatcher => _app.Services.GetRequiredService<TaskDispatcher>();
-        public ISessionStateProtector SessionProtector => _app.Services.GetRequiredService<ISessionStateProtector>();
 
         public static async Task<TestControlPlaneHost> StartAsync(string connectionString)
         {
@@ -407,7 +311,6 @@ public sealed class AgyHarnessExecutionIntegrationTests(PostgresContainerFixture
             builder.Services.Configure<RunnerAuthOptions>(o => o.SigningKey = TestSigningKey);
             builder.Services.Configure<TaskDispatcherOptions>(o => o.Enabled = false);
 
-            builder.Services.AddSingleton<ISessionStateProtector, AesGcmSessionStateProtector>();
             builder.Services.AddSingleton<IRunnerTokenService, RunnerTokenService>();
             builder.Services.AddSingleton<RunnerConnectionRegistry>();
             builder.Services.AddSingleton<IRunnerCommandDispatcher>(sp => sp.GetRequiredService<RunnerConnectionRegistry>());

@@ -8,7 +8,6 @@ public interface IControlPlaneUnitOfWork
     ITaskRunRepository TaskRuns { get; }
     ITaskMessageRepository TaskMessages { get; }
     IProxyProfileRepository ProxyProfiles { get; }
-    IHarnessAccountProfileRepository HarnessAccountProfiles { get; }
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
 

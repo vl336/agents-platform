@@ -48,8 +48,6 @@ public sealed class GitHubIntegrationOptions
 
     public HarnessType DefaultHarnessType { get; set; } = HarnessType.Agy;
 
-    public Guid? DefaultHarnessProfileId { get; set; }
-
     public string DefaultBranchPrefix { get; set; } = "agent/issue-";
 
     /// <summary>
