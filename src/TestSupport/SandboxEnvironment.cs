@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using PodRunner.Harness;
+using PodRunner.Security;
 using Shared.Protocol;
 
 namespace TestSupport;
@@ -9,6 +10,12 @@ public sealed record AgyContainerResult(
     string StdOut,
     string StdErr,
     IReadOnlyList<AgyStreamEvent> ParsedEvents);
+
+public sealed record GitSyncRoundTripResult(
+    bool Succeeded,
+    string ClonedContent,
+    string UpdatedContent,
+    bool AuthTokenExposedToGit);
 
 /// <summary>
 /// High-level sandbox environment for PodRunner contract tests.
@@ -44,23 +51,32 @@ public sealed class SandboxEnvironment : IAsyncDisposable
             return;
         }
 
-        await ProcessRunner.EnsureSuccessAsync(
-            "docker",
-            ["network", "create", "--internal", _internalNetworkName],
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await ProcessRunner.EnsureSuccessAsync(
+                "docker",
+                ["network", "create", "--internal", _internalNetworkName],
+                cancellationToken: cancellationToken).ConfigureAwait(false);
 
-        await ProcessRunner.EnsureSuccessAsync(
-            "docker",
-            ["network", "create", _bridgeNetworkName],
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+            await ProcessRunner.EnsureSuccessAsync(
+                "docker",
+                ["network", "create", _bridgeNetworkName],
+                cancellationToken: cancellationToken).ConfigureAwait(false);
 
-        // Dual-homed proxy: internal network sees pod-runner-agy; bridge network reaches host WireMock.Net.
-        await _proxy.StartAsync(
-            primaryNetwork: _internalNetworkName,
-            secondaryNetwork: _bridgeNetworkName,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+            // Dual-homed proxy: internal network sees pod-runner-agy; bridge network reaches host WireMock.Net.
+            await _proxy.StartAsync(
+                primaryNetwork: _internalNetworkName,
+                secondaryNetwork: _bridgeNetworkName,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
 
-        _started = true;
+            _started = true;
+        }
+        catch
+        {
+            // xUnit does not call DisposeAsync when InitializeAsync throws.
+            await DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
     }
 
     public Task<string> ReadProxyLogsAsync(CancellationToken cancellationToken = default) =>
@@ -118,6 +134,127 @@ public sealed class SandboxEnvironment : IAsyncDisposable
             stdInText: authorizationCode + "\n",
             timeout: timeout ?? TimeSpan.FromSeconds(20),
             cancellationToken: cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Clones a repository through the test proxy, commits a new revision to the remote,
+    /// updates the existing <c>.git</c> workspace through the proxy, and checks whether
+    /// <c>RUNNER_AUTH_TOKEN</c> leaks into the child environment built for git.
+    /// </summary>
+    public async Task<GitSyncRoundTripResult> RunGitCloneAndUpdateAsync(
+        LocalGitRepository repo,
+        string branchName,
+        string trackedFileName,
+        string updatedContent,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureStarted();
+
+        var hostWsDir = Path.Combine(Path.GetTempPath(), $"git-ws-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(hostWsDir);
+
+        try
+        {
+            var cloneArgs = BuildBaseDockerArgs(useProxy: true, trustTestCa: true);
+            cloneArgs.AddRange([
+                "-v", $"{hostWsDir}:/tmp/ws",
+                "-e", $"{ProtocolConstants.TokenEnvironmentVariable}=super-secret-runner-token",
+                "--entrypoint", "bash", DefaultAgyImage,
+                "-c",
+                $"git -c http.proxy=\"$HTTP_PROXY\" clone --branch {branchName} {repo.CloneUrl} /tmp/ws/repo && " +
+                $"cat /tmp/ws/repo/{trackedFileName}"
+            ]);
+
+            var cloneOutput = await ProcessRunner.RunAsync("docker", cloneArgs, timeout: TimeSpan.FromSeconds(30), cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+
+            if (!cloneOutput.Succeeded)
+            {
+                return new GitSyncRoundTripResult(false, cloneOutput.StdOut + cloneOutput.StdErr, string.Empty, false);
+            }
+
+            // Push a second commit to the remote, then fetch/pull into the existing .git workspace.
+            await repo.AddCommitAsync(branchName, trackedFileName, updatedContent, "Update tracked file", cancellationToken)
+                .ConfigureAwait(false);
+
+            var updateArgs = BuildBaseDockerArgs(useProxy: true, trustTestCa: true);
+            updateArgs.AddRange([
+                "-v", $"{hostWsDir}:/tmp/ws",
+                "-e", $"{ProtocolConstants.TokenEnvironmentVariable}=super-secret-runner-token",
+                "--entrypoint", "bash", DefaultAgyImage,
+                "-c",
+                $"git -C /tmp/ws/repo -c http.proxy=\"$HTTP_PROXY\" pull --ff-only origin {branchName} && " +
+                $"cat /tmp/ws/repo/{trackedFileName}"
+            ]);
+
+            var updateOutput = await ProcessRunner.RunAsync("docker", updateArgs, timeout: TimeSpan.FromSeconds(30), cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+
+            var childEnv = ChildProcessEnvironment.Build(
+                new Dictionary<string, string?>
+                {
+                    ["HTTP_PROXY"] = ProxyUrl,
+                    ["HTTPS_PROXY"] = ProxyUrl,
+                    [ProtocolConstants.TokenEnvironmentVariable] = "super-secret-runner-token"
+                });
+
+            return new GitSyncRoundTripResult(
+                updateOutput.Succeeded,
+                cloneOutput.StdOut,
+                updateOutput.StdOut,
+                childEnv.ContainsKey(ProtocolConstants.TokenEnvironmentVariable));
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(hostWsDir))
+                {
+                    Directory.Delete(hostWsDir, recursive: true);
+                }
+            }
+            catch
+            {
+                // Best-effort cleanup.
+            }
+        }
+    }
+
+    /// <summary>
+    /// Verifies <see cref="EgressGuard"/> against the stubbed exit-IP endpoint.
+    /// </summary>
+    public async Task<EgressGuardResult> VerifyEgressGuardAsync(
+        string expectedExitIp,
+        bool simulateUnreachableProxy = false,
+        CancellationToken cancellationToken = default)
+    {
+        var guardOptions = new EgressGuardOptions
+        {
+            PrimaryCheckUrl = new Uri("http://egress.test.invalid/egress-ip"),
+            FallbackCheckUrl = null,
+            Timeout = TimeSpan.FromSeconds(5)
+        };
+
+        var guard = new EgressGuard(guardOptions, NullLogger<EgressGuard>.Instance);
+        var controlPlaneUrl = new Uri("http://control-plane.local:8080");
+        var proxyUri = simulateUnreachableProxy
+            ? new Uri("http://127.0.0.1:1")
+            : new Uri(Backend.HostReachableUrl);
+
+        var command = new StartTaskCommand(
+            CommandId: Guid.NewGuid(),
+            RunId: Guid.NewGuid(),
+            TaskId: Guid.NewGuid(),
+            RepositoryUrl: "https://example.invalid/repo.git",
+            BranchName: "main",
+            Prompt: "Verify egress",
+            HarnessType: HarnessType.Agy,
+            ProxyProfile: "default",
+            IssuedAt: DateTimeOffset.UtcNow,
+            ExpectedExitIp: expectedExitIp,
+            ExpectedExitCidr: null);
+
+        return await guard.VerifyAsync(proxyUri, controlPlaneUrl, command, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

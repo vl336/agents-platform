@@ -1,15 +1,11 @@
 using PodRunner.Harness;
-using PodRunner.Security;
-using PodRunner.Services;
-using Shared.Protocol;
 using TestSupport;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace IntegrationTests.PodRunner;
 
 /// <summary>
 /// Contract-level integration tests against the real Antigravity CLI inside an isolated sandbox.
-/// All proxy, TLS, and mock backend details live in <see cref="SandboxEnvironment"/>.
+/// All proxy, TLS, Docker, and mock backend details live in <see cref="SandboxEnvironment"/>.
 /// </summary>
 public sealed class AgyContractIntegrationTests : IAsyncLifetime
 {
@@ -93,6 +89,12 @@ public sealed class AgyContractIntegrationTests : IAsyncLifetime
         Assert.NotEqual(0, output.ExitCode);
         var combined = output.StdOut + "\n" + output.StdErr;
         Assert.Equal(AgyErrorKind.QuotaExceeded, AgyAuthErrorClassifier.Classify(combined));
+
+        var now = DateTimeOffset.UtcNow;
+        var retryAfter = AgyAuthErrorClassifier.TryParseRetryAfter(combined, now);
+        Assert.NotNull(retryAfter);
+        Assert.True(retryAfter > now);
+
         ProxyRouteAssert.AllRequestsCameThroughProxy(_sandbox.Backend);
     }
 
@@ -131,45 +133,20 @@ public sealed class AgyContractIntegrationTests : IAsyncLifetime
             .Reset()
             .SimulateExitIp(expectedIp, "/egress-ip");
 
-        var guardOptions = new EgressGuardOptions
-        {
-            PrimaryCheckUrl = new Uri("http://egress.test.invalid/egress-ip"),
-            FallbackCheckUrl = null,
-            Timeout = TimeSpan.FromSeconds(5)
-        };
-
-        var guard = new EgressGuard(guardOptions, NullLogger<EgressGuard>.Instance);
-        var controlPlaneUrl = new Uri("http://control-plane.platform-control.svc.cluster.local:8080");
-        var proxyUri = new Uri(_sandbox.Backend.HostReachableUrl);
-
-        var matchingCommand = new StartTaskCommand(
-            CommandId: Guid.NewGuid(),
-            RunId: Guid.NewGuid(),
-            TaskId: Guid.NewGuid(),
-            RepositoryUrl: "https://example.invalid/repo.git",
-            BranchName: "main",
-            Prompt: "Verify egress",
-            HarnessType: HarnessType.Agy,
-            ProxyProfile: "default",
-            IssuedAt: DateTimeOffset.UtcNow,
-            ExpectedExitIp: expectedIp,
-            ExpectedExitCidr: null);
-
-        var matchingResult = await guard.VerifyAsync(proxyUri, controlPlaneUrl, matchingCommand);
+        var matchingResult = await _sandbox.VerifyEgressGuardAsync(expectedIp);
         Assert.True(matchingResult.Succeeded, matchingResult.ErrorMessage);
         Assert.False(matchingResult.Skipped);
         Assert.Equal(expectedIp, matchingResult.ObservedExitIp?.ToString());
 
-        var mismatchCommand = matchingCommand with { ExpectedExitIp = "198.51.100.7" };
-        var mismatchResult = await guard.VerifyAsync(proxyUri, controlPlaneUrl, mismatchCommand);
+        var mismatchResult = await _sandbox.VerifyEgressGuardAsync("198.51.100.7");
         Assert.False(mismatchResult.Succeeded);
         Assert.Equal("EXIT_IP_MISMATCH", mismatchResult.ErrorCode);
 
-        var deadProxyResult = await guard.VerifyAsync(new Uri("http://127.0.0.1:1"), controlPlaneUrl, matchingCommand);
+        var deadProxyResult = await _sandbox.VerifyEgressGuardAsync(expectedIp, simulateUnreachableProxy: true);
         Assert.False(deadProxyResult.Succeeded);
     }
 
-    // RUNNER-8: GitWorkspacePreparer clones and updates via proxy without leaking RUNNER_AUTH_TOKEN.
+    // RUNNER-8: Git clones and updates an existing workspace through the proxy without exposing the runner auth token.
     [Fact]
     public async Task GitWorkspace_ClonesAndUpdatesViaProxy_WithoutLeakingRunnerAuthToken()
     {
@@ -178,27 +155,13 @@ public sealed class AgyContractIntegrationTests : IAsyncLifetime
             .Reset()
             .ServeGitRepository(LocalGitRepository.DefaultHost, LocalGitRepository.DefaultUrlPrefix, repo.BareRepoPath);
 
-        var cloneOutput = await _sandbox.RunProbeAsync(
-            $"git -c http.proxy=\"$HTTP_PROXY\" clone --branch main {repo.CloneUrl} /tmp/ws && " +
-            "cat /tmp/ws/hello.txt",
-            extraEnv: new Dictionary<string, string>
-            {
-                [ProtocolConstants.TokenEnvironmentVariable] = "super-secret-runner-token"
-            });
+        var syncResult = await _sandbox.RunGitCloneAndUpdateAsync(repo, "main", "hello.txt", "v2\n");
 
-        Assert.Equal(0, cloneOutput.ExitCode);
-        Assert.Contains("v1", cloneOutput.StdOut, StringComparison.Ordinal);
+        Assert.True(syncResult.Succeeded, syncResult.ClonedContent);
+        Assert.Contains("v1", syncResult.ClonedContent, StringComparison.Ordinal);
+        Assert.Contains("v2", syncResult.UpdatedContent, StringComparison.Ordinal);
+        Assert.False(syncResult.AuthTokenExposedToGit);
         ProxyRouteAssert.SawRequestTo(_sandbox.Backend, LocalGitRepository.DefaultUrlPrefix, LocalGitRepository.DefaultHost);
         ProxyRouteAssert.AllRequestsCameThroughProxy(_sandbox.Backend);
-
-        var childEnv = ChildProcessEnvironment.Build(
-            new Dictionary<string, string?>
-            {
-                ["HTTP_PROXY"] = _sandbox.ProxyUrl,
-                ["HTTPS_PROXY"] = _sandbox.ProxyUrl,
-                [ProtocolConstants.TokenEnvironmentVariable] = "super-secret-runner-token"
-            });
-
-        Assert.False(childEnv.ContainsKey(ProtocolConstants.TokenEnvironmentVariable));
     }
 }

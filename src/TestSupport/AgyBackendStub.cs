@@ -211,10 +211,13 @@ public sealed class AgyBackendStub : IDisposable
                 .WithCallback(req =>
                 {
                     var relative = req.Path[normalizedPrefix.Length..].TrimStart('/');
-                    var fullPath = Path.GetFullPath(Path.Combine(bareRepoPath, relative.Replace('/', Path.DirectorySeparatorChar)));
                     var rootPath = Path.GetFullPath(bareRepoPath);
+                    var rootWithSeparator = rootPath.EndsWith(Path.DirectorySeparatorChar)
+                        ? rootPath
+                        : rootPath + Path.DirectorySeparatorChar;
+                    var fullPath = Path.GetFullPath(Path.Combine(rootPath, relative.Replace('/', Path.DirectorySeparatorChar)));
 
-                    if (!fullPath.StartsWith(rootPath, StringComparison.OrdinalIgnoreCase) || !File.Exists(fullPath))
+                    if (!fullPath.StartsWith(rootWithSeparator, StringComparison.OrdinalIgnoreCase) || !File.Exists(fullPath))
                     {
                         return new WireMock.ResponseMessage
                         {
