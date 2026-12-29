@@ -72,6 +72,10 @@ public sealed class MinikubeClusterFixture : IAsyncLifetime
             timeout: TimeSpan.FromMinutes(3)).ConfigureAwait(false);
         await ProcessRunner.EnsureSuccessAsync(
             "minikube",
+            ["image", "load", "-p", ProfileName, "agents-platform/pod-runner-base:local"],
+            timeout: TimeSpan.FromMinutes(3)).ConfigureAwait(false);
+        await ProcessRunner.EnsureSuccessAsync(
+            "minikube",
             ["image", "load", "-p", ProfileName, "agents-platform/pod-runner-agy:local"],
             timeout: TimeSpan.FromMinutes(3)).ConfigureAwait(false);
 
@@ -138,6 +142,64 @@ public sealed class MinikubeClusterFixture : IAsyncLifetime
             "--", "nslookup", "-timeout=3", hostname).ConfigureAwait(false);
 
         return result.Succeeded;
+    }
+
+    public async Task UpsertProxyProfileAsync(
+        string name,
+        int proxyPort,
+        string? expectedExitIp,
+        CancellationToken cancellationToken = default)
+    {
+        using var http = new HttpClient { BaseAddress = OperatorApiBaseUri };
+        var response = await http.PutAsJsonAsync(
+            $"/api/proxy-profiles/{name}",
+            new
+            {
+                proxyPort,
+                expectedExitIp,
+                isEnabled = true,
+                description = "E2E test profile"
+            },
+            cancellationToken).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+    }
+
+    public async Task SendFollowUpMessageAsync(
+        Guid taskId,
+        string content,
+        CancellationToken cancellationToken = default)
+    {
+        using var http = new HttpClient { BaseAddress = OperatorApiBaseUri };
+        var response = await http.PostAsJsonAsync(
+            $"/api/tasks/{taskId}/messages",
+            new { content },
+            cancellationToken).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+    }
+
+    public async Task<JsonDocument> GetTaskDetailsAsync(
+        Guid taskId,
+        CancellationToken cancellationToken = default)
+    {
+        using var http = new HttpClient { BaseAddress = OperatorApiBaseUri };
+        var json = await http.GetStringAsync($"/api/tasks/{taskId}", cancellationToken).ConfigureAwait(false);
+        return JsonDocument.Parse(json);
+    }
+
+    public void ResetBackendWithDefaults()
+    {
+        Backend
+            .Reset()
+            .AllowDefaultAgyStartup()
+            .SimulateExitIp(EgressCheckIp, "/egress-ip");
+
+        if (_gitRepo is not null)
+        {
+            Backend.ServeGitRepository(
+                LocalGitRepository.DefaultHost,
+                LocalGitRepository.DefaultUrlPrefix,
+                _gitRepo.BareRepoPath);
+        }
     }
 
     public async Task<Guid> CreateTaskAsync(TaskBuilder builder, CancellationToken cancellationToken = default)
@@ -219,7 +281,6 @@ public sealed class MinikubeClusterFixture : IAsyncLifetime
         }
 
         // Create bootstrap secret required by postgres and control-plane.
-        var sessionKey = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
         var cpSecretYaml = await ProcessRunner.EnsureSuccessAsync(
             "kubectl",
             [
@@ -230,7 +291,6 @@ public sealed class MinikubeClusterFixture : IAsyncLifetime
                 "--from-literal=POSTGRES_PASSWORD=e2e-postgres-password",
                 "--from-literal=POSTGRES_DB=agents_platform",
                 "--from-literal=RUNNER_TOKEN_SIGNING_KEY=e2e-signing-key-at-least-32-bytes-long!!",
-                $"--from-literal=SESSION_ENCRYPTION_KEY={sessionKey}",
                 "--dry-run=client", "-o", "yaml"
             ]).ConfigureAwait(false);
 
