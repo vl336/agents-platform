@@ -12,7 +12,6 @@ public class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext> optio
     public DbSet<TaskRun> TaskRuns => Set<TaskRun>();
     public DbSet<TaskMessage> TaskMessages => Set<TaskMessage>();
     public DbSet<ProxyProfileEntity> ProxyProfiles => Set<ProxyProfileEntity>();
-    public DbSet<HarnessAccountProfile> HarnessAccountProfiles => Set<HarnessAccountProfile>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -20,7 +19,6 @@ public class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext> optio
         modelBuilder.ApplyConfiguration(new TaskRunConfiguration());
         modelBuilder.ApplyConfiguration(new TaskMessageConfiguration());
         modelBuilder.ApplyConfiguration(new ProxyProfileConfiguration());
-        modelBuilder.ApplyConfiguration(new HarnessAccountProfileConfiguration());
 
         base.OnModelCreating(modelBuilder);
     }

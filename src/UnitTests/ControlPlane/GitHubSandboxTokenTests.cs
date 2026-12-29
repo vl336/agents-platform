@@ -45,7 +45,6 @@ public sealed class GitHubSandboxTokenTests
             ProxyPort: 10801,
             HarnessType: HarnessType.Agy,
             AuthToken: "runner-jwt",
-            SessionBundleBase64: null,
             GitHubToken: "ghp_scoped_pat");
 
         var secret = KubernetesSandboxSpecBuilder.BuildRunSecret(
@@ -54,7 +53,6 @@ public sealed class GitHubSandboxTokenTests
             runId,
             "runner-jwt",
             options,
-            null,
             request.GitHubToken);
         var pod = KubernetesSandboxSpecBuilder.BuildPod(
             "agent-run-gh",

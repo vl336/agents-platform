@@ -21,28 +21,22 @@ public sealed record AgyAuthContext(
     string HomeDirectory,
     IReadOnlyDictionary<string, string> ProxyEnvironment,
     IInteractiveAuthHandler AuthHandler,
-    IHarnessEventSink Events,
-    string? InitialSessionBundleBase64 = null);
+    IHarnessEventSink Events);
 
 public sealed record AgyAuthResult(
     bool Succeeded,
     bool ReusedExistingSession,
-    bool SessionUpdated,
     string? ErrorCode = null,
-    string? ErrorMessage = null,
-    string? CapturedSessionBundleBase64 = null)
+    string? ErrorMessage = null)
 {
-    public static AgyAuthResult Ok(
-        bool reusedExistingSession,
-        bool sessionUpdated = false,
-        string? capturedSessionBundleBase64 = null) =>
-        new(true, reusedExistingSession, sessionUpdated, CapturedSessionBundleBase64: capturedSessionBundleBase64);
+    public static AgyAuthResult Ok(bool reusedExistingSession) =>
+        new(true, reusedExistingSession);
 
     public static AgyAuthResult NeedsReauth(string errorMessage) =>
-        new(false, false, false, ProtocolErrorCodes.NeedsReauth, errorMessage);
+        new(false, false, ProtocolErrorCodes.NeedsReauth, errorMessage);
 
     public static AgyAuthResult Failure(string errorCode, string errorMessage) =>
-        new(false, false, false, errorCode, errorMessage);
+        new(false, false, errorCode, errorMessage);
 }
 
 public interface IAgyAuthAdapter
@@ -53,10 +47,9 @@ public interface IAgyAuthAdapter
 }
 
 /// <summary>
-/// Manages Antigravity CLI (<c>agy</c>) session restoration, interactive browser-less login
+/// Manages Antigravity CLI (<c>agy</c>) status checks and interactive browser-less login
 /// (<c>agy login --no-browser</c> URL -> code via <see cref="IInteractiveAuthHandler"/>),
-/// session capture back to ControlPlane, and zero-retry fail-fast <see cref="ProtocolErrorCodes.NeedsReauth"/>
-/// on invalid/expired credentials.
+/// failing fast on timeouts, quota limits (429), and invalid credentials.
 /// </summary>
 public sealed partial class AgyAuthAdapter(
     ILogger<AgyAuthAdapter> logger,
@@ -79,60 +72,36 @@ public sealed partial class AgyAuthAdapter(
 
         Directory.CreateDirectory(context.HomeDirectory);
 
-        var hadInitialSession = !string.IsNullOrWhiteSpace(context.InitialSessionBundleBase64);
-        if (hadInitialSession)
-        {
-            try
-            {
-                var restored = AgySessionStore.RestoreBundle(context.HomeDirectory, context.InitialSessionBundleBase64!);
-                _logger.LogInformation("Restored {FileCount} agy session file(s) into runner home directory.", restored);
-            }
-            catch (Exception ex) when (ex is InvalidDataException or FormatException)
-            {
-                _logger.LogWarning(ex, "Stored agy session bundle is invalid; failing fast with NEEDS_REAUTH.");
-                return AgyAuthResult.NeedsReauth("Stored harness session bundle is invalid or corrupted.");
-            }
-        }
-
         // Step 1: Check whether agy already has a valid session.
         var statusCheck = await RunStatusCheckAsync(context, cancellationToken).ConfigureAwait(false);
         if (statusCheck.ExitCode == 0)
         {
             await context.Events.LogAsync(
                 RunLogLevel.Info,
-                hadInitialSession
-                    ? "Reused stored agy session without interactive login."
-                    : "Existing agy session is already active.",
+                "Existing agy session is already active.",
                 cancellationToken).ConfigureAwait(false);
             return AgyAuthResult.Ok(reusedExistingSession: true);
         }
 
-        // Step 2: If a stored session was injected and failed status check, DO NOT retry or loop —
-        // classify transient/quota errors separately so only auth failures mark the profile NeedsReauth.
-        if (hadInitialSession)
+        if (statusCheck.ExitCode == -1)
         {
             var reason = AgyAuthErrorClassifier.SanitizeErrorMessage(
                 statusCheck.CombinedOutput,
-                "Stored agy session is expired or invalid.");
-
-            if (statusCheck.ExitCode == -1)
-            {
-                _logger.LogWarning("Timed out running 'agy login --status'; failing run without marking profile NeedsReauth.");
-                return AgyAuthResult.Failure("AUTH_STATUS_TIMEOUT", reason);
-            }
-
-            var errorKind = AgyAuthErrorClassifier.Classify(statusCheck.CombinedOutput);
-            if (errorKind == AgyErrorKind.QuotaExceeded)
-            {
-                _logger.LogWarning("agy login --status hit quota limit (429); returning QUOTA_EXCEEDED.");
-                return AgyAuthResult.Failure(ProtocolErrorCodes.QuotaExceeded, reason);
-            }
-
-            _logger.LogWarning("Stored agy session failed status check (exit={ExitCode}); returning NEEDS_REAUTH with 0 retries.", statusCheck.ExitCode);
-            return AgyAuthResult.NeedsReauth(reason);
+                "Timed out waiting for 'agy login --status'.");
+            _logger.LogWarning("Timed out running 'agy login --status'; failing fast with AUTH_STATUS_TIMEOUT.");
+            return AgyAuthResult.Failure("AUTH_STATUS_TIMEOUT", reason);
         }
 
-        // Step 3: No stored session — run interactive `agy login --no-browser` once (0 retries).
+        if (AgyAuthErrorClassifier.Classify(statusCheck.CombinedOutput) == AgyErrorKind.QuotaExceeded)
+        {
+            var reason = AgyAuthErrorClassifier.SanitizeErrorMessage(
+                statusCheck.CombinedOutput,
+                "agy login --status hit quota limit (429).");
+            _logger.LogWarning("agy login --status hit quota limit (429); failing fast with QUOTA_EXCEEDED.");
+            return AgyAuthResult.Failure(ProtocolErrorCodes.QuotaExceeded, reason);
+        }
+
+        // Step 2: Run interactive `agy login --no-browser` once (0 retries).
         return await RunInteractiveLoginAsync(context, cancellationToken).ConfigureAwait(false);
     }
 
@@ -291,26 +260,11 @@ public sealed partial class AgyAuthAdapter(
                 await ObserveTasksSafeAsync(stdoutTask, stderrTask).ConfigureAwait(false);
             }
 
-            // Capture the freshly persisted session files and ship them back to ControlPlane.
-            var sessionBundle = AgySessionStore.CaptureBundle(context.HomeDirectory);
-            if (!string.IsNullOrWhiteSpace(sessionBundle))
-            {
-                await context.Events.ReportSessionStateAsync(sessionBundle, cancellationToken).ConfigureAwait(false);
-                await context.Events.LogAsync(
-                    RunLogLevel.Info,
-                    "agy authorization succeeded and session state was saved to ControlPlane.",
-                    cancellationToken).ConfigureAwait(false);
-                return AgyAuthResult.Ok(
-                    reusedExistingSession: false,
-                    sessionUpdated: true,
-                    capturedSessionBundleBase64: sessionBundle);
-            }
-
             await context.Events.LogAsync(
-                RunLogLevel.Warning,
-                "agy authorization succeeded, but no session files were found under runner home directory.",
+                RunLogLevel.Info,
+                "agy authorization succeeded.",
                 cancellationToken).ConfigureAwait(false);
-            return AgyAuthResult.Ok(reusedExistingSession: false, sessionUpdated: false);
+            return AgyAuthResult.Ok(reusedExistingSession: false);
         }
         finally
         {

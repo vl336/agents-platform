@@ -10,7 +10,6 @@ public class TaskRun
     public string? PvcName { get; set; }
     public required string ProxyProfile { get; set; }
     public HarnessType HarnessType { get; set; } = HarnessType.Mock;
-    public Guid? HarnessProfileId { get; set; }
     public RunStatus Status { get; set; } = RunStatus.Starting;
     public RunOutcome? Outcome { get; set; }
     public long LastSequence { get; set; }
@@ -23,6 +22,5 @@ public class TaskRun
     public DateTimeOffset? LastHeartbeatAt { get; set; }
 
     public AgentTask? Task { get; set; }
-    public HarnessAccountProfile? HarnessProfile { get; set; }
     public ICollection<TaskMessage> Messages { get; set; } = [];
 }

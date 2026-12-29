@@ -21,14 +21,10 @@ public sealed class RunnerEventProcessor(
     RunnerConnectionRegistry connectionRegistry,
     IRunnerTokenService tokenService,
     ISandboxOrchestrator sandboxOrchestrator,
-    ISessionStateProtector sessionStateProtector,
     ILogger<RunnerEventProcessor> logger,
     TimeProvider? timeProvider = null)
 {
     private static readonly JsonSerializerOptions MetadataJsonOptions = CreateMetadataJsonOptions();
-    private static readonly TimeSpan DefaultQuotaCooldown = TimeSpan.FromMinutes(15);
-    private static readonly TimeSpan MinQuotaCooldown = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan MaxQuotaCooldown = TimeSpan.FromHours(24);
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     public async Task<EventAck> ProcessEventAsync(
@@ -90,33 +86,6 @@ public sealed class RunnerEventProcessor(
                 LastCommittedSequence: 0,
                 EventRejectCode.PayloadTooLarge,
                 $"RunLogEvent.Text exceeds MaxLogChunkBytes ({ProtocolConstants.MaxLogChunkBytes} bytes).");
-        }
-
-        if (evt is SessionStateUpdatedEvent sessionSizeEvt)
-        {
-            if (string.IsNullOrWhiteSpace(sessionSizeEvt.SessionBundleBase64))
-            {
-                return new EventAck(
-                    evt.EventId,
-                    evt.Sequence,
-                    Accepted: false,
-                    Duplicate: false,
-                    LastCommittedSequence: 0,
-                    EventRejectCode.None,
-                    "SessionStateUpdatedEvent.SessionBundleBase64 must not be empty.");
-            }
-
-            if (Encoding.UTF8.GetByteCount(sessionSizeEvt.SessionBundleBase64) > ProtocolConstants.MaxSessionBundleBytes)
-            {
-                return new EventAck(
-                    evt.EventId,
-                    evt.Sequence,
-                    Accepted: false,
-                    Duplicate: false,
-                    LastCommittedSequence: 0,
-                    EventRejectCode.PayloadTooLarge,
-                    $"SessionStateUpdatedEvent.SessionBundleBase64 exceeds MaxSessionBundleBytes ({ProtocolConstants.MaxSessionBundleBytes} bytes).");
-            }
         }
 
         await using var probeDb = await dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
@@ -236,93 +205,10 @@ public sealed class RunnerEventProcessor(
                         startTaskToSend = await BuildStartTaskCommandAsync(db, run, task, now, ct).ConfigureAwait(false);
                     }
 
-                    if (evt is SessionStateUpdatedEvent sessionEvt && run.HarnessProfileId.HasValue)
-                    {
-                        var profile = await db.HarnessAccountProfiles
-                            .FromSqlInterpolated($"SELECT * FROM \"HarnessAccountProfiles\" WHERE \"Id\" = {run.HarnessProfileId.Value} FOR UPDATE")
-                            .FirstOrDefaultAsync(ct)
-                            .ConfigureAwait(false);
-
-                        if (profile is not null)
-                        {
-                            profile.SessionStateEncrypted = sessionStateProtector.Encrypt(sessionEvt.SessionBundleBase64);
-                            if (profile.Status != HarnessAccountStatus.Disabled)
-                            {
-                                profile.Status = HarnessAccountStatus.Active;
-                                profile.StatusReason = null;
-                                profile.CooldownUntil = null;
-                            }
-
-                            profile.UpdatedAt = now;
-                        }
-                    }
-
                     if (evt is RunCompletedEvent completedEvt)
                     {
                         markTerminal = true;
                         podNameToCleanup = run.PodName;
-
-                        if (run.HarnessProfileId.HasValue)
-                        {
-                            var isNeedsReauth = string.Equals(
-                                completedEvt.ErrorCode,
-                                ProtocolErrorCodes.NeedsReauth,
-                                StringComparison.OrdinalIgnoreCase);
-                            var isQuotaExceeded = string.Equals(
-                                completedEvt.ErrorCode,
-                                ProtocolErrorCodes.QuotaExceeded,
-                                StringComparison.OrdinalIgnoreCase);
-                            var isCompletedOk = completedEvt.Outcome == RunOutcome.Completed;
-
-                            if (isNeedsReauth || isQuotaExceeded || isCompletedOk)
-                            {
-                                var profile = await db.HarnessAccountProfiles
-                                    .FromSqlInterpolated($"SELECT * FROM \"HarnessAccountProfiles\" WHERE \"Id\" = {run.HarnessProfileId.Value} FOR UPDATE")
-                                    .FirstOrDefaultAsync(ct)
-                                    .ConfigureAwait(false);
-
-                                if (profile is not null && profile.Status != HarnessAccountStatus.Disabled)
-                                {
-                                    if (isNeedsReauth)
-                                    {
-                                        var rawReason = string.IsNullOrWhiteSpace(completedEvt.ErrorMessage)
-                                            ? "Authorization required."
-                                            : completedEvt.ErrorMessage;
-                                        profile.Status = HarnessAccountStatus.NeedsReauth;
-                                        profile.CooldownUntil = null;
-                                        profile.StatusReason = rawReason.Length <= 500 ? rawReason : rawReason[..500];
-                                        profile.UpdatedAt = now;
-                                    }
-                                    else if (isQuotaExceeded && profile.Status != HarnessAccountStatus.NeedsReauth)
-                                    {
-                                        var rawReason = string.IsNullOrWhiteSpace(completedEvt.ErrorMessage)
-                                            ? "Harness quota exceeded (429)."
-                                            : completedEvt.ErrorMessage;
-                                        var cooldownUntil = ResolveCooldownUntil(completedEvt.RetryAfter, now);
-                                        if (profile.Status == HarnessAccountStatus.Cooldown &&
-                                            profile.CooldownUntil is not null &&
-                                            profile.CooldownUntil.Value > cooldownUntil)
-                                        {
-                                            cooldownUntil = profile.CooldownUntil.Value;
-                                        }
-
-                                        profile.Status = HarnessAccountStatus.Cooldown;
-                                        profile.CooldownUntil = cooldownUntil;
-                                        profile.StatusReason = rawReason.Length <= 500 ? rawReason : rawReason[..500];
-                                        profile.UpdatedAt = now;
-                                    }
-                                    else if (isCompletedOk &&
-                                             profile.Status == HarnessAccountStatus.Cooldown &&
-                                             (profile.CooldownUntil is null || profile.CooldownUntil <= now))
-                                    {
-                                        profile.Status = HarnessAccountStatus.Active;
-                                        profile.CooldownUntil = null;
-                                        profile.StatusReason = null;
-                                        profile.UpdatedAt = now;
-                                    }
-                                }
-                            }
-                        }
                     }
 
                     await db.SaveChangesAsync(ct).ConfigureAwait(false);
@@ -593,22 +479,6 @@ public sealed class RunnerEventProcessor(
                 };
                 return null;
 
-            case SessionStateUpdatedEvent sessionEvt:
-                // Never persist plaintext session bundle in TaskMessages.
-                message = new TaskMessage
-                {
-                    Id = Guid.NewGuid(),
-                    TaskId = run.TaskId,
-                    RunId = run.Id,
-                    Kind = TaskMessageKind.SystemEvent,
-                    Sequence = sessionEvt.Sequence,
-                    EventId = sessionEvt.EventId,
-                    Content = "Harness session state updated.",
-                    MetadataJson = JsonSerializer.Serialize(new { run.HarnessProfileId }, MetadataJsonOptions),
-                    CreatedAt = sessionEvt.Timestamp
-                };
-                return null;
-
             case RunCompletedEvent completed:
                 var targetStatus = completed.Outcome.ToRunStatus();
                 if (!IsValidTransition(run.Status, targetStatus))
@@ -682,24 +552,6 @@ public sealed class RunnerEventProcessor(
         (RunStatus.Cancelling, RunStatus.Cancelling or RunStatus.Completed or RunStatus.Cancelled or RunStatus.Failed or RunStatus.TimedOut) => true,
         _ => false
     };
-
-    private static DateTimeOffset ResolveCooldownUntil(DateTimeOffset? requestedRetryAfter, DateTimeOffset now)
-    {
-        if (requestedRetryAfter is null)
-        {
-            return now + DefaultQuotaCooldown;
-        }
-
-        var minUntil = now + MinQuotaCooldown;
-        var maxUntil = now + MaxQuotaCooldown;
-
-        if (requestedRetryAfter.Value < minUntil)
-        {
-            return minUntil;
-        }
-
-        return requestedRetryAfter.Value > maxUntil ? maxUntil : requestedRetryAfter.Value;
-    }
 
     private static bool IsCompatibleProtocolVersion(string? version)
     {

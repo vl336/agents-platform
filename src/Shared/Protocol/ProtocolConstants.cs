@@ -8,7 +8,6 @@ public static class ProtocolConstants
     public const string ProtocolVersion = "1.0";
     public const string RunnerHubPath = "/hubs/runner";
     public const string TokenEnvironmentVariable = "RUNNER_AUTH_TOKEN";
-    public const string SessionBundleEnvironmentVariable = "HARNESS_SESSION_BUNDLE";
     public const string GitHubTokenEnvironmentVariable = "GH_TOKEN";
     public const string AuthorizationScheme = "Bearer";
 
@@ -27,7 +26,6 @@ public static class ProtocolConstants
 
     public const int MaxMessageSizeBytes = 256 * 1024;
     public const int MaxLogChunkBytes = 16 * 1024;
-    public const int MaxSessionBundleBytes = 192 * 1024;
 
     public static readonly IReadOnlyList<int> ReconnectDelaysSeconds =
         Array.AsReadOnly([0, 2, 5, 10, 15, 30]);

@@ -61,11 +61,6 @@ public class AgentTaskConfiguration : IEntityTypeConfiguration<AgentTask>
             .HasPrincipalKey(p => p.Name)
             .OnDelete(DeleteBehavior.Restrict);
 
-        builder.HasOne(t => t.HarnessProfile)
-            .WithMany()
-            .HasForeignKey(t => t.HarnessProfileId)
-            .OnDelete(DeleteBehavior.Restrict);
-
         builder.HasIndex(t => t.Status);
         builder.HasIndex(t => t.CreatedAt);
         builder.HasIndex(t => t.PvcName);

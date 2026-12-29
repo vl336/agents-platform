@@ -252,7 +252,6 @@ public sealed class AgyAgentHarnessTests : IDisposable
             UserInputResponses: userInputs,
             AuthHandler: new NoOpAuthHandler(),
             Events: events,
-            InitialSessionBundleBase64: null,
             HomeDirectory: home);
 
     private string CreateFakeAgyExecutable(string mode)
@@ -381,9 +380,6 @@ public sealed class AgyAgentHarnessTests : IDisposable
         }
 
         public Task RequestUserInputAsync(Guid requestId, string question, IReadOnlyList<string>? options = null, CancellationToken cancellationToken = default) =>
-            Task.CompletedTask;
-
-        public Task ReportSessionStateAsync(string sessionBundleBase64, CancellationToken cancellationToken = default) =>
             Task.CompletedTask;
     }
 }

@@ -100,31 +100,3 @@ public class ProxyProfileRepository(ControlPlaneDbContext dbContext) : IProxyPro
 
     public void Update(ProxyProfileEntity profile) => dbContext.ProxyProfiles.Update(profile);
 }
-
-public interface IHarnessAccountProfileRepository
-{
-    Task<HarnessAccountProfile?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
-    Task<HarnessAccountProfile?> GetByNameAsync(string name, CancellationToken cancellationToken = default);
-    Task<List<HarnessAccountProfile>> GetAllAsync(CancellationToken cancellationToken = default);
-    void Add(HarnessAccountProfile profile);
-    void Update(HarnessAccountProfile profile);
-}
-
-public class HarnessAccountProfileRepository(ControlPlaneDbContext dbContext) : IHarnessAccountProfileRepository
-{
-    public Task<HarnessAccountProfile?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
-        dbContext.HarnessAccountProfiles.FirstOrDefaultAsync(p => p.Id == id, cancellationToken);
-
-    public Task<HarnessAccountProfile?> GetByNameAsync(string name, CancellationToken cancellationToken = default) =>
-        dbContext.HarnessAccountProfiles.FirstOrDefaultAsync(p => p.Name == name, cancellationToken);
-
-    public Task<List<HarnessAccountProfile>> GetAllAsync(CancellationToken cancellationToken = default) =>
-        dbContext.HarnessAccountProfiles
-            .AsNoTracking()
-            .OrderBy(p => p.Name)
-            .ToListAsync(cancellationToken);
-
-    public void Add(HarnessAccountProfile profile) => dbContext.HarnessAccountProfiles.Add(profile);
-
-    public void Update(HarnessAccountProfile profile) => dbContext.HarnessAccountProfiles.Update(profile);
-}

@@ -422,7 +422,6 @@ public sealed class RunnerChannelClientTests
         public Task<EventAck> ReportAgentMessageAsync(AgentMessageEvent evt) => Task.FromResult(state.RecordEvent(evt));
         public Task<EventAck> RequestAuthAsync(AuthRequiredEvent evt) => Task.FromResult(state.RecordEvent(evt));
         public Task<EventAck> RequestUserInputAsync(UserInputRequiredEvent evt) => Task.FromResult(state.RecordEvent(evt));
-        public Task<EventAck> ReportSessionStateAsync(SessionStateUpdatedEvent evt) => Task.FromResult(state.RecordEvent(evt));
         public Task<EventAck> ReportCompletedAsync(RunCompletedEvent evt) => Task.FromResult(state.RecordEvent(evt));
 
         public Task AckCommandAsync(CommandAck ack)

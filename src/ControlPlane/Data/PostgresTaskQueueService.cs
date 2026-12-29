@@ -30,8 +30,7 @@ public sealed class PostgresTaskQueueService(
     //  1. Has an enabled ProxyProfile in ProxyProfiles.
     //  2. Has no active (non-terminal) TaskRun for the same TaskId.
     //  3. If PvcName is set, is not in excludedPvcs and has no active TaskRun for the same PvcName.
-    //  4. If HarnessProfileId is set, the profile matches HarnessType and is Active (or Cooldown has expired).
-    //  5. Is not in excludedIds.
+    //  4. Is not in excludedIds.
     // Uses FOR UPDATE OF t SKIP LOCKED so concurrent workers never block on or double-claim rows.
     private const string ClaimCandidateSql = """
         SELECT t.*
@@ -61,19 +60,6 @@ public sealed class PostgresTaskQueueService(
                   FROM "TaskRuns" AS r
                   WHERE r."PvcName" = t."PvcName"
                     AND r."Status" NOT IN ('Completed', 'Failed', 'Cancelled', 'TimedOut')
-              )
-          )
-          AND (
-              t."HarnessProfileId" IS NULL
-              OR EXISTS (
-                  SELECT 1
-                  FROM "HarnessAccountProfiles" AS p
-                  WHERE p."Id" = t."HarnessProfileId"
-                    AND p."HarnessType" = t."HarnessType"
-                    AND (
-                        p."Status" = 'Active'
-                        OR (p."Status" = 'Cooldown' AND (p."CooldownUntil" IS NULL OR p."CooldownUntil" <= now()))
-                    )
               )
           )
         ORDER BY t."CreatedAt" ASC, t."Id" ASC
@@ -162,24 +148,6 @@ public sealed class PostgresTaskQueueService(
 
                         var now = DateTimeOffset.UtcNow;
 
-                        // Reset expired Cooldown profile back to Active atomically when claiming a task.
-                        if (task.HarnessProfileId is { } profileId)
-                        {
-                            var profile = await db.HarnessAccountProfiles
-                                .FirstOrDefaultAsync(p => p.Id == profileId, ct)
-                                .ConfigureAwait(false);
-
-                            if (profile is not null &&
-                                profile.Status == HarnessAccountStatus.Cooldown &&
-                                (profile.CooldownUntil is null || profile.CooldownUntil <= now))
-                            {
-                                profile.Status = HarnessAccountStatus.Active;
-                                profile.CooldownUntil = null;
-                                profile.StatusReason = null;
-                                profile.UpdatedAt = now;
-                            }
-                        }
-
                         task.Status = AgentTaskStatus.Running;
                         task.UpdatedAt = now;
 
@@ -190,7 +158,6 @@ public sealed class PostgresTaskQueueService(
                             PvcName = task.PvcName,
                             ProxyProfile = task.ProxyProfile,
                             HarnessType = task.HarnessType,
-                            HarnessProfileId = task.HarnessProfileId,
                             Status = RunStatus.Starting,
                             ClaimedBy = workerId,
                             StartedAt = now

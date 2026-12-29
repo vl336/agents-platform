@@ -10,7 +10,6 @@ internal sealed class ControlPlaneUnitOfWork(ControlPlaneDbContext dbContext)
     public ITaskRunRepository TaskRuns { get; } = new TaskRunRepository(dbContext);
     public ITaskMessageRepository TaskMessages { get; } = new TaskMessageRepository(dbContext);
     public IProxyProfileRepository ProxyProfiles { get; } = new ProxyProfileRepository(dbContext);
-    public IHarnessAccountProfileRepository HarnessAccountProfiles { get; } = new HarnessAccountProfileRepository(dbContext);
 
     public async Task<T> ExecuteInTransactionAsync<T>(
         Func<Task<T>> operation,

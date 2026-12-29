@@ -64,11 +64,6 @@ public class TaskRunConfiguration : IEntityTypeConfiguration<TaskRun>
             .HasPrincipalKey(p => p.Name)
             .OnDelete(DeleteBehavior.Restrict);
 
-        builder.HasOne(r => r.HarnessProfile)
-            .WithMany()
-            .HasForeignKey(r => r.HarnessProfileId)
-            .OnDelete(DeleteBehavior.SetNull);
-
         builder.HasIndex(r => new { r.TaskId, r.StartedAt }, "IX_TaskRuns_TaskId_StartedAt");
         builder.HasIndex(r => r.Status);
         builder.HasIndex(r => r.PodName);
