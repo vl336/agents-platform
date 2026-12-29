@@ -86,8 +86,7 @@ public static class KubernetesSandboxSpecBuilder
         string authToken,
         SandboxOrchestrationOptions options,
         string? sessionBundleBase64 = null,
-        string? gitHubToken = null,
-        string? googleWorkspaceConfigJson = null)
+        string? gitHubToken = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentException.ThrowIfNullOrWhiteSpace(authToken);
@@ -106,11 +105,6 @@ public static class KubernetesSandboxSpecBuilder
         if (!string.IsNullOrWhiteSpace(gitHubToken))
         {
             stringData[ProtocolConstants.GitHubTokenEnvironmentVariable] = gitHubToken;
-        }
-
-        if (!string.IsNullOrWhiteSpace(googleWorkspaceConfigJson))
-        {
-            stringData[ProtocolConstants.GoogleWorkspaceConfigEnvironmentVariable] = googleWorkspaceConfigJson;
         }
 
         return new V1Secret
@@ -225,23 +219,6 @@ public static class KubernetesSandboxSpecBuilder
                     {
                         Name = secretName,
                         Key = ProtocolConstants.GitHubTokenEnvironmentVariable,
-                        Optional = true
-                    }
-                }
-            });
-        }
-
-        if (!string.IsNullOrWhiteSpace(request.GoogleWorkspaceConfigJson))
-        {
-            envVars.Add(new V1EnvVar
-            {
-                Name = ProtocolConstants.GoogleWorkspaceConfigEnvironmentVariable,
-                ValueFrom = new V1EnvVarSource
-                {
-                    SecretKeyRef = new V1SecretKeySelector
-                    {
-                        Name = secretName,
-                        Key = ProtocolConstants.GoogleWorkspaceConfigEnvironmentVariable,
                         Optional = true
                     }
                 }

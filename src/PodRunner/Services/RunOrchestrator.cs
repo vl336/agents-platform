@@ -21,8 +21,7 @@ public sealed class RunOrchestrator(
     IHarnessFactory? harnessFactory = null,
     string? workspaceDirectory = null,
     ILoggerFactory? loggerFactory = null,
-    string? initialSessionBundleBase64 = null,
-    string? googleWorkspaceConfigJson = null)
+    string? initialSessionBundleBase64 = null)
 {
     private readonly IRunnerChannelClient _channelClient =
         channelClient ?? throw new ArgumentNullException(nameof(channelClient));
@@ -38,9 +37,6 @@ public sealed class RunOrchestrator(
     private readonly string? _initialSessionBundleBase64 = string.IsNullOrWhiteSpace(initialSessionBundleBase64)
         ? null
         : initialSessionBundleBase64.Trim();
-    private readonly string? _googleWorkspaceConfigJson = string.IsNullOrWhiteSpace(googleWorkspaceConfigJson)
-        ? null
-        : googleWorkspaceConfigJson.Trim();
     private readonly ILoggerFactory _loggerFactory = loggerFactory ?? NullLoggerFactory.Instance;
     private readonly ILogger<RunOrchestrator> _logger = (loggerFactory ?? NullLoggerFactory.Instance).CreateLogger<RunOrchestrator>();
 
@@ -175,8 +171,7 @@ public sealed class RunOrchestrator(
                             AuthHandler: authHandler,
                             Events: eventSink,
                             InitialSessionBundleBase64: _initialSessionBundleBase64,
-                            HomeDirectory: homeDirectory,
-                            GoogleWorkspaceConfigJson: _googleWorkspaceConfigJson);
+                            HomeDirectory: homeDirectory);
 
                         result = await harness.RunAsync(harnessContext, ct).ConfigureAwait(false);
                     }

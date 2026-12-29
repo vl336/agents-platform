@@ -123,7 +123,7 @@ public static partial class AgyAuthErrorClassifier
         var cleaned = QuerySecretRegex().Replace(raw, "$1=[REDACTED]");
         cleaned = BearerTokenRegex().Replace(cleaned, "$1[REDACTED]");
         cleaned = JsonSecretRegex().Replace(cleaned, "$1[REDACTED]$2");
-        cleaned = GoogleAccessTokenRegex().Replace(cleaned, "[REDACTED_GOOGLE_TOKEN]");
+        cleaned = GoogleAccessTokenRegex().Replace(cleaned, "[REDACTED]");
         return cleaned;
     }
 

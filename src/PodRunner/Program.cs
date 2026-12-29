@@ -164,7 +164,6 @@ try
 
     var workspaceDir = Environment.GetEnvironmentVariable("WORKSPACE_DIR");
     var initialSessionBundle = Environment.GetEnvironmentVariable(ProtocolConstants.SessionBundleEnvironmentVariable);
-    var googleWorkspaceConfig = Environment.GetEnvironmentVariable(ProtocolConstants.GoogleWorkspaceConfigEnvironmentVariable);
     var egressGuard = new EgressGuard(egressOptions, loggerFactory.CreateLogger<EgressGuard>());
     var workspacePreparer = new GitWorkspacePreparer(loggerFactory.CreateLogger<GitWorkspacePreparer>());
     var agyAuthAdapter = new AgyAuthAdapter(loggerFactory.CreateLogger<AgyAuthAdapter>());
@@ -182,8 +181,7 @@ try
         harnessFactory,
         workspaceDir,
         loggerFactory,
-        initialSessionBundle,
-        googleWorkspaceConfig);
+        initialSessionBundle);
 
     try
     {
