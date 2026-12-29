@@ -1,7 +1,6 @@
 using System.Security.Cryptography;
 using ControlPlane.Data;
 using ControlPlane.Data.Entities;
-using ControlPlane.Integrations;
 using ControlPlane.Orchestration;
 using ControlPlane.RunnerChannel;
 using Microsoft.EntityFrameworkCore;
@@ -47,7 +46,7 @@ public sealed class TaskDispatcher(
     ISessionStateProtector sessionStateProtector,
     IOptions<TaskDispatcherOptions> optionsAccessor,
     ILogger<TaskDispatcher> logger,
-    ISandboxVcsTokenProvider? vcsTokenProvider = null)
+    GitHubSandboxTokenProvider gitHubTokenProvider)
 {
     private readonly TaskDispatcherOptions _options = optionsAccessor.Value;
 
@@ -145,7 +144,7 @@ public sealed class TaskDispatcher(
                 .ConfigureAwait(false);
 
             var authToken = tokenService.IssueToken(run.Id, task.Id, expectedPodName);
-            var scopedGitHubToken = vcsTokenProvider?.ResolveTokenForRepository(task.RepositoryUrl);
+            var scopedGitHubToken = gitHubTokenProvider.ResolveTokenForRepository(task.RepositoryUrl);
 
             var started = await sandboxOrchestrator.StartSandboxAsync(
                 new StartSandboxRequest(
@@ -168,7 +167,7 @@ public sealed class TaskDispatcher(
             }
 
             logger.LogInformation(
-                "Dispatched task {TaskId} run {RunId} -> Pod '{PodName}' on PVC '{PvcName}' (hasSession={HasSession}, hasVcsToken={HasVcsToken})",
+                "Dispatched task {TaskId} run {RunId} -> Pod '{PodName}' on PVC '{PvcName}' (hasSession={HasSession}, hasGhToken={HasGhToken})",
                 task.Id,
                 run.Id,
                 started.PodName,

@@ -38,17 +38,6 @@ namespace ControlPlane.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasDefaultValueSql("now()");
 
-                    b.Property<string>("ExternalKey")
-                        .HasMaxLength(256)
-                        .HasColumnType("character varying(256)");
-
-                    b.Property<string>("ExternalMetadataJson")
-                        .HasColumnType("jsonb");
-
-                    b.Property<string>("ExternalProvider")
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
-
                     b.Property<Guid?>("HarnessProfileId")
                         .HasColumnType("uuid");
 
@@ -104,10 +93,6 @@ namespace ControlPlane.Data.Migrations
                     b.HasIndex("PvcName");
 
                     b.HasIndex("Status");
-
-                    b.HasIndex(new[] { "ExternalProvider", "ExternalKey" }, "IX_AgentTasks_ExternalSource")
-                        .IsUnique()
-                        .HasFilter("\"ExternalProvider\" IS NOT NULL AND \"ExternalKey\" IS NOT NULL");
 
                     b.HasIndex(new[] { "CreatedAt", "Id" }, "IX_AgentTasks_PendingQueue")
                         .HasFilter("\"Status\" = 'Pending'");
@@ -354,41 +339,6 @@ namespace ControlPlane.Data.Migrations
                         {
                             t.HasCheckConstraint("CK_TaskRuns_PvcName_NotBlank", "\"PvcName\" IS NULL OR btrim(\"PvcName\") <> ''");
                         });
-                });
-
-            modelBuilder.Entity("ControlPlane.Data.Entities.WebhookDelivery", b =>
-                {
-                    b.Property<string>("DeliveryId")
-                        .HasMaxLength(128)
-                        .HasColumnType("character varying(128)");
-
-                    b.Property<string>("EventType")
-                        .IsRequired()
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)");
-
-                    b.Property<string>("Provider")
-                        .IsRequired()
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
-
-                    b.Property<DateTimeOffset>("ReceivedAt")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("timestamp with time zone")
-                        .HasDefaultValueSql("now()");
-
-                    b.Property<string>("Repository")
-                        .HasMaxLength(200)
-                        .HasColumnType("character varying(200)");
-
-                    b.Property<Guid?>("TaskId")
-                        .HasColumnType("uuid");
-
-                    b.HasKey("DeliveryId");
-
-                    b.HasIndex("ReceivedAt");
-
-                    b.ToTable("WebhookDeliveries");
                 });
 
             modelBuilder.Entity("ControlPlane.Data.Entities.AgentTask", b =>

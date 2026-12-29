@@ -523,6 +523,7 @@ public sealed class AgyAuthAndSessionIntegrationTests(PostgresContainerFixture p
             builder.Services.AddSingleton<IRunnerCommandDispatcher>(sp => sp.GetRequiredService<RunnerConnectionRegistry>());
             builder.Services.AddSingleton<RunnerEventProcessor>();
             builder.Services.AddSingleton<ITaskMessagingService, TaskMessagingService>();
+            builder.Services.AddSingleton<GitHubSandboxTokenProvider>();
             builder.Services.AddSingleton<TaskDispatcher>();
 
             builder.Services

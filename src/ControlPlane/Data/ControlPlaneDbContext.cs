@@ -13,7 +13,6 @@ public class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext> optio
     public DbSet<TaskMessage> TaskMessages => Set<TaskMessage>();
     public DbSet<ProxyProfileEntity> ProxyProfiles => Set<ProxyProfileEntity>();
     public DbSet<HarnessAccountProfile> HarnessAccountProfiles => Set<HarnessAccountProfile>();
-    public DbSet<WebhookDelivery> WebhookDeliveries => Set<WebhookDelivery>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -22,7 +21,6 @@ public class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext> optio
         modelBuilder.ApplyConfiguration(new TaskMessageConfiguration());
         modelBuilder.ApplyConfiguration(new ProxyProfileConfiguration());
         modelBuilder.ApplyConfiguration(new HarnessAccountProfileConfiguration());
-        modelBuilder.ApplyConfiguration(new WebhookDeliveryConfiguration());
 
         base.OnModelCreating(modelBuilder);
     }

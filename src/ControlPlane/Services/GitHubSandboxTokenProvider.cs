@@ -1,59 +1,21 @@
-using ControlPlane.Data;
 using Microsoft.Extensions.Options;
-using Shared.Protocol;
 
-namespace ControlPlane.Integrations.GitHub;
+namespace ControlPlane.Services;
 
-public sealed class GitHubIntegrationOptions
+public sealed class GitHubSandboxTokenOptions
 {
     public const string SectionName = "Integrations:GitHub";
 
-    public const string ProviderName = "github";
-    public const string BotCommentMarker = "<!-- agents-platform-bot -->";
-
-    public string? WebhookSecret { get; set; }
-
-    public string? ApiToken { get; set; }
-
-    public string ApiBaseUrl { get; set; } = "https://api.github.com";
-
     /// <summary>
-    /// Explicit allowlist of GitHub repositories ("owner/repo") permitted to trigger tasks.
-    /// Fail-closed: empty list rejects all repositories.
+    /// Explicit allowlist of GitHub repositories ("owner/repo") allowed to use <see cref="DefaultSandboxToken"/>
+    /// or <c>GITHUB_SANDBOX_TOKEN</c>.
     /// </summary>
     public List<string> AllowedRepositories { get; set; } = [];
 
     /// <summary>
-    /// Labels that trigger task creation/resumption on <c>issues.labeled</c> and <c>pull_request.labeled</c>.
-    /// </summary>
-    public List<string> TriggerLabels { get; set; } = ["agent", "ai-agent"];
-
-    /// <summary>
-    /// Mention command in issue/PR comments (e.g. "@agent").
-    /// </summary>
-    public string TriggerMention { get; set; } = "@agent";
-
-    /// <summary>
-    /// GitHub <c>author_association</c> values permitted to trigger agent runs via comments
-    /// (prevents arbitrary external users on public repositories from triggering sandboxes).
-    /// </summary>
-    public List<string> AllowedAuthorAssociations { get; set; } = ["OWNER", "MEMBER", "COLLABORATOR"];
-
-    /// <summary>
-    /// Optional explicit allowlist of GitHub sender logins permitted to trigger tasks.
-    /// </summary>
-    public List<string> AllowedSenders { get; set; } = [];
-
-    public string DefaultProxyProfile { get; set; } = ControlPlaneDatabaseMigrator.DefaultProxyProfileName;
-
-    public HarnessType DefaultHarnessType { get; set; } = HarnessType.Agy;
-
-    public Guid? DefaultHarnessProfileId { get; set; }
-
-    public string DefaultBranchPrefix { get; set; } = "agent/issue-";
-
-    /// <summary>
     /// Per-repository least-privilege sandbox tokens (key: "owner/repo", value: fine-grained PAT or GitHub App token).
+    /// Note: Kubernetes Secret/ConfigMap keys forbid '/', so in Kubernetes prefer
+    /// <see cref="AllowedRepositories"/> + <c>GITHUB_SANDBOX_TOKEN</c> (or JSON configuration).
     /// </summary>
     public Dictionary<string, string> RepositorySandboxTokens { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -62,23 +24,16 @@ public sealed class GitHubIntegrationOptions
     /// </summary>
     public string? DefaultSandboxToken { get; set; }
 
-    public string? ResolveWebhookSecret() =>
-        !string.IsNullOrWhiteSpace(WebhookSecret)
-            ? WebhookSecret.Trim()
-            : Environment.GetEnvironmentVariable("GITHUB_WEBHOOK_SECRET")?.Trim();
-
-    public string? ResolveApiToken() =>
-        !string.IsNullOrWhiteSpace(ApiToken)
-            ? ApiToken.Trim()
-            : Environment.GetEnvironmentVariable("GITHUB_API_TOKEN")?.Trim();
-
     public bool IsRepositoryAllowed(string? repositoryFullName) =>
         !string.IsNullOrWhiteSpace(repositoryFullName) &&
         AllowedRepositories.Any(r => string.Equals(r?.Trim(), repositoryFullName.Trim(), StringComparison.OrdinalIgnoreCase));
 }
 
+/// <summary>
+/// Resolves a least-privilege repository-scoped GitHub token to inject into sandbox pods as <c>GH_TOKEN</c>.
+/// </summary>
 public sealed class GitHubSandboxTokenProvider(
-    IOptions<GitHubIntegrationOptions> optionsAccessor) : ISandboxVcsTokenProvider
+    IOptions<GitHubSandboxTokenOptions> optionsAccessor)
 {
     public string? ResolveTokenForRepository(string repositoryUrl)
     {
@@ -137,9 +92,11 @@ public sealed class GitHubSandboxTokenProvider(
         }
 
         var owner = segments[0];
-        var repo = segments[1].EndsWith(".git", StringComparison.OrdinalIgnoreCase)
-            ? segments[1][..^4]
-            : segments[1];
+        var repo = segments[1];
+        if (repo.EndsWith(".git", StringComparison.OrdinalIgnoreCase))
+        {
+            repo = repo[..^4];
+        }
 
         if (string.IsNullOrWhiteSpace(owner) || string.IsNullOrWhiteSpace(repo))
         {

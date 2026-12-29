@@ -64,6 +64,9 @@ public static partial class AgyAuthErrorClassifier
     [GeneratedRegex(@"\bya29\.[A-Za-z0-9\-._~+/]+=*", RegexOptions.Compiled)]
     private static partial Regex GoogleAccessTokenRegex();
 
+    [GeneratedRegex(@"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b", RegexOptions.Compiled)]
+    private static partial Regex GitHubTokenRegex();
+
     [GeneratedRegex(@"(?i)(?:retry[-_\s]?after|try\s+again\s+in|reset[s]?\s+in)\s*[:=]?\s*(\d+)\s*(ms|msec|millisecond|milliseconds|s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours)?\b", RegexOptions.Compiled)]
     private static partial Regex RelativeRetryAfterRegex();
 
@@ -124,6 +127,7 @@ public static partial class AgyAuthErrorClassifier
         cleaned = BearerTokenRegex().Replace(cleaned, "$1[REDACTED]");
         cleaned = JsonSecretRegex().Replace(cleaned, "$1[REDACTED]$2");
         cleaned = GoogleAccessTokenRegex().Replace(cleaned, "[REDACTED]");
+        cleaned = GitHubTokenRegex().Replace(cleaned, "[REDACTED]");
         return cleaned;
     }
 
