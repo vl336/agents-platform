@@ -61,6 +61,14 @@ RUN set -eu; \
 # /home/agent emptyDir or attempts to overwrite read-only /usr/local/bin/agy.
 ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
 
+RUN DEBIAN_FRONTEND=noninteractive apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN git clone https://github.com/QNIX-Dev/eligibility-antigravity-patcher; \
+    cd eligibility-antigravity-patcher; \
+    python3 manager.py patch
+
 # Return to fixed non-root numeric UID:GID required by Kubernetes Pod Security: restricted.
 USER ${AGENT_UID}:${AGENT_GID}
 
