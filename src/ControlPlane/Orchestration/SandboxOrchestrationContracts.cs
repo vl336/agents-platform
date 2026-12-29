@@ -96,10 +96,11 @@ public sealed record StartSandboxRequest(
     int ProxyPort,
     HarnessType HarnessType,
     string AuthToken,
-    string? SessionBundleBase64 = null)
+    string? SessionBundleBase64 = null,
+    string? GitHubToken = null)
 {
     public override string ToString() =>
-        $"StartSandboxRequest {{ TaskId = {TaskId}, RunId = {RunId}, ExistingPvcName = {ExistingPvcName}, ProxyProfile = {ProxyProfile}, ProxyPort = {ProxyPort}, HarnessType = {HarnessType}, AuthToken = [REDACTED], HasSession = {!string.IsNullOrWhiteSpace(SessionBundleBase64)} }}";
+        $"StartSandboxRequest {{ TaskId = {TaskId}, RunId = {RunId}, ExistingPvcName = {ExistingPvcName}, ProxyProfile = {ProxyProfile}, ProxyPort = {ProxyPort}, HarnessType = {HarnessType}, AuthToken = [REDACTED], HasSession = {!string.IsNullOrWhiteSpace(SessionBundleBase64)}, HasGitHubToken = {!string.IsNullOrWhiteSpace(GitHubToken)} }}";
 }
 
 public sealed record StartedSandbox(

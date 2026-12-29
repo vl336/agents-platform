@@ -3,6 +3,7 @@ using ControlPlane.Data;
 using ControlPlane.Extensions;
 using ControlPlane.Orchestration;
 using ControlPlane.RunnerChannel;
+using ControlPlane.Services;
 using Shared.Protocol;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -11,6 +12,9 @@ builder.AddServiceDefaults();
 builder.AddControlPlaneDatabase("agents-platform");
 builder.AddSandboxOrchestration();
 builder.AddRunnerChannel();
+builder.Services.Configure<GitHubSandboxTokenOptions>(
+    builder.Configuration.GetSection(GitHubSandboxTokenOptions.SectionName));
+builder.Services.AddSingleton<GitHubSandboxTokenProvider>();
 
 builder.Services.ConfigureHttpJsonOptions(options => ProtocolJson.Configure(options.SerializerOptions));
 builder.Services.AddOpenApi();

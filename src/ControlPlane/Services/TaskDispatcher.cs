@@ -26,10 +26,11 @@ public sealed record DispatchedSandboxRun(
     string PvcName,
     string PodName,
     string AuthToken,
-    string? SessionBundleBase64 = null)
+    string? SessionBundleBase64 = null,
+    string? GitHubToken = null)
 {
     public override string ToString() =>
-        $"DispatchedSandboxRun {{ TaskId = {TaskId}, RunId = {RunId}, PvcName = {PvcName}, PodName = {PodName}, AuthToken = [REDACTED], HasSession = {!string.IsNullOrWhiteSpace(SessionBundleBase64)} }}";
+        $"DispatchedSandboxRun {{ TaskId = {TaskId}, RunId = {RunId}, PvcName = {PvcName}, PodName = {PodName}, AuthToken = [REDACTED], HasSession = {!string.IsNullOrWhiteSpace(SessionBundleBase64)}, HasGitHubToken = {!string.IsNullOrWhiteSpace(GitHubToken)} }}";
 }
 
 /// <summary>
@@ -44,7 +45,8 @@ public sealed class TaskDispatcher(
     RunnerConnectionRegistry connectionRegistry,
     ISessionStateProtector sessionStateProtector,
     IOptions<TaskDispatcherOptions> optionsAccessor,
-    ILogger<TaskDispatcher> logger)
+    ILogger<TaskDispatcher> logger,
+    GitHubSandboxTokenProvider? gitHubTokenProvider = null)
 {
     private readonly TaskDispatcherOptions _options = optionsAccessor.Value;
 
@@ -142,6 +144,7 @@ public sealed class TaskDispatcher(
                 .ConfigureAwait(false);
 
             var authToken = tokenService.IssueToken(run.Id, task.Id, expectedPodName);
+            var scopedGitHubToken = gitHubTokenProvider?.ResolveTokenForRepository(task.RepositoryUrl);
 
             var started = await sandboxOrchestrator.StartSandboxAsync(
                 new StartSandboxRequest(
@@ -152,7 +155,8 @@ public sealed class TaskDispatcher(
                     ProxyPort: proxyProfile.ProxyPort,
                     HarnessType: run.HarnessType,
                     AuthToken: authToken,
-                    SessionBundleBase64: sessionBundleBase64),
+                    SessionBundleBase64: sessionBundleBase64,
+                    GitHubToken: scopedGitHubToken),
                 cancellationToken).ConfigureAwait(false);
 
             if (!string.Equals(started.PvcName, expectedPvcName, StringComparison.Ordinal) ||
@@ -163,12 +167,13 @@ public sealed class TaskDispatcher(
             }
 
             logger.LogInformation(
-                "Dispatched task {TaskId} run {RunId} -> Pod '{PodName}' on PVC '{PvcName}' (hasSession={HasSession})",
+                "Dispatched task {TaskId} run {RunId} -> Pod '{PodName}' on PVC '{PvcName}' (hasSession={HasSession}, hasGhToken={HasGhToken})",
                 task.Id,
                 run.Id,
                 started.PodName,
                 started.PvcName,
-                !string.IsNullOrWhiteSpace(sessionBundleBase64));
+                !string.IsNullOrWhiteSpace(sessionBundleBase64),
+                !string.IsNullOrWhiteSpace(scopedGitHubToken));
 
             return new DispatchedSandboxRun(
                 task.Id,
@@ -176,7 +181,8 @@ public sealed class TaskDispatcher(
                 started.PvcName,
                 started.PodName,
                 authToken,
-                sessionBundleBase64);
+                sessionBundleBase64,
+                scopedGitHubToken);
         }
         catch (Exception ex)
         {

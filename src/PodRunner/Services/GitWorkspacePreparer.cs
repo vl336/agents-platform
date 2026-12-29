@@ -762,7 +762,50 @@ public sealed partial class GitWorkspacePreparer(
             args.Add($"http.proxy={proxy}");
         }
 
+        // When GH_TOKEN is injected for a GitHub repository, wire gh as an ephemeral credential helper
+        // without persisting any token in .git/config or passing it on the command line.
+        var ghToken = Environment.GetEnvironmentVariable(ProtocolConstants.GitHubTokenEnvironmentVariable);
+        if (!string.IsNullOrWhiteSpace(ghToken) &&
+            (string.Equals(repoUri.Host, "github.com", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(repoUri.Host, "www.github.com", StringComparison.OrdinalIgnoreCase)) &&
+            IsExecutableOnPath("gh"))
+        {
+            var host = repoUri.Host.ToLowerInvariant();
+            args.Add("-c");
+            args.Add("credential.helper=");
+            args.Add("-c");
+            args.Add($"credential.https://{host}.helper=");
+            args.Add("-c");
+            args.Add($"credential.https://{host}.helper=!gh auth git-credential");
+        }
+
         return args;
+    }
+
+    private static bool IsExecutableOnPath(string name)
+    {
+        var pathEnv = Environment.GetEnvironmentVariable("PATH");
+        if (string.IsNullOrWhiteSpace(pathEnv))
+        {
+            return false;
+        }
+
+        var extensions = OperatingSystem.IsWindows()
+            ? new[] { ".exe", ".cmd", ".bat", string.Empty }
+            : new[] { string.Empty };
+
+        foreach (var dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            foreach (var ext in extensions)
+            {
+                if (File.Exists(Path.Combine(dir, name + ext)))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private static async Task EmitLogAsync(
@@ -839,6 +882,12 @@ public sealed partial class GitWorkspacePreparer(
             {
                 AddUriSecrets(tokens, proxyVal);
             }
+        }
+
+        var ghToken = Environment.GetEnvironmentVariable(ProtocolConstants.GitHubTokenEnvironmentVariable);
+        if (!string.IsNullOrWhiteSpace(ghToken))
+        {
+            tokens.Add(ghToken.Trim());
         }
 
         return tokens;
