@@ -145,7 +145,6 @@ public sealed class AgyAgentHarnessTests : IDisposable
         var home = Directory.CreateDirectory(Path.Combine(_tempRoot, "home-ok")).FullName;
 
         var userMessages = Channel.CreateUnbounded<UserMessageCommand>();
-        var userInputs = Channel.CreateUnbounded<UserInputResponseCommand>();
         var events = new RecordingEventSink();
 
         // Queue a follow-up user message before the first turn finishes to verify multi-turn stream-json stdin forwarding.
@@ -161,7 +160,7 @@ public sealed class AgyAgentHarnessTests : IDisposable
             NullLogger<AgyAgentHarness>.Instance,
             new AgyHarnessOptions { Executable = fakeAgy });
 
-        var result = await harness.RunAsync(CreateContext(workspace, home, "First turn prompt", userMessages.Reader, userInputs.Reader, events));
+        var result = await harness.RunAsync(CreateContext(workspace, home, "First turn prompt", userMessages.Reader, events));
 
         Assert.Equal(RunOutcome.Completed, result.Outcome);
         Assert.Contains("Turn 2 complete", result.Summary, StringComparison.Ordinal);
@@ -180,7 +179,6 @@ public sealed class AgyAgentHarnessTests : IDisposable
         var home = Directory.CreateDirectory(Path.Combine(_tempRoot, "home-429")).FullName;
 
         var userMessages = Channel.CreateUnbounded<UserMessageCommand>();
-        var userInputs = Channel.CreateUnbounded<UserInputResponseCommand>();
         var events = new RecordingEventSink();
 
         var harness = new AgyAgentHarness(
@@ -189,7 +187,7 @@ public sealed class AgyAgentHarnessTests : IDisposable
             new AgyHarnessOptions { Executable = fakeAgy });
 
         var before = DateTimeOffset.UtcNow;
-        var result = await harness.RunAsync(CreateContext(workspace, home, "Hit quota", userMessages.Reader, userInputs.Reader, events));
+        var result = await harness.RunAsync(CreateContext(workspace, home, "Hit quota", userMessages.Reader, events));
 
         Assert.Equal(RunOutcome.Failed, result.Outcome);
         Assert.Equal(ProtocolErrorCodes.QuotaExceeded, result.ErrorCode);
@@ -205,7 +203,6 @@ public sealed class AgyAgentHarnessTests : IDisposable
         var home = Directory.CreateDirectory(Path.Combine(_tempRoot, "home-401")).FullName;
 
         var userMessages = Channel.CreateUnbounded<UserMessageCommand>();
-        var userInputs = Channel.CreateUnbounded<UserInputResponseCommand>();
         var events = new RecordingEventSink();
 
         var harness = new AgyAgentHarness(
@@ -213,7 +210,7 @@ public sealed class AgyAgentHarnessTests : IDisposable
             NullLogger<AgyAgentHarness>.Instance,
             new AgyHarnessOptions { Executable = fakeAgy });
 
-        var result = await harness.RunAsync(CreateContext(workspace, home, "Hit 401", userMessages.Reader, userInputs.Reader, events));
+        var result = await harness.RunAsync(CreateContext(workspace, home, "Hit 401", userMessages.Reader, events));
 
         Assert.Equal(RunOutcome.Failed, result.Outcome);
         Assert.Equal(ProtocolErrorCodes.NeedsReauth, result.ErrorCode);
@@ -227,7 +224,6 @@ public sealed class AgyAgentHarnessTests : IDisposable
         var home = Directory.CreateDirectory(Path.Combine(_tempRoot, "home-cancel")).FullName;
 
         var userMessages = Channel.CreateUnbounded<UserMessageCommand>();
-        var userInputs = Channel.CreateUnbounded<UserInputResponseCommand>();
         var events = new RecordingEventSink();
 
         var harness = new AgyAgentHarness(
@@ -237,7 +233,7 @@ public sealed class AgyAgentHarnessTests : IDisposable
 
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(350));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            harness.RunAsync(CreateContext(workspace, home, "Hang forever", userMessages.Reader, userInputs.Reader, events), cts.Token));
+            harness.RunAsync(CreateContext(workspace, home, "Hang forever", userMessages.Reader, events), cts.Token));
     }
 
     private static HarnessExecutionContext CreateContext(
@@ -245,7 +241,6 @@ public sealed class AgyAgentHarnessTests : IDisposable
         string home,
         string prompt,
         ChannelReader<UserMessageCommand> userMessages,
-        ChannelReader<UserInputResponseCommand> userInputs,
         IHarnessEventSink events) =>
         new(
             Command: new StartTaskCommand(
@@ -261,7 +256,6 @@ public sealed class AgyAgentHarnessTests : IDisposable
             WorkspaceDirectory: workspace,
             ProxyEnvironment: new Dictionary<string, string>(),
             UserMessages: userMessages,
-            UserInputResponses: userInputs,
             AuthHandler: new NoOpAuthHandler(),
             Events: events,
             HomeDirectory: home);
@@ -390,8 +384,5 @@ public sealed class AgyAgentHarnessTests : IDisposable
             AgentMessages.Add((messageId, content, isFinal));
             return Task.CompletedTask;
         }
-
-        public Task RequestUserInputAsync(Guid requestId, string question, IReadOnlyList<string>? options = null, CancellationToken cancellationToken = default) =>
-            Task.CompletedTask;
     }
 }

@@ -381,7 +381,7 @@ public sealed class RunnerEventProcessor(
                 run.Status = statusChanged.Status;
                 if (task is not null && task.Status != AgentTaskStatus.Pending)
                 {
-                    task.Status = statusChanged.Status is RunStatus.WaitingForAuth or RunStatus.WaitingForInput
+                    task.Status = statusChanged.Status is RunStatus.WaitingForAuth
                         ? AgentTaskStatus.WaitingForUser
                         : AgentTaskStatus.Running;
                     task.UpdatedAt = now;
@@ -443,21 +443,6 @@ public sealed class RunnerEventProcessor(
                     Content = authReq.AuthUrl,
                     MetadataJson = JsonSerializer.Serialize(new { authReq.RequestId, authReq.Instructions, authReq.ExpiresAt }, MetadataJsonOptions),
                     CreatedAt = authReq.Timestamp
-                };
-                return null;
-
-            case UserInputRequiredEvent inputReq:
-                message = new TaskMessage
-                {
-                    Id = Guid.NewGuid(),
-                    TaskId = run.TaskId,
-                    RunId = run.Id,
-                    Kind = TaskMessageKind.UserInputRequest,
-                    Sequence = inputReq.Sequence,
-                    EventId = inputReq.EventId,
-                    Content = inputReq.Question,
-                    MetadataJson = JsonSerializer.Serialize(new { inputReq.RequestId, inputReq.Options }, MetadataJsonOptions),
-                    CreatedAt = inputReq.Timestamp
                 };
                 return null;
 
@@ -528,9 +513,8 @@ public sealed class RunnerEventProcessor(
         (RunStatus.Starting, RunStatus.VerifyingProxy or RunStatus.Failed or RunStatus.Cancelled or RunStatus.TimedOut) => true,
         (RunStatus.VerifyingProxy, RunStatus.PreparingWorkspace or RunStatus.Cancelling or RunStatus.Failed or RunStatus.TimedOut) => true,
         (RunStatus.PreparingWorkspace, RunStatus.Running or RunStatus.Cancelling or RunStatus.Failed or RunStatus.TimedOut) => true,
-        (RunStatus.Running, RunStatus.WaitingForAuth or RunStatus.WaitingForInput or RunStatus.Cancelling or RunStatus.Completed or RunStatus.Failed or RunStatus.TimedOut) => true,
+        (RunStatus.Running, RunStatus.WaitingForAuth or RunStatus.Cancelling or RunStatus.Completed or RunStatus.Failed or RunStatus.TimedOut) => true,
         (RunStatus.WaitingForAuth, RunStatus.Running or RunStatus.WaitingForAuth or RunStatus.Cancelling or RunStatus.Failed or RunStatus.TimedOut) => true,
-        (RunStatus.WaitingForInput, RunStatus.Running or RunStatus.Cancelling or RunStatus.Failed or RunStatus.TimedOut) => true,
         (RunStatus.Cancelling, RunStatus.Cancelling or RunStatus.Completed or RunStatus.Cancelled or RunStatus.Failed or RunStatus.TimedOut) => true,
         _ => false
     };

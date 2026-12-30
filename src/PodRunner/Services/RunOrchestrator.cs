@@ -125,11 +125,6 @@ public sealed class RunOrchestrator(
                         SingleReader = false,
                         SingleWriter = true
                     });
-                    var userInputResponses = Channel.CreateUnbounded<UserInputResponseCommand>(new UnboundedChannelOptions
-                    {
-                        SingleReader = true,
-                        SingleWriter = true
-                    });
 
                     var authHandler = new RunnerInteractiveAuthHandler(
                         _channelClient,
@@ -140,7 +135,6 @@ public sealed class RunOrchestrator(
 
                     var pumpTask = PumpCommandsAsync(
                         userMessages.Writer,
-                        userInputResponses.Writer,
                         authHandler,
                         reason =>
                         {
@@ -163,7 +157,6 @@ public sealed class RunOrchestrator(
                             WorkspaceDirectory: _workspaceDirectory,
                             ProxyEnvironment: proxyEnv,
                             UserMessages: userMessages.Reader,
-                            UserInputResponses: userInputResponses.Reader,
                             AuthHandler: authHandler,
                             Events: eventSink,
                             HomeDirectory: homeDirectory);
@@ -174,7 +167,6 @@ public sealed class RunOrchestrator(
                     {
                         await pumpCts.CancelAsync().ConfigureAwait(false);
                         userMessages.Writer.TryComplete();
-                        userInputResponses.Writer.TryComplete();
                         try
                         {
                             await pumpTask.ConfigureAwait(false);
@@ -336,7 +328,6 @@ public sealed class RunOrchestrator(
 
     private async Task PumpCommandsAsync(
         ChannelWriter<UserMessageCommand> userMessages,
-        ChannelWriter<UserInputResponseCommand> userInputResponses,
         RunnerInteractiveAuthHandler authHandler,
         Action<string> onCancel,
         CancellationToken cancellationToken)
@@ -347,10 +338,6 @@ public sealed class RunOrchestrator(
             {
                 case UserMessageCommand userMsg:
                     userMessages.TryWrite(userMsg);
-                    break;
-
-                case UserInputResponseCommand inputResp:
-                    userInputResponses.TryWrite(inputResp);
                     break;
 
                 case AuthCodeCommand authCmd:

@@ -41,12 +41,6 @@ public interface IRunnerChannelClient : IAsyncDisposable
         DateTimeOffset? expiresAt = null,
         CancellationToken cancellationToken = default);
 
-    Task RequestUserInputAsync(
-        Guid requestId,
-        string question,
-        IReadOnlyList<string>? options = null,
-        CancellationToken cancellationToken = default);
-
     Task SendCompletedAsync(
         RunOutcome outcome,
         string? summary = null,

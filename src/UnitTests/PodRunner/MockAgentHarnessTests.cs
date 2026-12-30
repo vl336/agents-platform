@@ -180,7 +180,6 @@ public sealed class MockAgentHarnessTests : IDisposable
             WorkspaceDirectory: _workspaceDir,
             ProxyEnvironment: new Dictionary<string, string>(),
             UserMessages: userMessages ?? Channel.CreateUnbounded<UserMessageCommand>().Reader,
-            UserInputResponses: Channel.CreateUnbounded<UserInputResponseCommand>().Reader,
             AuthHandler: authHandler ?? new StubAuthHandler("UNUSED"),
             Events: sink);
     }
@@ -212,8 +211,5 @@ public sealed class MockAgentHarnessTests : IDisposable
             AgentMessages.Add((messageId, content, isFinal));
             return Task.CompletedTask;
         }
-
-        public Task RequestUserInputAsync(Guid requestId, string question, IReadOnlyList<string>? options = null, CancellationToken cancellationToken = default) =>
-            Task.CompletedTask;
     }
 }

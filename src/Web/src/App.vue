@@ -119,32 +119,6 @@ async function handleSubmitAuthCode(payload: {
   }
 }
 
-async function handleSubmitUserInput(payload: {
-  requestId: string
-  answer: string
-}) {
-  const id = tasksList.activeTaskId.value
-  if (!id) return
-
-  const { outcome, error } = await taskActions.sendUserInput(
-    id,
-    payload.requestId,
-    payload.answer,
-  )
-
-  if (outcome === 'ok') {
-    toast.show('Ответ отправлен', 'success')
-    chatViewRef.value?.clearUserAnswer()
-    await taskDetail.refreshNow()
-    return
-  }
-
-  toast.show(error ?? 'Не удалось отправить ответ.', outcome === 'stale' ? 'info' : 'error')
-  if (outcome === 'stale') {
-    await taskDetail.refreshNow()
-  }
-}
-
 async function handleStopPod() {
   const id = tasksList.activeTaskId.value
   if (!id) return
@@ -247,13 +221,10 @@ function handleCopied(ok: boolean) {
         :is-session-active="taskDetail.isSessionActive.value"
         :sending-message="taskActions.sendingMessage.value"
         :submitting-auth="taskActions.submittingAuth.value"
-        :submitting-input="taskActions.submittingInput.value"
         :auth-request="taskDetail.latestAuthRequest.value"
-        :user-input-request="taskDetail.latestUserInputRequest.value"
         :error="taskDetail.error.value"
         @send-message="handleSendMessage"
         @submit-auth-code="handleSubmitAuthCode($event)"
-        @submit-user-input="handleSubmitUserInput($event)"
         @copied="handleCopied"
       />
 

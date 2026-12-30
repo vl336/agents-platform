@@ -7,6 +7,7 @@ public enum RunStatus
     PreparingWorkspace = 2,
     Running = 3,
     WaitingForAuth = 4,
+    [Obsolete("Unused; retained only for reading legacy database rows.")]
     WaitingForInput = 5,
     Cancelling = 6,
     Completed = 7,

@@ -88,7 +88,6 @@
 |---|---|---|
 | `StartTaskAsync` / `StartTaskCommand` | `CommandId` (`Guid`), `RunId` (`Guid`), `TaskId` (`Guid`), `RepositoryUrl` (`string`), `BranchName` (`string`), `Prompt` (`string`), `HarnessType` (`HarnessType`), `ProxyProfile` (`string`), `IssuedAt` (`DateTimeOffset`), `ExpectedExitIp` (`string?`), `ExpectedExitCidr` (`string?`), `Options` (`IReadOnlyDictionary<string, string>?`) | Передача задания и параметров запуска после `PodReady`. |
 | `ReceiveUserMessageAsync` / `UserMessageCommand` | `CommandId` (`Guid`), `RunId` (`Guid`), `MessageId` (`Guid`), `Content` (`string`), `SentAt` (`DateTimeOffset`) | Доставка нового сообщения пользователя в работающий чат на лету. |
-| `ReceiveUserInputResponseAsync` / `UserInputResponseCommand` | `CommandId` (`Guid`), `RunId` (`Guid`), `RequestId` (`Guid`), `Answer` (`string`), `RespondedAt` (`DateTimeOffset`) | Ответ пользователя на запрос `UserInputRequiredEvent`. |
 | `ReceiveAuthCodeAsync` / `AuthCodeCommand` | `CommandId` (`Guid`), `RunId` (`Guid`), `RequestId` (`Guid`), `Code` (`string`), `SubmittedAt` (`DateTimeOffset`) | Передача кода интерактивной авторизации после `AuthRequiredEvent` (не логируется!). |
 | `CancelTaskAsync` / `CancelTaskCommand` | `CommandId` (`Guid`), `RunId` (`Guid`), `Reason` (`string`), `RequestedAt` (`DateTimeOffset`) | Команда корректного прерывания задачи и завершения пода. |
 
@@ -109,7 +108,6 @@
 | `ReportLogAsync` / `RunLogEvent` | `Level` (`RunLogLevel`), `Source` (`RunLogSource`), `Text` (`string`) | Потоковый технический вывод логов (`Runner`, `EgressGuard`, `Git`, `Harness`), чанкуется по 16 КиБ. |
 | `ReportAgentMessageAsync` / `AgentMessageEvent` | `MessageId` (`Guid`), `Content` (`string`), `IsFinal` (`bool`) | Структурированное сообщение ответа агента в чат (отдельно от технических логов). |
 | `RequestAuthAsync` / `AuthRequiredEvent` | `RequestId` (`Guid`), `AuthUrl` (`string`), `Instructions` (`string?`), `ExpiresAt` (`DateTimeOffset?`) | Запрос интерактивной авторизации со ссылкой для пользователя. |
-| `RequestUserInputAsync` / `UserInputRequiredEvent` | `RequestId` (`Guid`), `Question` (`string`), `Options` (`IReadOnlyList<string>?`) | Запрос уточнения / ответа от пользователя. |
 | `ReportCompletedAsync` / `RunCompletedEvent` | `Outcome` (`RunOutcome`), `Summary` (`string?`), `ErrorCode` (`string?`), `ErrorMessage` (`string?`) | Единственный способ перевести запуск в терминальное состояние. |
 | `AckCommandAsync` / `CommandAck` | см. §3.2 | Подтверждение приёма команды от `ControlPlane`. |
 | `HeartbeatAsync` / `HeartbeatMessage` | `RunId` (`Guid`), `Status` (`RunStatus`), `LastSequence` (`long`), `Timestamp` (`DateTimeOffset`) | Периодический сигнал живости пода (не расходует `Sequence`). Возвращает `HeartbeatAck` (`ServerTime`, `CancelRequested`, `LastCommittedSequence`). |
@@ -146,7 +144,6 @@ stateDiagram-v2
     PreparingWorkspace --> TimedOut: Zombie / таймаут
 
     Running --> WaitingForAuth: AuthRequired
-    Running --> WaitingForInput: UserInputRequired
     Running --> Cancelling: CancelTask
     Running --> Completed: RunCompleted (Completed)
     Running --> Failed: RunCompleted (Failed)
@@ -157,11 +154,6 @@ stateDiagram-v2
     WaitingForAuth --> Cancelling: CancelTask
     WaitingForAuth --> Failed: RunCompleted (Failed)
     WaitingForAuth --> TimedOut: Таймаут ожидания
-
-    WaitingForInput --> Running: UserInputResponse получен
-    WaitingForInput --> Cancelling: CancelTask
-    WaitingForInput --> Failed: RunCompleted (Failed)
-    WaitingForInput --> TimedOut: Таймаут ожидания
 
     Cancelling --> Cancelled: RunCompleted (Cancelled)
     Cancelling --> Failed: RunCompleted (Failed)
@@ -211,7 +203,7 @@ stateDiagram-v2
 | TTL токена раннера | `DefaultTokenTtlSeconds` | `7 776 000 с` (90 дней) | Срок жизни `RUNNER_AUTH_TOKEN` (без ротации). |
 | Макс. размер сообщения | `MaxMessageSizeBytes` | `256 КиБ` | Лимит `MaximumReceiveMessageSize` на хабе SignalR. |
 | Размер чанка лога | `MaxLogChunkBytes` | `16 КиБ` | Максимальный размер одного `RunLogEvent.Text`. |
-| Ожидание ввода / auth | (отдельная настройка задачи) | по умолчанию `30 мин` | В состояниях `WaitingForAuth` / `WaitingForInput` раннер **продолжает** слать heartbeat, поэтому zombie-таймаут (`90 с`) не срабатывает, пока под жив. |
+| Ожидание auth | (отдельная настройка задачи) | по умолчанию `30 мин` | В состоянии `WaitingForAuth` раннер **продолжает** слать heartbeat, поэтому zombie-таймаут (`90 с`) не срабатывает, пока под жив. |
 
 ---
 

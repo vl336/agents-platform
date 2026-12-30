@@ -7,7 +7,6 @@ public interface IRunnerClient
 {
     Task StartTaskAsync(StartTaskCommand command);
     Task ReceiveUserMessageAsync(UserMessageCommand command);
-    Task ReceiveUserInputResponseAsync(UserInputResponseCommand command);
     Task ReceiveAuthCodeAsync(AuthCodeCommand command);
     Task CancelTaskAsync(CancelTaskCommand command);
 }
@@ -22,7 +21,6 @@ public interface IControlPlaneHub
     Task<EventAck> ReportLogAsync(RunLogEvent evt);
     Task<EventAck> ReportAgentMessageAsync(AgentMessageEvent evt);
     Task<EventAck> RequestAuthAsync(AuthRequiredEvent evt);
-    Task<EventAck> RequestUserInputAsync(UserInputRequiredEvent evt);
     Task<EventAck> ReportCompletedAsync(RunCompletedEvent evt);
     Task AckCommandAsync(CommandAck ack);
     Task<HeartbeatAck> HeartbeatAsync(HeartbeatMessage message);
