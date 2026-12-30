@@ -21,7 +21,6 @@ public sealed record StartTaskCommand(
     string BranchName,
     string Prompt,
     HarnessType HarnessType,
-    string ProxyProfile,
     DateTimeOffset IssuedAt,
     string? ExpectedExitIp = null,
     string? ExpectedExitCidr = null,

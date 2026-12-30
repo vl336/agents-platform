@@ -86,14 +86,14 @@
 
 | Метод / DTO | Поля | Назначение |
 |---|---|---|
-| `StartTaskAsync` / `StartTaskCommand` | `CommandId` (`Guid`), `RunId` (`Guid`), `TaskId` (`Guid`), `RepositoryUrl` (`string`), `BranchName` (`string`), `Prompt` (`string`), `HarnessType` (`HarnessType`), `ProxyProfile` (`string`), `IssuedAt` (`DateTimeOffset`), `ExpectedExitIp` (`string?`), `ExpectedExitCidr` (`string?`), `Options` (`IReadOnlyDictionary<string, string>?`) | Передача задания и параметров запуска после `PodReady`. |
+| `StartTaskAsync` / `StartTaskCommand` | `CommandId` (`Guid`), `RunId` (`Guid`), `TaskId` (`Guid`), `RepositoryUrl` (`string`), `BranchName` (`string`), `Prompt` (`string`), `HarnessType` (`HarnessType`), `IssuedAt` (`DateTimeOffset`), `ExpectedExitIp` (`string?`), `ExpectedExitCidr` (`string?`), `Options` (`IReadOnlyDictionary<string, string>?`) | Передача задания и параметров запуска после `PodReady`. |
 | `ReceiveUserMessageAsync` / `UserMessageCommand` | `CommandId` (`Guid`), `RunId` (`Guid`), `MessageId` (`Guid`), `Content` (`string`), `SentAt` (`DateTimeOffset`) | Доставка нового сообщения пользователя в работающий чат на лету. |
 | `ReceiveAuthCodeAsync` / `AuthCodeCommand` | `CommandId` (`Guid`), `RunId` (`Guid`), `RequestId` (`Guid`), `Code` (`string`), `SubmittedAt` (`DateTimeOffset`) | Передача кода интерактивной авторизации после `AuthRequiredEvent` (не логируется!). |
 | `CancelTaskAsync` / `CancelTaskCommand` | `CommandId` (`Guid`), `RunId` (`Guid`), `Reason` (`string`), `RequestedAt` (`DateTimeOffset`) | Команда корректного прерывания задачи и завершения пода. |
 
 **Контракт Egress Guard (`T2.2`):**
 - Если оба поля `ExpectedExitIp` и `ExpectedExitCidr` равны `null`, `PodRunner` работает в режиме **fail-closed** и отказывается запускать харнесс (`RunOutcome.ProxyCheckFailed`), если только явно не включён dev/mock-флаг в `Options`.
-- Адрес прокси (`host:port`) для `ProxyProfile`, а также основной/резервный URL IP-чекера передаются в под через переменные окружения/конфигурацию пода (см. `T2.2`).
+- Адрес единого прокси (`host:port` из `proxy.config.json`), а также основной/резервный URL IP-чекера передаются в под через переменные окружения/конфигурацию пода (см. `T2.2`).
 
 **Подтверждение команд (`CommandAck`):**
 - После приёма и дедупликации каждой команды `PodRunner` вызывает `IControlPlaneHub.AckCommandAsync(CommandAck)`.

@@ -54,7 +54,6 @@ public sealed class RunnerChannelClientTests
             BranchName: "ershov/test",
             Prompt: "Implement feature",
             HarnessType: HarnessType.Mock,
-            ProxyProfile: "default",
             IssuedAt: DateTimeOffset.UtcNow,
             ExpectedExitIp: "203.0.113.10");
 

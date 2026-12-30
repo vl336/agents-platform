@@ -50,11 +50,6 @@ namespace ControlPlane.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
-                    b.Property<string>("ProxyProfile")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
                     b.Property<string>("PvcName")
                         .HasMaxLength(253)
                         .HasColumnType("character varying(253)");
@@ -83,8 +78,6 @@ namespace ControlPlane.Data.Migrations
 
                     b.HasIndex("CreatedAt");
 
-                    b.HasIndex("ProxyProfile");
-
                     b.HasIndex("PvcName");
 
                     b.HasIndex("Status");
@@ -96,50 +89,6 @@ namespace ControlPlane.Data.Migrations
                         {
                             t.HasCheckConstraint("CK_AgentTasks_PvcName_NotBlank", "\"PvcName\" IS NULL OR btrim(\"PvcName\") <> ''");
                         });
-                });
-
-            modelBuilder.Entity("ControlPlane.Data.Entities.ProxyProfileEntity", b =>
-                {
-                    b.Property<string>("Name")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<DateTimeOffset>("CreatedAt")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("timestamp with time zone")
-                        .HasDefaultValueSql("now()");
-
-                    b.Property<string>("Description")
-                        .HasMaxLength(500)
-                        .HasColumnType("character varying(500)");
-
-                    b.Property<string>("ExpectedExitCidr")
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)");
-
-                    b.Property<string>("ExpectedExitIp")
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)");
-
-                    b.Property<bool>("IsEnabled")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("boolean")
-                        .HasDefaultValue(true);
-
-                    b.Property<int>("ProxyPort")
-                        .HasColumnType("integer");
-
-                    b.Property<DateTimeOffset>("UpdatedAt")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("timestamp with time zone")
-                        .HasDefaultValueSql("now()");
-
-                    b.HasKey("Name");
-
-                    b.HasIndex("ProxyPort")
-                        .IsUnique();
-
-                    b.ToTable("ProxyProfiles");
                 });
 
             modelBuilder.Entity("ControlPlane.Data.Entities.TaskMessage", b =>
@@ -231,11 +180,6 @@ namespace ControlPlane.Data.Migrations
                         .HasMaxLength(253)
                         .HasColumnType("character varying(253)");
 
-                    b.Property<string>("ProxyProfile")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
                     b.Property<string>("PvcName")
                         .HasMaxLength(253)
                         .HasColumnType("character varying(253)");
@@ -260,8 +204,6 @@ namespace ControlPlane.Data.Migrations
 
                     b.HasIndex("PodName");
 
-                    b.HasIndex("ProxyProfile");
-
                     b.HasIndex("Status");
 
                     b.HasIndex(new[] { "PvcName" }, "IX_TaskRuns_ActivePvcName")
@@ -278,15 +220,6 @@ namespace ControlPlane.Data.Migrations
                         {
                             t.HasCheckConstraint("CK_TaskRuns_PvcName_NotBlank", "\"PvcName\" IS NULL OR btrim(\"PvcName\") <> ''");
                         });
-                });
-
-            modelBuilder.Entity("ControlPlane.Data.Entities.AgentTask", b =>
-                {
-                    b.HasOne("ControlPlane.Data.Entities.ProxyProfileEntity", null)
-                        .WithMany()
-                        .HasForeignKey("ProxyProfile")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
                 });
 
             modelBuilder.Entity("ControlPlane.Data.Entities.TaskMessage", b =>
@@ -309,12 +242,6 @@ namespace ControlPlane.Data.Migrations
 
             modelBuilder.Entity("ControlPlane.Data.Entities.TaskRun", b =>
                 {
-                    b.HasOne("ControlPlane.Data.Entities.ProxyProfileEntity", null)
-                        .WithMany()
-                        .HasForeignKey("ProxyProfile")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-
                     b.HasOne("ControlPlane.Data.Entities.AgentTask", "Task")
                         .WithMany("Runs")
                         .HasForeignKey("TaskId")

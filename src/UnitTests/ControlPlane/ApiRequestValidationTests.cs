@@ -179,45 +179,12 @@ public sealed class ApiRequestValidationTests
     }
 
     [Fact]
-    public void UpsertProxyProfileRequest_ValidatesAllFields()
-    {
-        Assert.Empty(Validate(new UpsertProxyProfileRequest(1080, "198.51.100.1", "198.51.100.0/24", true, "EU proxy")));
-        Assert.Empty(Validate(new UpsertProxyProfileRequest(1080, "2001:db8::1", "2001:db8::/32", true, "IPv6 proxy")));
-        Assert.Empty(Validate(new UpsertProxyProfileRequest(65535, "   ", null, false, null)));
-
-        Assert.NotEmpty(Validate(new UpsertProxyProfileRequest(0)));
-        Assert.NotEmpty(Validate(new UpsertProxyProfileRequest(65536)));
-        Assert.NotEmpty(Validate(new UpsertProxyProfileRequest(1080, ExpectedExitIp: "999.999.999.999")));
-        Assert.NotEmpty(Validate(new UpsertProxyProfileRequest(1080, ExpectedExitIp: new string('1', 65))));
-        Assert.NotEmpty(Validate(new UpsertProxyProfileRequest(1080, ExpectedExitCidr: "198.51.100.0/99")));
-        Assert.NotEmpty(Validate(new UpsertProxyProfileRequest(1080, ExpectedExitCidr: new string('1', 65))));
-        Assert.NotEmpty(Validate(new UpsertProxyProfileRequest(1080, Description: new string('x', 501))));
-    }
-
-    [Fact]
     public void NotEmptyGuidAttribute_AllowsNullForOptionalGuid()
     {
         var attr = new NotEmptyGuidAttribute();
         Assert.True(attr.IsValid(null));
         Assert.False(attr.IsValid(Guid.Empty));
         Assert.True(attr.IsValid(Guid.NewGuid()));
-    }
-
-    [Theory]
-    [InlineData("eu-proxy", true)]
-    [InlineData("a", true)]
-    [InlineData("EU-Proxy", false)]
-    [InlineData("-bad", false)]
-    [InlineData("", false)]
-    public void DnsLabelAttribute_ValidatesLabels(string value, bool expectedValid)
-    {
-        var attr = new DnsLabelAttribute();
-        var result = attr.GetValidationResult(value, new ValidationContext(value) { MemberName = "name" });
-        Assert.Equal(expectedValid, result == ValidationResult.Success);
-        if (!expectedValid)
-        {
-            Assert.DoesNotContain("(Parameter '", result!.ErrorMessage, StringComparison.Ordinal);
-        }
     }
 
     private static List<ValidationResult> Validate(object instance, IServiceProvider? serviceProvider = null)

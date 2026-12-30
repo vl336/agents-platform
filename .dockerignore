@@ -8,6 +8,8 @@
 **/*.secret.*
 sing-box.config.json
 sing-box.config.*.json
+proxy.config.json
+proxy.config.*.json
 **/*.pem
 **/*.key
 **/.vs

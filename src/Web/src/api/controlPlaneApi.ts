@@ -1,7 +1,6 @@
 import type {
   CreateTaskPayload,
   CreateTaskResponse,
-  ProxyProfileItem,
   SendUserMessageResult,
   TaskDetails,
   TaskListItem,
@@ -131,10 +130,4 @@ export function stopTaskPod(taskId: string): Promise<void> {
   return requestNoContent(`/api/tasks/${taskId}/pod`, {
     method: 'DELETE',
   })
-}
-
-export function listProxyProfiles(
-  signal?: AbortSignal,
-): Promise<ProxyProfileItem[]> {
-  return requestJson<ProxyProfileItem[]>('/api/proxy-profiles', { signal })
 }

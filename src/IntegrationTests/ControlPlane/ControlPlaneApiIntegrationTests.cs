@@ -24,7 +24,7 @@ namespace IntegrationTests.ControlPlane;
 
 /// <summary>
 /// Contract-level integration tests for the ControlPlane Operator HTTP API backed by real PostgreSQL.
-/// Covers validation, proxy profile management, task cancellation, and port separation defense-in-depth.
+/// Covers validation, task cancellation, and port separation defense-in-depth.
 /// </summary>
 public sealed class ControlPlaneApiIntegrationTests(PostgresContainerFixture postgres)
     : IClassFixture<PostgresContainerFixture>
@@ -162,27 +162,6 @@ public sealed class ControlPlaneApiIntegrationTests(PostgresContainerFixture pos
     }
 
     [Theory]
-    [InlineData("INVALID_NAME", 10860, null, null, "name")]
-    [InlineData("valid-name", 0, null, null, "ProxyPort")]
-    [InlineData("valid-name", 70000, null, null, "ProxyPort")]
-    [InlineData("valid-name", 10861, "not-an-ip", null, "ExpectedExitIp")]
-    [InlineData("valid-name", 10862, null, "not-a-cidr", "ExpectedExitCidr")]
-    public async Task ProxyProfiles_InvalidParameters_ReturnBadRequest(
-        string name,
-        int port,
-        string? expectedExitIp,
-        string? expectedExitCidr,
-        string expectedErrorKey)
-    {
-        await using var api = await StartApiAsync(postgres);
-
-        var response = await api.Client.PutAsJsonAsync(
-            $"/api/proxy-profiles/{name}",
-            new UpsertProxyProfileRequest(port, expectedExitIp, expectedExitCidr));
-        await AssertValidationProblemAsync(response, expectedErrorKey);
-    }
-
-    [Theory]
     [InlineData("/api/tasks?take=0")]
     [InlineData("/api/tasks?take=201")]
     public async Task ListTasks_OutOfRangeTake_ReturnsBadRequest(string url)
@@ -221,54 +200,6 @@ public sealed class ControlPlaneApiIntegrationTests(PostgresContainerFixture pos
         Assert.True(
             errors.EnumerateObject().Any(p => string.Equals(p.Name, expectedField, StringComparison.OrdinalIgnoreCase)),
             $"Expected validation error for '{expectedField}', got: {errors.GetRawText()}");
-    }
-
-    [Fact]
-    public async Task CreateTask_UnknownOrDisabledProxyProfile_ReturnsBadRequest()
-    {
-        await using var api = await StartApiAsync(postgres);
-
-        var unknownResp = await api.Client.PostAsJsonAsync(
-            "/api/tasks",
-            TaskBuilder.Create().WithProxyProfile("does-not-exist").WithHarness(HarnessType.Mock).BuildApiPayload());
-        Assert.Equal(HttpStatusCode.BadRequest, unknownResp.StatusCode);
-
-        var disableResp = await api.Client.PutAsJsonAsync(
-            "/api/proxy-profiles/disabled-profile",
-            new UpsertProxyProfileRequest(ProxyPort: 10899, ExpectedExitIp: "203.0.113.99", IsEnabled: false));
-        Assert.Equal(HttpStatusCode.OK, disableResp.StatusCode);
-
-        var disabledResp = await api.Client.PostAsJsonAsync(
-            "/api/tasks",
-            TaskBuilder.Create().WithProxyProfile("disabled-profile").WithHarness(HarnessType.Mock).BuildApiPayload());
-        Assert.Equal(HttpStatusCode.BadRequest, disabledResp.StatusCode);
-    }
-
-    [Fact]
-    public async Task ProxyProfiles_UpsertCreatesUpdatesAndRejectsPortConflict()
-    {
-        await using var api = await StartApiAsync(postgres);
-
-        var createResp = await api.Client.PutAsJsonAsync(
-            "/api/proxy-profiles/eu-proxy",
-            new UpsertProxyProfileRequest(ProxyPort: 10850, ExpectedExitIp: "198.51.100.10", IsEnabled: true, Description: "EU"));
-        Assert.Equal(HttpStatusCode.OK, createResp.StatusCode);
-
-        var updateResp = await api.Client.PutAsJsonAsync(
-            "/api/proxy-profiles/eu-proxy",
-            new UpsertProxyProfileRequest(ProxyPort: 10850, ExpectedExitIp: "198.51.100.11", IsEnabled: true, Description: "EU updated"));
-        Assert.Equal(HttpStatusCode.OK, updateResp.StatusCode);
-
-        var conflictResp = await api.Client.PutAsJsonAsync(
-            "/api/proxy-profiles/other-proxy",
-            new UpsertProxyProfileRequest(ProxyPort: 10850, ExpectedExitIp: "198.51.100.12", IsEnabled: true));
-        Assert.Equal(HttpStatusCode.Conflict, conflictResp.StatusCode);
-
-        var listResp = await api.Client.GetAsync("/api/proxy-profiles");
-        Assert.Equal(HttpStatusCode.OK, listResp.StatusCode);
-        var body = await listResp.Content.ReadAsStringAsync();
-        Assert.Contains("eu-proxy", body, StringComparison.Ordinal);
-        Assert.Contains("198.51.100.11", body, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -311,7 +242,7 @@ public sealed class ControlPlaneApiIntegrationTests(PostgresContainerFixture pos
         var connString = await postgres.CreateDatabaseAsync();
         var factory = new SimpleDbContextFactory(connString);
         await new ControlPlaneDatabaseMigrator(factory, NullLogger<ControlPlaneDatabaseMigrator>.Instance)
-            .MigrateAndSeedAsync();
+            .MigrateAsync();
 
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {

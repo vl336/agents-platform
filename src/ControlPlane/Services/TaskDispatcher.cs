@@ -42,10 +42,12 @@ public sealed class TaskDispatcher(
     IRunnerTokenService tokenService,
     RunnerConnectionRegistry connectionRegistry,
     IOptions<TaskDispatcherOptions> optionsAccessor,
+    IOptions<ProxyOptions> proxyOptionsAccessor,
     ILogger<TaskDispatcher> logger,
     GitHubSandboxTokenProvider gitHubTokenProvider)
 {
     private readonly TaskDispatcherOptions _options = optionsAccessor.Value;
+    private readonly ProxyOptions _proxyOptions = proxyOptionsAccessor.Value;
 
     public async Task<DispatchedSandboxRun?> DispatchOnceAsync(CancellationToken cancellationToken = default)
     {
@@ -63,15 +65,6 @@ public sealed class TaskDispatcher(
 
         try
         {
-            var proxyProfile = await unitOfWorkFactory.ExecuteReadOnlyAsync(
-                uow => uow.ProxyProfiles.GetByNameReadOnlyAsync(run.ProxyProfile, cancellationToken),
-                cancellationToken).ConfigureAwait(false);
-
-            if (proxyProfile is null || !proxyProfile.IsEnabled)
-            {
-                throw new InvalidOperationException($"Proxy profile '{run.ProxyProfile}' is missing or disabled.");
-            }
-
             // Persist deterministic PodName & PvcName BEFORE creating the Pod so fast-starting Pods
             // never race ahead of DB persistence on PodReadyEvent or RunCompletedEvent cleanup.
             await PersistSandboxNamesAsync(task.Id, run.Id, expectedPvcName, expectedPodName, cancellationToken)
@@ -85,8 +78,8 @@ public sealed class TaskDispatcher(
                     TaskId: task.Id,
                     RunId: run.Id,
                     ExistingPvcName: expectedPvcName,
-                    ProxyProfile: run.ProxyProfile,
-                    ProxyPort: proxyProfile.ProxyPort,
+                    ProxyHost: _proxyOptions.Host,
+                    ProxyPort: _proxyOptions.Port,
                     HarnessType: run.HarnessType,
                     AuthToken: authToken,
                     GitHubToken: scopedGitHubToken),

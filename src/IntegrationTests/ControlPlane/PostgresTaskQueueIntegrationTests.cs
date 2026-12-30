@@ -14,24 +14,20 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
     : IClassFixture<PostgresContainerFixture>
 {
     [Fact]
-    public async Task Migrator_ConcurrentRunsOnFreshDatabase_AppliesMigrationsAndSeedsDefaultProxyOnce()
+    public async Task Migrator_ConcurrentRunsOnFreshDatabase_AppliesMigrationsSafelyOnce()
     {
         var connString = await postgres.CreateDatabaseAsync();
         var factory = new SimpleDbContextFactory(connString);
         var migrator = new ControlPlaneDatabaseMigrator(factory, NullLogger<ControlPlaneDatabaseMigrator>.Instance);
 
         await Task.WhenAll(
-            migrator.MigrateAndSeedAsync(),
-            migrator.MigrateAndSeedAsync(),
-            migrator.MigrateAndSeedAsync());
+            migrator.MigrateAsync(),
+            migrator.MigrateAsync(),
+            migrator.MigrateAsync());
 
         await using var db = await factory.CreateDbContextAsync();
         var pending = await db.Database.GetPendingMigrationsAsync();
         Assert.Empty(pending);
-
-        var defaultProfile = await db.ProxyProfiles.SingleAsync(p => p.Name == ControlPlaneDatabaseMigrator.DefaultProxyProfileName);
-        Assert.Equal(ControlPlaneDatabaseMigrator.DefaultSingBoxProxyPort, defaultProfile.ProxyPort);
-        Assert.True(defaultProfile.IsEnabled);
     }
 
     [Fact]
@@ -39,7 +35,7 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
     {
         var connString = await postgres.CreateDatabaseAsync();
         var factory = new SimpleDbContextFactory(connString);
-        await new ControlPlaneDatabaseMigrator(factory, NullLogger<ControlPlaneDatabaseMigrator>.Instance).MigrateAndSeedAsync();
+        await new ControlPlaneDatabaseMigrator(factory, NullLogger<ControlPlaneDatabaseMigrator>.Instance).MigrateAsync();
 
         const int taskCount = 10;
         const int workerCount = 14;
@@ -57,7 +53,6 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
                     RepositoryUrl = "https://example.invalid/repo.git",
                     BranchName = $"ershov/task-{i}",
                     PvcName = $"pvc-task-{i}",
-                    ProxyProfile = "default",
                     HarnessType = HarnessType.Mock,
                     CreatedAt = DateTimeOffset.UtcNow.AddSeconds(i),
                     UpdatedAt = DateTimeOffset.UtcNow.AddSeconds(i)
@@ -101,7 +96,7 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
     {
         var connString = await postgres.CreateDatabaseAsync();
         var factory = new SimpleDbContextFactory(connString);
-        await new ControlPlaneDatabaseMigrator(factory, NullLogger<ControlPlaneDatabaseMigrator>.Instance).MigrateAndSeedAsync();
+        await new ControlPlaneDatabaseMigrator(factory, NullLogger<ControlPlaneDatabaseMigrator>.Instance).MigrateAsync();
 
         const string sharedPvc = "pvc-shared-workspace";
 
@@ -119,7 +114,6 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
                     RepositoryUrl = "https://example.invalid/repo.git",
                     BranchName = "main",
                     PvcName = sharedPvc,
-                    ProxyProfile = "default",
                     HarnessType = HarnessType.Mock,
                     CreatedAt = DateTimeOffset.UtcNow.AddSeconds(i),
                     UpdatedAt = DateTimeOffset.UtcNow.AddSeconds(i)
@@ -138,7 +132,6 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
                     RepositoryUrl = "https://example.invalid/repo.git",
                     BranchName = "main",
                     PvcName = $"pvc-independent-{i}",
-                    ProxyProfile = "default",
                     HarnessType = HarnessType.Mock,
                     CreatedAt = DateTimeOffset.UtcNow.AddSeconds(10 + i),
                     UpdatedAt = DateTimeOffset.UtcNow.AddSeconds(10 + i)
@@ -191,45 +184,11 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
     }
 
     [Fact]
-    public async Task Queue_DisabledProxyProfile_IsNotClaimed()
-    {
-        var connString = await postgres.CreateDatabaseAsync();
-        var factory = new SimpleDbContextFactory(connString);
-        await new ControlPlaneDatabaseMigrator(factory, NullLogger<ControlPlaneDatabaseMigrator>.Instance).MigrateAndSeedAsync();
-
-        await using (var seedDb = await factory.CreateDbContextAsync())
-        {
-            seedDb.ProxyProfiles.Add(new ProxyProfileEntity
-            {
-                Name = "eu-disabled",
-                ProxyPort = 10802,
-                IsEnabled = false
-            });
-
-            seedDb.AgentTasks.Add(new AgentTask
-            {
-                Id = Guid.NewGuid(),
-                Title = "Disabled proxy task",
-                Prompt = "p",
-                RepositoryUrl = "https://example.invalid/repo.git",
-                BranchName = "main",
-                ProxyProfile = "eu-disabled",
-                HarnessType = HarnessType.Mock
-            });
-
-            await seedDb.SaveChangesAsync();
-        }
-
-        var queue = new PostgresTaskQueueService(new ControlPlaneUnitOfWorkFactory(factory));
-        Assert.Null(await queue.TryClaimNextTaskAsync("worker-1"));
-    }
-
-    [Fact]
     public async Task Queue_ManyTasksOnContendedPvc_DoesNotStarveFreePvc()
     {
         var connString = await postgres.CreateDatabaseAsync();
         var factory = new SimpleDbContextFactory(connString);
-        await new ControlPlaneDatabaseMigrator(factory, NullLogger<ControlPlaneDatabaseMigrator>.Instance).MigrateAndSeedAsync();
+        await new ControlPlaneDatabaseMigrator(factory, NullLogger<ControlPlaneDatabaseMigrator>.Instance).MigrateAsync();
 
         const string busyPvc = "pvc-heavy-queue";
         const string freePvc = "pvc-free";
@@ -247,7 +206,6 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
                     RepositoryUrl = "https://example.invalid/repo.git",
                     BranchName = "main",
                     PvcName = busyPvc,
-                    ProxyProfile = "default",
                     HarnessType = HarnessType.Mock,
                     CreatedAt = DateTimeOffset.UtcNow.AddSeconds(i)
                 });
@@ -261,7 +219,6 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
                 RepositoryUrl = "https://example.invalid/repo.git",
                 BranchName = "main",
                 PvcName = freePvc,
-                ProxyProfile = "default",
                 HarnessType = HarnessType.Mock,
                 CreatedAt = DateTimeOffset.UtcNow.AddSeconds(100)
             });
@@ -285,7 +242,7 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
     {
         var connString = await postgres.CreateDatabaseAsync();
         var factory = new SimpleDbContextFactory(connString);
-        await new ControlPlaneDatabaseMigrator(factory, NullLogger<ControlPlaneDatabaseMigrator>.Instance).MigrateAndSeedAsync();
+        await new ControlPlaneDatabaseMigrator(factory, NullLogger<ControlPlaneDatabaseMigrator>.Instance).MigrateAsync();
 
         await using (var seedDb = await factory.CreateDbContextAsync())
         {
@@ -299,7 +256,6 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
                     RepositoryUrl = "https://example.invalid/repo.git",
                     BranchName = "main",
                     PvcName = null,
-                    ProxyProfile = "default",
                     HarnessType = HarnessType.Mock,
                     CreatedAt = DateTimeOffset.UtcNow.AddSeconds(i)
                 });

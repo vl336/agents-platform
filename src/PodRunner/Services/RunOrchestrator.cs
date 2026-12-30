@@ -275,11 +275,9 @@ public sealed class RunOrchestrator(
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(runHarness);
 
-        var profileLabel = string.IsNullOrWhiteSpace(command.ProxyProfile) ? "unknown" : command.ProxyProfile;
-
         await _channelClient.SendStatusChangedAsync(
             RunStatus.VerifyingProxy,
-            $"Verifying proxy profile '{profileLabel}'",
+            "Verifying proxy connectivity",
             cancellationToken).ConfigureAwait(false);
 
         var guardResult = await _egressGuard.VerifyAsync(
@@ -315,7 +313,7 @@ public sealed class RunOrchestrator(
 
         var okMessage = guardResult.Skipped
             ? "Egress Guard skipped via explicit dev/mock option."
-            : $"Egress Guard verified exit IP {guardResult.ObservedExitIp} via profile '{profileLabel}'.";
+            : $"Egress Guard verified exit IP {guardResult.ObservedExitIp}.";
 
         await _channelClient.SendLogAsync(
             RunLogLevel.Info,

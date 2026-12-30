@@ -22,8 +22,6 @@ public sealed record CreateTaskRequest(
     [property: GitBranchName]
     string BranchName,
 
-    string? ProxyProfile = null,
-
     [property: EnumDataType(typeof(HarnessType))]
     HarnessType HarnessType = HarnessType.Mock,
 

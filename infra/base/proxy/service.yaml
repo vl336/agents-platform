@@ -12,9 +12,9 @@ spec:
   selector:
     app.kubernetes.io/name: sing-box
   ports:
-    # Порты должны быть синхронизированы с sing-box.config.json, deployment.yaml,
-    # CiliumNetworkPolicy (T1.4) и реестром профилей в ControlPlane (T3.1).
-    - name: profile-default
+    # Порт должен быть синхронизирован с sing-box.config.json, proxy.config.json,
+    # deployment.yaml и CiliumNetworkPolicy (agent-sandboxes-base.yaml).
+    - name: proxy
       port: 10801
-      targetPort: profile-default
+      targetPort: 10801
       protocol: TCP

@@ -10,6 +10,12 @@ var controlPlane = builder.AddProject<Projects.ControlPlane>("control-plane")
     .WaitFor(db)
     .WithHttpHealthCheck("/health");
 
+var repoProxyConfigPath = Path.GetFullPath(Path.Combine(builder.AppHostDirectory, "..", "..", "proxy.config.json"));
+if (File.Exists(repoProxyConfigPath))
+{
+    controlPlane.WithEnvironment("PROXY_CONFIG_PATH", repoProxyConfigPath);
+}
+
 builder.AddViteApp("web", "../Web")
     .WithReference(controlPlane)
     .WithEnvironment("CONTROL_PLANE_API_URL", controlPlane.GetEndpoint("http"))

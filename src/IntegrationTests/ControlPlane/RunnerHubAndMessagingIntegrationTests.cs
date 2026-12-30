@@ -44,7 +44,6 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
                 Status = AgentTaskStatus.Pending,
                 RepositoryUrl = "https://example.invalid/repo.git",
                 BranchName = "ershov/test",
-                ProxyProfile = ControlPlaneDatabaseMigrator.DefaultProxyProfileName,
                 HarnessType = HarnessType.Mock
             });
             await db.SaveChangesAsync(cts.Token);
@@ -153,7 +152,6 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
                 Status = AgentTaskStatus.Pending,
                 RepositoryUrl = "https://example.invalid/repo.git",
                 BranchName = "main",
-                ProxyProfile = ControlPlaneDatabaseMigrator.DefaultProxyProfileName,
                 HarnessType = HarnessType.Mock
             });
             await db.SaveChangesAsync(cts.Token);
@@ -319,7 +317,6 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
                 Status = AgentTaskStatus.Pending,
                 RepositoryUrl = "https://example.invalid/repo.git",
                 BranchName = "main",
-                ProxyProfile = ControlPlaneDatabaseMigrator.DefaultProxyProfileName,
                 HarnessType = HarnessType.Mock
             });
             await db.SaveChangesAsync(cts.Token);
@@ -444,7 +441,7 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
                 .AddJsonProtocol(o => ProtocolJson.Configure(o.PayloadSerializerOptions));
 
             var app = builder.Build();
-            await app.Services.GetRequiredService<ControlPlaneDatabaseMigrator>().MigrateAndSeedAsync();
+            await app.Services.GetRequiredService<ControlPlaneDatabaseMigrator>().MigrateAsync();
 
             app.UseAuthentication();
             app.UseAuthorization();

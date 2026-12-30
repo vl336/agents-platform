@@ -233,33 +233,3 @@ public class TaskMessageRepository(ControlPlaneDbContext dbContext) : ITaskMessa
 
     public void Add(TaskMessage message) => dbContext.TaskMessages.Add(message);
 }
-
-public interface IProxyProfileRepository
-{
-    Task<ProxyProfileEntity?> GetByNameAsync(string name, CancellationToken cancellationToken = default);
-    Task<ProxyProfileEntity?> GetByNameReadOnlyAsync(string name, CancellationToken cancellationToken = default);
-    Task<List<ProxyProfileEntity>> GetAllAsync(CancellationToken cancellationToken = default);
-    void Add(ProxyProfileEntity profile);
-    void Update(ProxyProfileEntity profile);
-}
-
-public class ProxyProfileRepository(ControlPlaneDbContext dbContext) : IProxyProfileRepository
-{
-    public Task<ProxyProfileEntity?> GetByNameAsync(string name, CancellationToken cancellationToken = default) =>
-        dbContext.ProxyProfiles.FirstOrDefaultAsync(p => p.Name == name, cancellationToken);
-
-    public Task<ProxyProfileEntity?> GetByNameReadOnlyAsync(string name, CancellationToken cancellationToken = default) =>
-        dbContext.ProxyProfiles
-            .AsNoTracking()
-            .FirstOrDefaultAsync(p => p.Name == name, cancellationToken);
-
-    public Task<List<ProxyProfileEntity>> GetAllAsync(CancellationToken cancellationToken = default) =>
-        dbContext.ProxyProfiles
-            .AsNoTracking()
-            .OrderBy(p => p.Name)
-            .ToListAsync(cancellationToken);
-
-    public void Add(ProxyProfileEntity profile) => dbContext.ProxyProfiles.Add(profile);
-
-    public void Update(ProxyProfileEntity profile) => dbContext.ProxyProfiles.Update(profile);
-}

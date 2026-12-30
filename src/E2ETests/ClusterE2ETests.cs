@@ -21,12 +21,12 @@ public sealed class ClusterE2ETests(MinikubeClusterFixture cluster)
 
         Assert.False(string.IsNullOrWhiteSpace(nodes));
         Assert.Contains("agent-sandboxes-base", policies, StringComparison.Ordinal);
-        Assert.Contains("agent-sandboxes-proxy-default", policies, StringComparison.Ordinal);
+        Assert.DoesNotContain("agent-sandboxes-proxy-default", policies, StringComparison.Ordinal);
     }
 
-    // E2E-2: Network policies enforce default-deny egress, DNS filtering, and proxy-profile isolation.
+    // E2E-2: Network policies enforce default-deny egress, DNS filtering, and single-proxy egress.
     [Fact]
-    public async Task NetworkPolicy_EnforcesDefaultDenyAndProxyProfileIsolation()
+    public async Task NetworkPolicy_EnforcesDefaultDenyAndSingleProxyEgress()
     {
         Assert.False(await cluster.CanSandboxReachExternalInternetAsync());
         Assert.False(await cluster.CanSandboxResolveExternalDnsAsync());
@@ -36,8 +36,7 @@ public sealed class ClusterE2ETests(MinikubeClusterFixture cluster)
         Assert.False(await cluster.CanSandboxReachOperatorApiAsync());
         Assert.False(await cluster.CanSandboxReachPostgresAsync());
 
-        Assert.True(await cluster.CanSandboxReachProxyAsync(withDefaultProfileLabel: true));
-        Assert.False(await cluster.CanSandboxReachProxyAsync(withDefaultProfileLabel: false));
+        Assert.True(await cluster.CanSandboxReachProxyAsync());
     }
 
     // E2E-3 & E2E-4: HTTPS egress traffic from sandbox routes strictly through the configured external proxy.
@@ -62,16 +61,15 @@ public sealed class ClusterE2ETests(MinikubeClusterFixture cluster)
     [Fact]
     public async Task ProxyRoute_DirectBypassAndWrongPort_AreBlocked()
     {
-        Assert.False(await cluster.CanSandboxReachProxyAsync(withDefaultProfileLabel: true, port: 10999));
+        Assert.False(await cluster.CanSandboxReachProxyAsync(port: 10999));
         Assert.False(await cluster.CanSandboxBypassProxyToEgressEndpointAsync());
     }
 
-    // E2E-4 (negative): When the proxy exit IP does not match the profile expectation, EgressGuard fails closed.
+    // E2E-4 (negative): When the proxy exit IP does not match the configured expectation, EgressGuard fails closed.
     [Fact]
     public async Task EgressGuard_MismatchedExitIpInCluster_FailsRunWithoutAllowSkip()
     {
-        cluster.ResetBackendWithDefaults();
-        await cluster.UpsertProxyProfileAsync("default", 10801, expectedExitIp: "198.51.100.77");
+        cluster.ResetBackendWithDefaults(exitIp: "198.51.100.77");
 
         var taskId = await cluster.CreateTaskAsync(
             TaskBuilder.Create()
@@ -90,7 +88,6 @@ public sealed class ClusterE2ETests(MinikubeClusterFixture cluster)
     public async Task TaskLifecycle_PersistsPvcAcrossTwoPods_AfterPodCleanup()
     {
         cluster.ResetBackendWithDefaults();
-        await cluster.UpsertProxyProfileAsync("default", 10801, expectedExitIp: MinikubeClusterFixture.EgressCheckIp);
 
         var taskId = await cluster.CreateTaskAsync(
             TaskBuilder.Create()

@@ -36,9 +36,8 @@ spec:
             - -c
             - /etc/sing-box/config.json
           ports:
-            # Контракт профилей прокси (см. infra/base/proxy/README.md и T3.1):
-            # каждый профиль представлен отдельным входным портом (10801, 10802, ...).
-            - name: profile-default
+            # Единый входной порт sing-box (10801/TCP, см. infra/base/proxy/README.md).
+            - name: proxy
               containerPort: 10801
               protocol: TCP
           securityContext:
@@ -56,13 +55,13 @@ spec:
               memory: 256Mi
           readinessProbe:
             tcpSocket:
-              port: profile-default
+              port: proxy
             initialDelaySeconds: 2
             periodSeconds: 10
             timeoutSeconds: 2
           livenessProbe:
             tcpSocket:
-              port: profile-default
+              port: proxy
             initialDelaySeconds: 5
             periodSeconds: 20
             timeoutSeconds: 2

@@ -58,7 +58,6 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
                 BranchName: "main",
                 Prompt: "First run on empty PVC",
                 HarnessType: HarnessType.Mock,
-                ProxyProfile: "default",
                 IssuedAt: DateTimeOffset.UtcNow,
                 ExpectedExitIp: "203.0.113.10",
                 Options: new Dictionary<string, string>
@@ -103,7 +102,6 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
                 BranchName: "main",
                 Prompt: "Second run on reused PVC",
                 HarnessType: HarnessType.Mock,
-                ProxyProfile: "default",
                 IssuedAt: DateTimeOffset.UtcNow,
                 ExpectedExitIp: "203.0.113.10",
                 Options: new Dictionary<string, string>
@@ -172,7 +170,6 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
             BranchName: "main",
             Prompt: "Interactive chat run",
             HarnessType: HarnessType.Mock,
-            ProxyProfile: "default",
             IssuedAt: DateTimeOffset.UtcNow,
             ExpectedExitIp: "203.0.113.10",
             Options: new Dictionary<string, string>
@@ -225,7 +222,6 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
             BranchName: "main",
             Prompt: "Long running task",
             HarnessType: HarnessType.Mock,
-            ProxyProfile: "default",
             IssuedAt: DateTimeOffset.UtcNow,
             ExpectedExitIp: "203.0.113.10",
             Options: new Dictionary<string, string>
@@ -278,7 +274,6 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
             BranchName: "main",
             Prompt: "Auth required task",
             HarnessType: HarnessType.Mock,
-            ProxyProfile: "default",
             IssuedAt: DateTimeOffset.UtcNow,
             ExpectedExitIp: "203.0.113.10",
             Options: new Dictionary<string, string>
@@ -340,7 +335,6 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
             BranchName: "main",
             Prompt: "Auth timeout task",
             HarnessType: HarnessType.Mock,
-            ProxyProfile: "default",
             IssuedAt: DateTimeOffset.UtcNow,
             ExpectedExitIp: "203.0.113.10",
             Options: new Dictionary<string, string>
@@ -380,7 +374,6 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
             BranchName: "main",
             Prompt: "Cancel during auth",
             HarnessType: HarnessType.Mock,
-            ProxyProfile: "default",
             IssuedAt: DateTimeOffset.UtcNow,
             ExpectedExitIp: "203.0.113.10",
             Options: new Dictionary<string, string>
@@ -427,7 +420,6 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
             BranchName: "main",
             Prompt: "Unsupported harness",
             HarnessType: HarnessType.Agy,
-            ProxyProfile: "default",
             IssuedAt: DateTimeOffset.UtcNow,
             ExpectedExitIp: "203.0.113.10");
 

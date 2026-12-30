@@ -15,7 +15,6 @@ public static partial class SandboxResourceNames
     public const string TaskIdLabel = "agents-platform/task-id";
     public const string RunIdLabel = "agents-platform/run-id";
     public const string PvcNameLabel = "agents-platform/pvc-name";
-    public const string ProxyProfileLabel = "proxy-profile";
 
     public const string ManagedPodsLabelSelector =
         $"{ManagedByLabel}={ManagedByValue},{ComponentLabel}={ComponentValue}";
@@ -135,7 +134,13 @@ public static class KubernetesSandboxSpecBuilder
         SandboxResourceNames.ValidateDnsLabel(podName, nameof(podName));
         SandboxResourceNames.ValidateDnsLabel(pvcName, nameof(pvcName));
         SandboxResourceNames.ValidateDnsLabel(secretName, nameof(secretName));
-        SandboxResourceNames.ValidateDnsLabel(request.ProxyProfile, nameof(request.ProxyProfile));
+
+        if (string.IsNullOrWhiteSpace(request.ProxyHost) ||
+            request.ProxyHost.Contains("://", StringComparison.Ordinal) ||
+            request.ProxyHost.Any(char.IsWhiteSpace))
+        {
+            throw new ArgumentException("ProxyHost must be a non-empty hostname or IP address.", nameof(request));
+        }
 
         if (request.ProxyPort is < 1 or > 65535)
         {
@@ -153,7 +158,7 @@ public static class KubernetesSandboxSpecBuilder
         }
 
         var image = ResolveImage(request.HarnessType, options);
-        var proxyUrl = $"http://{options.SingBoxHost}:{request.ProxyPort}";
+        var proxyUrl = $"http://{request.ProxyHost.Trim()}:{request.ProxyPort}";
 
         var envVars = new List<V1EnvVar>
         {
@@ -311,8 +316,7 @@ public static class KubernetesSandboxSpecBuilder
                     [SandboxResourceNames.ComponentLabel] = SandboxResourceNames.ComponentValue,
                     [SandboxResourceNames.TaskIdLabel] = request.TaskId.ToString("D"),
                     [SandboxResourceNames.RunIdLabel] = request.RunId.ToString("D"),
-                    [SandboxResourceNames.PvcNameLabel] = pvcName,
-                    [SandboxResourceNames.ProxyProfileLabel] = request.ProxyProfile
+                    [SandboxResourceNames.PvcNameLabel] = pvcName
                 }
             },
             Spec = new V1PodSpec

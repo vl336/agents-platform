@@ -44,6 +44,9 @@ ScaffoldingReadMe.txt
 sing-box.config.json
 sing-box.config.*.json
 !sing-box.config.example.json
+proxy.config.json
+proxy.config.*.json
+!proxy.config.example.json
 *.secret.*
 
 # Local kubeconfigs

@@ -6,7 +6,6 @@ import ChatSidebar from '@/components/ChatSidebar.vue'
 import JsonLogView from '@/components/JsonLogView.vue'
 import NewChatModal from '@/components/NewChatModal.vue'
 import ToastNotification from '@/components/ToastNotification.vue'
-import { useProxyProfiles } from '@/composables/useProxyProfiles'
 import { useTaskActions } from '@/composables/useTaskActions'
 import { useTaskDetail, type ActiveViewTab } from '@/composables/useTaskDetail'
 import { useTasksList } from '@/composables/useTasksList'
@@ -23,7 +22,6 @@ const toast = useToast()
 const tasksList = useTasksList()
 const taskDetail = useTaskDetail(tasksList.activeTaskId, viewTab)
 const taskActions = useTaskActions()
-const proxyProfiles = useProxyProfiles()
 
 const modalActiveRun = computed(() =>
   modalTaskId.value !== null && tasksList.activeTaskId.value === modalTaskId.value
@@ -41,7 +39,6 @@ function handleOpenNewChat() {
   modalTaskId.value = null
   modalServerError.value = null
   modalOpen.value = true
-  void proxyProfiles.refresh()
 }
 
 function handleCloseModal() {
@@ -242,9 +239,6 @@ function handleCopied(ok: boolean) {
       :open="modalOpen"
       :creating="taskActions.creating.value"
       :submitting-auth="taskActions.submittingAuth.value"
-      :proxy-profiles="proxyProfiles.enabledProfiles.value"
-      :profiles-loading="proxyProfiles.loading.value"
-      :profiles-error="proxyProfiles.error.value"
       :created-task-id="modalTaskId"
       :active-run="modalActiveRun"
       :auth-request="modalAuthRequest"

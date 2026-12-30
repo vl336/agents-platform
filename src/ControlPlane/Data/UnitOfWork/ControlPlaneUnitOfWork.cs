@@ -9,7 +9,6 @@ internal sealed class ControlPlaneUnitOfWork(ControlPlaneDbContext dbContext)
     public IAgentTaskRepository AgentTasks { get; } = new AgentTaskRepository(dbContext);
     public ITaskRunRepository TaskRuns { get; } = new TaskRunRepository(dbContext);
     public ITaskMessageRepository TaskMessages { get; } = new TaskMessageRepository(dbContext);
-    public IProxyProfileRepository ProxyProfiles { get; } = new ProxyProfileRepository(dbContext);
 
     public async Task<T> ExecuteInTransactionAsync<T>(
         Func<Task<T>> operation,

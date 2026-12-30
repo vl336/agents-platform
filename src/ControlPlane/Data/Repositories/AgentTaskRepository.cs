@@ -8,9 +8,8 @@ namespace ControlPlane.Data.Repositories;
 public class AgentTaskRepository(ControlPlaneDbContext dbContext) : IAgentTaskRepository
 {
     // Select the oldest Pending task that:
-    //  1. Has an enabled ProxyProfile in ProxyProfiles.
-    //  2. Has no active (non-terminal) TaskRun for the same TaskId.
-    //  3. If PvcName is set, is not in excludedPvcs and has no active TaskRun for the same PvcName.
+    //  1. Has no active (non-terminal) TaskRun for the same TaskId.
+    //  2. If PvcName is set, is not in excludedPvcs and has no active TaskRun for the same PvcName.
     // Uses FOR UPDATE OF t SKIP LOCKED so concurrent workers never block on or double-claim rows.
     private const string ClaimCandidateSql = """
         SELECT t.*
@@ -19,12 +18,6 @@ public class AgentTaskRepository(ControlPlaneDbContext dbContext) : IAgentTaskRe
           AND (
               t."PvcName" IS NULL
               OR NOT (t."PvcName" = ANY(@excludedPvcs))
-          )
-          AND EXISTS (
-              SELECT 1
-              FROM "ProxyProfiles" AS pp
-              WHERE pp."Name" = t."ProxyProfile"
-                AND pp."IsEnabled" = TRUE
           )
           AND NOT EXISTS (
               SELECT 1
@@ -94,7 +87,6 @@ public class AgentTaskRepository(ControlPlaneDbContext dbContext) : IAgentTaskRe
                 t.Status,
                 t.RepositoryUrl,
                 t.BranchName,
-                t.ProxyProfile,
                 t.HarnessType,
                 t.PvcName,
                 t.CreatedAt,

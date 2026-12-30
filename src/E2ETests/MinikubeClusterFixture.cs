@@ -115,12 +115,12 @@ public sealed class MinikubeClusterFixture : IAsyncLifetime
         }
     }
 
-    public void ResetBackendWithDefaults()
+    public void ResetBackendWithDefaults(string? exitIp = null)
     {
         Backend
             .Reset()
             .AllowDefaultAgyStartup()
-            .SimulateExitIp(EgressCheckIp, "/egress-ip");
+            .SimulateExitIp(exitIp ?? EgressCheckIp, "/egress-ip");
 
         if (_gitRepo is not null)
         {
@@ -163,20 +163,19 @@ public sealed class MinikubeClusterFixture : IAsyncLifetime
     public Task<bool> CanSandboxReachPostgresAsync() =>
         ProbeTcpFromSandboxAsync(PostgresService, 5432);
 
-    public Task<bool> CanSandboxReachProxyAsync(bool withDefaultProfileLabel, int port = 10801) =>
-        ProbeTcpFromSandboxAsync(SingBoxService, port, withDefaultProfileLabel ? "default" : null);
+    public Task<bool> CanSandboxReachProxyAsync(int port = 10801) =>
+        ProbeTcpFromSandboxAsync(SingBoxService, port);
 
     public Task<bool> CanSandboxBypassProxyToEgressEndpointAsync() =>
-        ProbeTcpFromSandboxAsync("egress.test.invalid", 80, "default");
+        ProbeTcpFromSandboxAsync("egress.test.invalid", 80);
 
     public async Task<CommandOutput> ProbeEgressCheckThroughProxyAsync(bool useHttps = true)
     {
-        var scheme = useHttps ? "https" : "http";
         var podName = $"egress-{Guid.NewGuid():N}"[..16];
 
         var overrides = useHttps
-            ? """{"apiVersion":"v1","metadata":{"labels":{"proxy-profile":"default"}},"spec":{"restartPolicy":"Never","containers":[{"name":"probe","image":"curlimages/curl:8.11.1","command":["curl","-fsS","--cacert","/etc/ssl/custom/ca.crt","-x","http://sing-box.proxy-system.svc.cluster.local:10801","https://egress.test.invalid/egress-ip"],"volumeMounts":[{"name":"custom-ca","mountPath":"/etc/ssl/custom","readOnly":true}]}],"volumes":[{"name":"custom-ca","configMap":{"name":"e2e-custom-ca"}}]}}"""
-            : """{"apiVersion":"v1","metadata":{"labels":{"proxy-profile":"default"}},"spec":{"restartPolicy":"Never","containers":[{"name":"probe","image":"curlimages/curl:8.11.1","command":["curl","-fsS","-x","http://sing-box.proxy-system.svc.cluster.local:10801","http://egress.test.invalid/egress-ip"]}]}}""";
+            ? """{"apiVersion":"v1","spec":{"restartPolicy":"Never","containers":[{"name":"probe","image":"curlimages/curl:8.11.1","command":["curl","-fsS","--cacert","/etc/ssl/custom/ca.crt","-x","http://sing-box.proxy-system.svc.cluster.local:10801","https://egress.test.invalid/egress-ip"],"volumeMounts":[{"name":"custom-ca","mountPath":"/etc/ssl/custom","readOnly":true}]}],"volumes":[{"name":"custom-ca","configMap":{"name":"e2e-custom-ca"}}]}}"""
+            : """{"apiVersion":"v1","spec":{"restartPolicy":"Never","containers":[{"name":"probe","image":"curlimages/curl:8.11.1","command":["curl","-fsS","-x","http://sing-box.proxy-system.svc.cluster.local:10801","http://egress.test.invalid/egress-ip"]}]}}""";
 
         return await KubectlAsync(
             "-n", SandboxNamespace,
@@ -195,25 +194,6 @@ public sealed class MinikubeClusterFixture : IAsyncLifetime
         }
 
         return await _proxy.ReadLogsAsync().ConfigureAwait(false);
-    }
-
-    public async Task UpsertProxyProfileAsync(
-        string name,
-        int proxyPort,
-        string? expectedExitIp,
-        CancellationToken cancellationToken = default)
-    {
-        var response = await GetApiClient().PutAsJsonAsync(
-            $"/api/proxy-profiles/{name}",
-            new
-            {
-                proxyPort,
-                expectedExitIp,
-                isEnabled = true,
-                description = "E2E test profile"
-            },
-            cancellationToken).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
     }
 
     public async Task<Guid> CreateTaskAsync(TaskBuilder builder, CancellationToken cancellationToken = default)
@@ -372,12 +352,10 @@ public sealed class MinikubeClusterFixture : IAsyncLifetime
             .ConfigureAwait(false);
     }
 
-    private async Task<bool> ProbeTcpFromSandboxAsync(string host, int port, string? proxyProfileLabel = null)
+    private async Task<bool> ProbeTcpFromSandboxAsync(string host, int port)
     {
         var podName = $"probe-{Guid.NewGuid():N}"[..16];
-        var overrides = string.IsNullOrWhiteSpace(proxyProfileLabel)
-            ? "{\"apiVersion\":\"v1\",\"spec\":{\"restartPolicy\":\"Never\"}}"
-            : "{\"apiVersion\":\"v1\",\"metadata\":{\"labels\":{\"proxy-profile\":\"" + proxyProfileLabel + "\"}},\"spec\":{\"restartPolicy\":\"Never\"}}";
+        const string overrides = """{"apiVersion":"v1","spec":{"restartPolicy":"Never"}}""";
 
         var result = await KubectlAsync(
             "-n", SandboxNamespace,
@@ -449,6 +427,36 @@ public sealed class MinikubeClusterFixture : IAsyncLifetime
             "kubectl",
             ["--context", ProfileName, "apply", "-f", "-"],
             stdInText: cpSecretYaml.StdOut).ConfigureAwait(false);
+
+        // Create ControlPlane single-proxy config Secret (mounted at /etc/control-plane/proxy/proxy.json).
+        var proxyConfigJson = JsonSerializer.Serialize(new
+        {
+            Proxy = new
+            {
+                Host = SingBoxService,
+                Port = 10801,
+                ExpectedExitIp = EgressCheckIp,
+                ExpectedExitCidr = (string?)null
+            }
+        });
+
+        var proxyConfigPath = Path.Combine(_tempDir, "proxy.json");
+        await File.WriteAllTextAsync(proxyConfigPath, proxyConfigJson).ConfigureAwait(false);
+
+        var proxyConfigSecret = await ProcessRunner.EnsureSuccessAsync(
+            "kubectl",
+            [
+                "--context", ProfileName,
+                "-n", ControlPlaneNamespace,
+                "create", "secret", "generic", "control-plane-proxy-config",
+                $"--from-file=proxy.json={proxyConfigPath}",
+                "--dry-run=client", "-o", "yaml"
+            ]).ConfigureAwait(false);
+
+        await ProcessRunner.EnsureSuccessAsync(
+            "kubectl",
+            ["--context", ProfileName, "apply", "-f", "-"],
+            stdInText: proxyConfigSecret.StdOut).ConfigureAwait(false);
 
         // Create sing-box Secret pointing outbound strictly to the external test proxy IP.
         var singBoxConfig = JsonSerializer.Serialize(new

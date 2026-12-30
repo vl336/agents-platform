@@ -58,7 +58,6 @@ public sealed class EgressGuardIntegrationTests
             BranchName: "ershov/test",
             Prompt: "test",
             HarnessType: HarnessType.Mock,
-            ProxyProfile: "default",
             IssuedAt: DateTimeOffset.UtcNow,
             ExpectedExitIp: "203.0.113.10");
 
@@ -123,7 +122,6 @@ public sealed class EgressGuardIntegrationTests
             BranchName: "ershov/test",
             Prompt: "test",
             HarnessType: HarnessType.Mock,
-            ProxyProfile: "default",
             IssuedAt: DateTimeOffset.UtcNow,
             ExpectedExitIp: "203.0.113.10");
 
@@ -185,7 +183,6 @@ public sealed class EgressGuardIntegrationTests
             BranchName: "ershov/test",
             Prompt: "test",
             HarnessType: HarnessType.Mock,
-            ProxyProfile: "default",
             IssuedAt: DateTimeOffset.UtcNow,
             ExpectedExitIp: "203.0.113.10");
 

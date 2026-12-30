@@ -139,8 +139,8 @@ spec:
               value: "IfNotPresent"
             - name: Sandbox__ControlPlaneUrl
               value: "http://control-plane.platform-control.svc.cluster.local:8080"
-            - name: Sandbox__SingBoxHost
-              value: "sing-box.proxy-system.svc.cluster.local"
+            - name: PROXY_CONFIG_PATH
+              value: "/etc/control-plane/proxy/proxy.json"
             - name: Sandbox__KeepPodsAlive
               value: "true"
             - name: Sandbox__MaxRunDurationSeconds
@@ -191,7 +191,17 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: proxy-config
+              mountPath: /etc/control-plane/proxy
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir:
             sizeLimit: 128Mi
+        - name: proxy-config
+          secret:
+            secretName: control-plane-proxy-config
+            defaultMode: 0440
+            items:
+              - key: proxy.json
+                path: proxy.json

@@ -20,7 +20,7 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
     {
         var connString = await postgres.CreateDatabaseAsync();
         var factory = new RetryDbContextFactory(connString);
-        await new ControlPlaneDatabaseMigrator(factory, NullLogger<ControlPlaneDatabaseMigrator>.Instance).MigrateAndSeedAsync();
+        await new ControlPlaneDatabaseMigrator(factory, NullLogger<ControlPlaneDatabaseMigrator>.Instance).MigrateAsync();
 
         var now = new DateTimeOffset(2026, 12, 27, 19, 0, 0, TimeSpan.Zero);
         var clock = new FixedTimeProvider(now);
@@ -58,7 +58,6 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
                     TaskId = oomTaskId,
                     PodName = SandboxResourceNames.PodName(oomRunId),
                     PvcName = "pvc-oom",
-                    ProxyProfile = "default",
                     Status = RunStatus.Running,
                     StartedAt = now.AddMinutes(-2),
                     LastHeartbeatAt = now.AddSeconds(-10)
@@ -69,7 +68,6 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
                     TaskId = missingTaskId,
                     PodName = SandboxResourceNames.PodName(missingRunId),
                     PvcName = "pvc-missing",
-                    ProxyProfile = "default",
                     Status = RunStatus.WaitingForAuth,
                     StartedAt = now.AddMinutes(-2),
                     LastHeartbeatAt = now.AddSeconds(-10)
@@ -80,7 +78,6 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
                     TaskId = zombieTaskId,
                     PodName = SandboxResourceNames.PodName(zombieRunId),
                     PvcName = "pvc-zombie",
-                    ProxyProfile = "default",
                     Status = RunStatus.Running,
                     StartedAt = now.AddMinutes(-5),
                     LastHeartbeatAt = now.AddMinutes(-3)
@@ -91,7 +88,6 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
                     TaskId = cancellingTaskId,
                     PodName = SandboxResourceNames.PodName(cancellingRunId),
                     PvcName = "pvc-cancelling",
-                    ProxyProfile = "default",
                     Status = RunStatus.Cancelling,
                     StartedAt = now.AddMinutes(-2)
                 },
@@ -101,7 +97,6 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
                     TaskId = configErrTaskId,
                     PodName = SandboxResourceNames.PodName(configErrRunId),
                     PvcName = "pvc-cfgerr",
-                    ProxyProfile = "default",
                     Status = RunStatus.Starting,
                     StartedAt = now.AddSeconds(-20)
                 },
@@ -112,7 +107,6 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
                     TaskId = freshTaskId,
                     PodName = SandboxResourceNames.PodName(freshRunId),
                     PvcName = "pvc-fresh",
-                    ProxyProfile = "default",
                     Status = RunStatus.Starting,
                     StartedAt = now.AddSeconds(-5)
                 },
@@ -122,7 +116,6 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
                     TaskId = completedTaskId,
                     PodName = SandboxResourceNames.PodName(completedRunId),
                     PvcName = "pvc-done",
-                    ProxyProfile = "default",
                     Status = RunStatus.Completed,
                     Outcome = RunOutcome.Completed,
                     StartedAt = now.AddMinutes(-10),
@@ -273,7 +266,7 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
                     TaskId: taskId,
                     RunId: runId,
                     ExistingPvcName: null,
-                    ProxyProfile: "default",
+                    ProxyHost: ProxyOptions.DefaultHost,
                     ProxyPort: 10801,
                     HarnessType: HarnessType.Mock,
                     AuthToken: "t32-live-smoke-token"));
@@ -357,7 +350,6 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
             RepositoryUrl = "https://example.invalid/repo.git",
             BranchName = "main",
             PvcName = pvcName,
-            ProxyProfile = "default",
             HarnessType = HarnessType.Mock
         };
 

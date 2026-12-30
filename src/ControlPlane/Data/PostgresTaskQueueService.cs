@@ -84,7 +84,6 @@ public sealed class PostgresTaskQueueService(
                             Id = Guid.NewGuid(),
                             TaskId = task.Id,
                             PvcName = task.PvcName,
-                            ProxyProfile = task.ProxyProfile,
                             HarnessType = task.HarnessType,
                             Status = RunStatus.Starting,
                             ClaimedBy = workerId,

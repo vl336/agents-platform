@@ -9,8 +9,9 @@ metadata:
 spec:
   description: >-
     Default-deny ingress and egress for all pods in agent-sandboxes.
-    Allows only intra-cluster DNS (*.svc.cluster.local) via kube-dns
-    and ControlPlane HTTP/WebSocket API in platform-control.
+    Allows only intra-cluster DNS (*.svc.cluster.local) via kube-dns,
+    ControlPlane HTTP/WebSocket API in platform-control,
+    and the single sing-box proxy port (10801/TCP) in proxy-system.
   endpointSelector: {}
   enableDefaultDeny:
     ingress: true
@@ -48,4 +49,13 @@ spec:
       toPorts:
         - ports:
             - port: "8080"
+              protocol: TCP
+    # 3. Единый прокси-шлюз sing-box в proxy-system (порт 10801/TCP).
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: proxy-system
+            app.kubernetes.io/name: sing-box
+      toPorts:
+        - ports:
+            - port: "10801"
               protocol: TCP

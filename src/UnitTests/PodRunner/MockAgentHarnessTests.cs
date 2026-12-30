@@ -171,7 +171,6 @@ public sealed class MockAgentHarnessTests : IDisposable
             BranchName: "main",
             Prompt: "Do mock work",
             HarnessType: HarnessType.Mock,
-            ProxyProfile: "default",
             IssuedAt: DateTimeOffset.UtcNow,
             Options: options);
 

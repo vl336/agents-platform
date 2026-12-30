@@ -8,6 +8,7 @@ using Shared.Protocol;
 
 var builder = WebApplication.CreateBuilder(args);
 
+builder.Configuration.AddProxyConfigurationFile();
 builder.AddServiceDefaults();
 builder.AddControlPlaneDatabase("agents-platform");
 builder.AddSandboxOrchestration();
@@ -43,7 +44,7 @@ if (migrateOnly || autoMigrate)
     try
     {
         var migrator = app.Services.GetRequiredService<ControlPlaneDatabaseMigrator>();
-        await migrator.MigrateAndSeedAsync(migrationCts.Token);
+        await migrator.MigrateAsync(migrationCts.Token);
     }
     finally
     {

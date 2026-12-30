@@ -9,7 +9,7 @@
         "tag": "remote-dns",
         "type": "https",
         "server": "1.1.1.1",
-        "detour": "proxy-default"
+        "detour": "proxy-out"
       }
     ],
     "final": "remote-dns"
@@ -17,7 +17,7 @@
   "inbounds": [
     {
       "type": "mixed",
-      "tag": "profile-default",
+      "tag": "proxy-in",
       "listen": "0.0.0.0",
       "listen_port": 10801
     }
@@ -25,7 +25,7 @@
   "outbounds": [
     {
       "type": "socks",
-      "tag": "proxy-default",
+      "tag": "proxy-out",
       "server": "203.0.113.10",
       "server_port": 1080,
       "version": "5",
@@ -37,9 +37,9 @@
     "rules": [
       {
         "inbound": [
-          "profile-default"
+          "proxy-in"
         ],
-        "outbound": "proxy-default"
+        "outbound": "proxy-out"
       },
       {
         "action": "reject"

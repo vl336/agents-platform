@@ -55,11 +55,10 @@ public sealed class KubernetesSandboxOrchestrator(
                 cancellationToken: cancellationToken).ConfigureAwait(false);
 
             _logger.LogInformation(
-                "Created sandbox Pod '{PodName}' in namespace '{Namespace}' on PVC '{PvcName}' (profile '{ProxyProfile}')",
+                "Created sandbox Pod '{PodName}' in namespace '{Namespace}' on PVC '{PvcName}'",
                 podName,
                 _options.Namespace,
-                pvcName,
-                request.ProxyProfile);
+                pvcName);
 
             return new StartedSandbox(pvcName, podName, secretName);
         }
