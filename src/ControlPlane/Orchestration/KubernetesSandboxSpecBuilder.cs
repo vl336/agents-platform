@@ -212,6 +212,11 @@ public static class KubernetesSandboxSpecBuilder
             envVars.Add(new V1EnvVar { Name = "EGRESS_CHECK_FALLBACK_URL", Value = options.EgressCheckFallbackUrl.Trim() });
         }
 
+        if (options.KeepPodsAlive)
+        {
+            envVars.Add(new V1EnvVar { Name = "KEEP_SESSION_OPEN", Value = "true" });
+        }
+
         if (options.EgressCheckTimeoutSeconds is > 0)
         {
             envVars.Add(new V1EnvVar

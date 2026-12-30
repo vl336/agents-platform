@@ -21,7 +21,7 @@ RUN dotnet publish src/PodRunner/PodRunner.csproj \
     -o /out \
     --no-restore
 
-FROM mcr.microsoft.com/dotnet/runtime:10.0-noble AS runtime
+FROM mcr.microsoft.com/dotnet/sdk:10.0-noble AS runtime
 
 ARG AGENT_UID=10001
 ARG AGENT_GID=10001

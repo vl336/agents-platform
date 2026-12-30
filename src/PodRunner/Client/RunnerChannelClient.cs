@@ -1080,12 +1080,14 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                         msg,
                         ct).ConfigureAwait(false);
 
+                    var shouldReconnectForToken = false;
                     if (!string.IsNullOrWhiteSpace(ack.RefreshedToken))
                     {
                         var previous = Interlocked.Exchange(ref _currentToken, ack.RefreshedToken);
                         if (!string.Equals(previous, ack.RefreshedToken, StringComparison.Ordinal))
                         {
                             Volatile.Write(ref _tokenRotatedSinceConnect, true);
+                            shouldReconnectForToken = true;
                         }
 
                         _logger.LogInformation("Rotated runner authentication token for run {RunId}", _options.RunId);
@@ -1107,6 +1109,11 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                             Duplicate: false,
                             ack.LastCommittedSequence);
                         RemoveCommittedUpTo(ack.LastCommittedSequence, syntheticAck);
+                    }
+
+                    if (shouldReconnectForToken && !_stopReconnecting && !_terminalSent)
+                    {
+                        await ReconnectWithRotatedTokenAsync(ct).ConfigureAwait(false);
                     }
 
                     bool hasUncommitted;
@@ -1138,6 +1145,43 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             // Normal shutdown.
+        }
+    }
+
+    private async Task ReconnectWithRotatedTokenAsync(CancellationToken ct)
+    {
+        for (var attempt = 1; attempt <= 3; attempt++)
+        {
+            if (_stopReconnecting || _terminalSent || ct.IsCancellationRequested)
+            {
+                return;
+            }
+
+            try
+            {
+                _logger.LogInformation(
+                    "Reconnecting SignalR hub for run {RunId} with rotated token (attempt {Attempt}/3)",
+                    _options.RunId,
+                    attempt);
+
+                await _connection.StopAsync(ct).ConfigureAwait(false);
+                await _connection.StartAsync(ct).ConfigureAwait(false);
+                SignalFlush();
+                return;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex) when (attempt < 3)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "Failed to reconnect SignalR hub with rotated token for run {RunId} (attempt {Attempt}/3); retrying...",
+                    _options.RunId,
+                    attempt);
+                await Task.Delay(TimeSpan.FromSeconds(attempt), _timeProvider, ct).ConfigureAwait(false);
+            }
         }
     }
 

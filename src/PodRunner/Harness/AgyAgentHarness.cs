@@ -11,11 +11,12 @@ public sealed record AgyHarnessOptions
 {
     public string Executable { get; init; } = "agy";
     public TimeSpan ShutdownGracePeriod { get; init; } = TimeSpan.FromSeconds(5);
+    public bool KeepSessionOpen { get; init; } = false;
 }
 
 /// <summary>
 /// Production <see cref="IAgentHarness"/> implementation for the official Antigravity CLI (<c>agy</c>).
-/// Authenticates via <see cref="IAgyAuthAdapter"/>, executes <c>agy --print --output-format stream-json --input-format stream-json</c>
+/// Authenticates via <see cref="IAgyAuthAdapter"/>, executes <c>agy --output-format stream-json --input-format stream-json</c>
 /// inside the prepared git workspace, streams progress and assistant messages to ControlPlane,
 /// forwards live user follow-up messages into stdin, handles graceful cancellation, and classifies
 /// <c>401/403</c> (<see cref="ProtocolErrorCodes.NeedsReauth"/>) and <c>429</c> (<see cref="ProtocolErrorCodes.QuotaExceeded"/>).
@@ -150,10 +151,14 @@ public sealed partial class AgyAgentHarness(
 
             stderrTask = ReadStderrAsync(process.StandardError, context.Events, stderrBuffer, stderrLock, cancellationToken);
 
+            var keepSessionOpen = _options.KeepSessionOpen ||
+                                  string.Equals(Environment.GetEnvironmentVariable("KEEP_SESSION_OPEN"), "true", StringComparison.OrdinalIgnoreCase);
+
             var stdoutTask = ReadStdoutAsync(
                 process,
                 context,
                 stdinGate,
+                keepSessionOpen,
                 () => stdinClosed,
                 () => stdinClosed = true,
                 () => Volatile.Read(ref pendingTurns),
@@ -266,7 +271,6 @@ public sealed partial class AgyAgentHarness(
     {
         var args = new List<string>
         {
-            "--print",
             "--output-format", "stream-json",
             "--input-format", "stream-json",
             "--dangerously-skip-permissions",
@@ -421,6 +425,7 @@ public sealed partial class AgyAgentHarness(
         Process process,
         HarnessExecutionContext context,
         SemaphoreSlim stdinGate,
+        bool keepSessionOpen,
         Func<bool> isClosed,
         Action markClosed,
         Func<int> readPending,
@@ -531,38 +536,48 @@ public sealed partial class AgyAgentHarness(
                     var remaining = decrementPending();
                     if (remaining <= 0)
                     {
-                        // Re-check pendingTurns inside stdinGate before closing stdin so a concurrent
-                        // follow-up write from ForwardUserMessagesAsync is never cut off.
-                        await stdinGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-                        try
+                        if (keepSessionOpen && !evt.IsError)
                         {
-                            if (!isClosed() && readPending() <= 0)
+                            await context.Events.LogAsync(
+                                RunLogLevel.Info,
+                                "Turn completed; keeping agy session open for follow-up messages.",
+                                cancellationToken).ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            // Re-check pendingTurns inside stdinGate before closing stdin so a concurrent
+                            // follow-up write from ForwardUserMessagesAsync is never cut off.
+                            await stdinGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                            try
                             {
-                                if (context.UserMessages.TryRead(out var queuedMsg))
+                                if (!isClosed() && readPending() <= 0)
                                 {
-                                    try
+                                    if (context.UserMessages.TryRead(out var queuedMsg))
                                     {
-                                        var ndjson = AgyStreamJsonParser.FormatUserTurnNdjson(queuedMsg.Content);
-                                        await process.StandardInput.WriteLineAsync(ndjson.AsMemory(), cancellationToken).ConfigureAwait(false);
-                                        await process.StandardInput.FlushAsync(cancellationToken).ConfigureAwait(false);
-                                        incrementPending();
+                                        try
+                                        {
+                                            var ndjson = AgyStreamJsonParser.FormatUserTurnNdjson(queuedMsg.Content);
+                                            await process.StandardInput.WriteLineAsync(ndjson.AsMemory(), cancellationToken).ConfigureAwait(false);
+                                            await process.StandardInput.FlushAsync(cancellationToken).ConfigureAwait(false);
+                                            incrementPending();
+                                        }
+                                        catch (IOException)
+                                        {
+                                            // Child process already closed stdin / exited; let exit-code classification run.
+                                            markClosed();
+                                        }
                                     }
-                                    catch (IOException)
+                                    else
                                     {
-                                        // Child process already closed stdin / exited; let exit-code classification run.
                                         markClosed();
+                                        process.StandardInput.Close();
                                     }
-                                }
-                                else
-                                {
-                                    markClosed();
-                                    process.StandardInput.Close();
                                 }
                             }
-                        }
-                        finally
-                        {
-                            stdinGate.Release();
+                            finally
+                            {
+                                stdinGate.Release();
+                            }
                         }
                     }
                     break;

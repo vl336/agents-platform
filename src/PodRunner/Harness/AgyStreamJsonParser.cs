@@ -22,7 +22,7 @@ public sealed record AgyStreamEvent(
 
 /// <summary>
 /// Formats NDJSON user turns and parses NDJSON output events for
-/// <c>agy --print --output-format stream-json --input-format stream-json</c>.
+/// <c>agy --output-format stream-json --input-format stream-json</c>.
 /// </summary>
 public static class AgyStreamJsonParser
 {
@@ -38,7 +38,7 @@ public static class AgyStreamJsonParser
 
         var payload = new
         {
-            type = "user",
+            @event = "user",
             message = new
             {
                 role = "user",
@@ -71,7 +71,7 @@ public static class AgyStreamJsonParser
                 return new AgyStreamEvent(AgyStreamEventKind.Log, Text: trimmed);
             }
 
-            var type = GetString(root, "type")?.ToLowerInvariant();
+            var type = (GetString(root, "event") ?? GetString(root, "type"))?.ToLowerInvariant();
             return type switch
             {
                 "result" or "turn_complete" or "done" or "final" => ParseTurnResult(root),
@@ -93,17 +93,27 @@ public static class AgyStreamJsonParser
 
     private static AgyStreamEvent ParseTurnResult(JsonElement root)
     {
-        var isError = GetBool(root, "is_error") == true ||
-                      string.Equals(GetString(root, "status"), "error", StringComparison.OrdinalIgnoreCase) ||
-                      string.Equals(GetString(root, "status"), "failed", StringComparison.OrdinalIgnoreCase);
+        var payload = root;
+        var isNestedResult = false;
+        if (TryGetPropertyIgnoreCase(root, "result", out var resultElem) && resultElem.ValueKind == JsonValueKind.Object)
+        {
+            payload = resultElem;
+            isNestedResult = true;
+        }
 
-        var errorText = ExtractErrorText(root);
+        var isError = GetBool(payload, "is_error") == true ||
+                      string.Equals(GetString(payload, "status"), "error", StringComparison.OrdinalIgnoreCase) ||
+                      string.Equals(GetString(payload, "status"), "failed", StringComparison.OrdinalIgnoreCase);
+
+        var errorText = ExtractErrorText(payload) ?? (isNestedResult ? ExtractErrorText(root) : null);
         if (!string.IsNullOrWhiteSpace(errorText))
         {
             isError = true;
         }
 
-        var text = ExtractText(root);
+        var text = GetString(payload, "response")
+                   ?? ExtractText(payload)
+                   ?? (isNestedResult ? ExtractText(root) : null);
         if (isError)
         {
             return new AgyStreamEvent(

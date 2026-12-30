@@ -117,6 +117,14 @@ spec:
                 secretKeyRef:
                   name: platform-control-secrets
                   key: RUNNER_TOKEN_SIGNING_KEY
+            - name: GITHUB_SANDBOX_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: platform-control-secrets
+                  key: GITHUB_SANDBOX_TOKEN
+                  optional: true
+            - name: Integrations__GitHub__AllowedRepositories__0
+              value: "vl336/arte"
             - name: Database__AutoMigrate
               value: "false"
             - name: Sandbox__Mode
@@ -133,6 +141,18 @@ spec:
               value: "http://control-plane.platform-control.svc.cluster.local:8080"
             - name: Sandbox__SingBoxHost
               value: "sing-box.proxy-system.svc.cluster.local"
+            - name: Sandbox__KeepPodsAlive
+              value: "true"
+            - name: Sandbox__MaxRunDurationSeconds
+              value: "86400"
+            - name: Sandbox__HomeSizeLimit
+              value: "2Gi"
+            - name: Sandbox__TmpSizeLimit
+              value: "1Gi"
+            - name: Sandbox__EphemeralStorageLimit
+              value: "4Gi"
+            - name: Sandbox__MemoryLimit
+              value: "2Gi"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

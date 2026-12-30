@@ -69,6 +69,12 @@ public sealed class SandboxOrchestrationOptions
     /// </summary>
     public long MaxRunDurationSeconds { get; set; } = 3600;
 
+    /// <summary>
+    /// When true, sets KEEP_SESSION_OPEN=true on sandbox Pods so the harness stays alive between turns
+    /// and accepts live follow-up messages until cancelled/stopped manually.
+    /// </summary>
+    public bool KeepPodsAlive { get; set; } = false;
+
     public TimeSpan PvcReleaseTimeout { get; set; } = TimeSpan.FromSeconds(60);
 
     public TimeSpan PvcReleasePollInterval { get; set; } = TimeSpan.FromSeconds(1);
