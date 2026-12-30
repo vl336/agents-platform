@@ -27,11 +27,20 @@ public sealed class ProxyOptionsTests : IDisposable
             ExpectedExitIp = "2001:db8::1",
             ExpectedExitCidr = "2001:db8::/32"
         }).Succeeded);
+        Assert.True(validator.Validate(null, new ProxyOptions
+        {
+            Host = "::1",
+            Port = 10801
+        }).Succeeded);
+        Assert.Equal("http://[::1]:10801", ProxyOptions.FormatProxyUrl("::1", 10801));
     }
 
     [Theory]
     [InlineData("", 10801, null, null)]
     [InlineData("http://sing-box", 10801, null, null)]
+    [InlineData("sing-box:10801", 10801, null, null)]
+    [InlineData("user:pass@sing-box", 10801, null, null)]
+    [InlineData("sing-box/path", 10801, null, null)]
     [InlineData("sing box", 10801, null, null)]
     [InlineData("sing-box", 0, null, null)]
     [InlineData("sing-box", 65536, null, null)]
@@ -78,6 +87,13 @@ public sealed class ProxyOptionsTests : IDisposable
             Environment.SetEnvironmentVariable(envKey, "198.51.100.77");
 
             var builder = new ConfigurationBuilder();
+            builder.AddEnvironmentVariables("DOTNET_");
+            builder.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Proxy:Host"] = "proxy.from.appsettings",
+                ["Proxy:Port"] = "10801",
+                ["Proxy:ExpectedExitIp"] = "203.0.113.1"
+            });
             builder.AddEnvironmentVariables();
             builder.AddProxyConfigurationFile(filePath);
 
@@ -94,6 +110,26 @@ public sealed class ProxyOptionsTests : IDisposable
         {
             Environment.SetEnvironmentVariable(envKey, previousEnv);
         }
+    }
+
+    [Fact]
+    public void AddProxyConfigurationFile_SupportsRelativePathWithParentTraversal()
+    {
+        var nestedDir = Path.Combine(_tempDir, "nested");
+        Directory.CreateDirectory(nestedDir);
+        var filePath = Path.Combine(_tempDir, "proxy.config.json");
+        File.WriteAllText(filePath, """{ "Proxy": { "Host": "relative.proxy", "Port": 10809 } }""");
+
+        var relativePath = Path.GetRelativePath(Directory.GetCurrentDirectory(), filePath);
+        var builder = new ConfigurationBuilder();
+        builder.AddProxyConfigurationFile(relativePath);
+
+        var config = builder.Build();
+        var options = config.GetSection(ProxyOptions.SectionName).Get<ProxyOptions>();
+
+        Assert.NotNull(options);
+        Assert.Equal("relative.proxy", options.Host);
+        Assert.Equal(10809, options.Port);
     }
 
     [Fact]

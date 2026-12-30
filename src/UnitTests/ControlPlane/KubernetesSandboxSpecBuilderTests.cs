@@ -120,6 +120,9 @@ public sealed class KubernetesSandboxSpecBuilderTests
     [InlineData("")]
     [InlineData("   ")]
     [InlineData("http://sing-box:10801")]
+    [InlineData("sing-box:10801")]
+    [InlineData("user:pass@sing-box")]
+    [InlineData("sing-box/path")]
     [InlineData("sing box")]
     public void BuildPod_RejectsInvalidProxyHost(string proxyHost)
     {
@@ -131,6 +134,21 @@ public sealed class KubernetesSandboxSpecBuilderTests
             SandboxResourceNames.SecretName(runId),
             new StartSandboxRequest(taskId, runId, null, proxyHost, 10801, HarnessType.Mock, "tok"),
             new SandboxOrchestrationOptions()));
+    }
+
+    [Fact]
+    public void BuildPod_BracketsIpv6ProxyHostInProxyUrl()
+    {
+        var taskId = Guid.NewGuid();
+        var runId = Guid.NewGuid();
+        var pod = KubernetesSandboxSpecBuilder.BuildPod(
+            SandboxResourceNames.PodName(runId),
+            SandboxResourceNames.PvcName(taskId),
+            SandboxResourceNames.SecretName(runId),
+            new StartSandboxRequest(taskId, runId, null, "::1", 10801, HarnessType.Mock, "tok"),
+            new SandboxOrchestrationOptions());
+
+        Assert.Contains(pod.Spec.Containers[0].Env, e => e.Name == "PROXY_URL" && e.Value == "http://[::1]:10801");
     }
 
     [Fact]

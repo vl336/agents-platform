@@ -29,7 +29,13 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
     public async Task EndToEnd_LiveMessageDelivery_AndWakeUpNewPodOnSamePvc_PersistsFullHistory()
     {
         var connString = await postgres.CreateDatabaseAsync();
-        await using var host = await TestControlPlaneHost.StartAsync(connString);
+        await using var host = await TestControlPlaneHost.StartAsync(connString, proxy =>
+        {
+            proxy.Host = "custom-proxy.proxy-system.svc.cluster.local";
+            proxy.Port = 10842;
+            proxy.ExpectedExitIp = "203.0.113.55";
+            proxy.ExpectedExitCidr = "203.0.113.0/24";
+        });
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
         // 1. Create a Pending task in PostgreSQL.
@@ -53,6 +59,8 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
         var run1 = await host.Dispatcher.DispatchOnceAsync(cts.Token);
         Assert.NotNull(run1);
         Assert.Equal(taskId, run1!.TaskId);
+        Assert.Equal("custom-proxy.proxy-system.svc.cluster.local", host.Orchestrator.LastStartRequest?.ProxyHost);
+        Assert.Equal(10842, host.Orchestrator.LastStartRequest?.ProxyPort);
 
         // 3. Connect real PodRunner RunnerChannelClient for Run #1.
         await using (var runner1 = CreateRunnerClient(host.BaseUri, run1.RunId, run1.PodName, run1.AuthToken))
@@ -63,6 +71,8 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
             var firstCmd = await runner1.Commands.ReadAsync(cts.Token);
             var start1 = Assert.IsType<StartTaskCommand>(firstCmd);
             Assert.Equal("Initial prompt", start1.Prompt);
+            Assert.Equal("203.0.113.55", start1.ExpectedExitIp);
+            Assert.Equal("203.0.113.0/24", start1.ExpectedExitCidr);
 
             await runner1.SendStatusChangedAsync(RunStatus.VerifyingProxy, "Checking proxy", cts.Token);
             await runner1.SendStatusChangedAsync(RunStatus.PreparingWorkspace, "Preparing git", cts.Token);
@@ -409,11 +419,13 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
         public IDbContextFactory<ControlPlaneDbContext> DbFactory => _app.Services.GetRequiredService<IDbContextFactory<ControlPlaneDbContext>>();
         public TaskDispatcher Dispatcher => _app.Services.GetRequiredService<TaskDispatcher>();
         public ITaskMessagingService Messaging => _app.Services.GetRequiredService<ITaskMessagingService>();
-        public ISandboxOrchestrator Orchestrator => _app.Services.GetRequiredService<ISandboxOrchestrator>();
+        public RecordingSandboxOrchestrator Orchestrator => _app.Services.GetRequiredService<RecordingSandboxOrchestrator>();
         public IRunnerTokenService TokenService => _app.Services.GetRequiredService<IRunnerTokenService>();
         public RunnerEventProcessor EventProcessor => _app.Services.GetRequiredService<RunnerEventProcessor>();
 
-        public static async Task<TestControlPlaneHost> StartAsync(string connectionString)
+        public static async Task<TestControlPlaneHost> StartAsync(
+            string connectionString,
+            Action<ProxyOptions>? configureProxy = null)
         {
             var builder = WebApplication.CreateBuilder();
             builder.Logging.ClearProviders();
@@ -423,10 +435,16 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
             builder.Services.AddSingleton<IUnitOfWorkFactory<IControlPlaneUnitOfWork>, ControlPlaneUnitOfWorkFactory>();
             builder.Services.AddSingleton<ControlPlaneDatabaseMigrator>();
             builder.Services.AddSingleton<ITaskQueueService, PostgresTaskQueueService>();
-            builder.Services.AddSingleton<ISandboxOrchestrator, LocalMockSandboxOrchestrator>();
+            builder.Services.AddSingleton<LocalMockSandboxOrchestrator>();
+            builder.Services.AddSingleton<RecordingSandboxOrchestrator>();
+            builder.Services.AddSingleton<ISandboxOrchestrator>(sp => sp.GetRequiredService<RecordingSandboxOrchestrator>());
 
             builder.Services.Configure<RunnerAuthOptions>(o => o.SigningKey = TestSigningKey);
             builder.Services.Configure<TaskDispatcherOptions>(o => o.Enabled = false);
+            if (configureProxy is not null)
+            {
+                builder.Services.Configure(configureProxy);
+            }
 
             builder.Services.AddRunnerAuthentication();
             builder.Services.AddSingleton<RunnerConnectionRegistry>();
@@ -474,6 +492,23 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
 
         public Task<ControlPlaneDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(CreateDbContext());
+    }
+
+    private sealed class RecordingSandboxOrchestrator(LocalMockSandboxOrchestrator inner) : ISandboxOrchestrator
+    {
+        public StartSandboxRequest? LastStartRequest { get; private set; }
+
+        public Task<StartedSandbox> StartSandboxAsync(StartSandboxRequest request, CancellationToken cancellationToken = default)
+        {
+            LastStartRequest = request;
+            return inner.StartSandboxAsync(request, cancellationToken);
+        }
+
+        public Task CleanupRunAsync(Guid runId, string? podName = null, CancellationToken cancellationToken = default) =>
+            inner.CleanupRunAsync(runId, podName, cancellationToken);
+
+        public Task<IReadOnlyList<SandboxPodObservedState>> ListManagedPodsAsync(CancellationToken cancellationToken = default) =>
+            inner.ListManagedPodsAsync(cancellationToken);
     }
 
     private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider

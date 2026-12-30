@@ -21,13 +21,33 @@ public sealed class ProxyOptions
     public string? ExpectedExitIp { get; set; }
 
     public string? ExpectedExitCidr { get; set; }
+
+    public static bool IsValidHost(string? host) =>
+        !string.IsNullOrWhiteSpace(host) &&
+        Uri.CheckHostName(host.Trim()) != UriHostNameType.Unknown;
+
+    public static string FormatProxyUrl(string host, int port)
+    {
+        if (!IsValidHost(host))
+        {
+            throw new ArgumentException("Proxy host must be a valid hostname or IP address.", nameof(host));
+        }
+
+        if (port is < 1 or > 65535)
+        {
+            throw new ArgumentOutOfRangeException(nameof(port), "Proxy port must be between 1 and 65535.");
+        }
+
+        var trimmed = host.Trim();
+        return new UriBuilder("http", trimmed, port).Uri.GetLeftPart(UriPartial.Authority);
+    }
 }
 
 public static class ProxyConfigurationExtensions
 {
     /// <summary>
-    /// Adds the single proxy JSON configuration file before environment variable sources
-    /// so that environment variables (<c>Proxy__*</c>) and test overrides keep higher precedence.
+    /// Adds the single proxy JSON configuration file before unprefixed environment variable sources
+    /// so that precedence is <c>appsettings*.json &lt; proxy.config.json &lt; Proxy__* env vars</c>.
     /// When <c>PROXY_CONFIG_PATH</c> (or <paramref name="explicitPath"/>) is specified, the file is required (fail-fast).
     /// </summary>
     public static IConfigurationBuilder AddProxyConfigurationFile(
@@ -39,7 +59,7 @@ public static class ProxyConfigurationExtensions
         var configuredPath = explicitPath ?? Environment.GetEnvironmentVariable(ProxyOptions.ConfigPathEnvironmentVariable);
         var hasExplicitPath = !string.IsNullOrWhiteSpace(configuredPath);
         var path = hasExplicitPath
-            ? configuredPath!.Trim()
+            ? Path.GetFullPath(configuredPath!.Trim())
             : ProxyOptions.DefaultConfigFileName;
 
         var source = new JsonConfigurationSource
@@ -53,7 +73,8 @@ public static class ProxyConfigurationExtensions
         var envSourceIndex = -1;
         for (var i = 0; i < configuration.Sources.Count; i++)
         {
-            if (configuration.Sources[i] is EnvironmentVariablesConfigurationSource)
+            if (configuration.Sources[i] is EnvironmentVariablesConfigurationSource env &&
+                string.IsNullOrEmpty(env.Prefix))
             {
                 envSourceIndex = i;
                 break;
@@ -81,11 +102,9 @@ public sealed class ProxyOptionsValidator : IValidateOptions<ProxyOptions>
 
         var errors = new List<string>();
 
-        if (string.IsNullOrWhiteSpace(options.Host) ||
-            options.Host.Contains("://", StringComparison.Ordinal) ||
-            options.Host.Any(char.IsWhiteSpace))
+        if (!ProxyOptions.IsValidHost(options.Host))
         {
-            errors.Add("Proxy:Host must be a non-empty hostname or IP address without scheme or whitespace.");
+            errors.Add("Proxy:Host must be a valid hostname or IP address without scheme, port, path, or whitespace.");
         }
 
         if (options.Port is < 1 or > 65535)

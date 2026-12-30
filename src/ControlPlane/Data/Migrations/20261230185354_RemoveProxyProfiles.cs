@@ -48,7 +48,7 @@ namespace ControlPlane.Data.Migrations
                 type: "character varying(100)",
                 maxLength: 100,
                 nullable: false,
-                defaultValue: "");
+                defaultValue: "default");
 
             migrationBuilder.AddColumn<string>(
                 name: "ProxyProfile",
@@ -56,7 +56,7 @@ namespace ControlPlane.Data.Migrations
                 type: "character varying(100)",
                 maxLength: 100,
                 nullable: false,
-                defaultValue: "");
+                defaultValue: "default");
 
             migrationBuilder.CreateTable(
                 name: "ProxyProfiles",
@@ -91,6 +91,12 @@ namespace ControlPlane.Data.Migrations
                 table: "ProxyProfiles",
                 column: "ProxyPort",
                 unique: true);
+
+            migrationBuilder.Sql("""
+                INSERT INTO "ProxyProfiles" ("Name", "ProxyPort", "IsEnabled", "Description")
+                VALUES ('default', 10801, TRUE, 'Default sing-box proxy profile (port 10801).')
+                ON CONFLICT ("Name") DO NOTHING;
+                """);
 
             migrationBuilder.AddForeignKey(
                 name: "FK_AgentTasks_ProxyProfiles_ProxyProfile",

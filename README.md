@@ -160,6 +160,10 @@ kubectl --context agents-platform delete pod cnp-server cnp-client -n default --
 kubectl --context agents-platform rollout restart deployment/sing-box -n proxy-system
 kubectl --context agents-platform rollout status deployment/sing-box -n proxy-system --timeout=60s
 kubectl --context agents-platform get pods,svc -n proxy-system -l app.kubernetes.io/name=sing-box
+
+# После деплоя ControlPlane (или при обновлении proxy.config.json) перезапустите control-plane:
+kubectl --context agents-platform rollout restart deployment/control-plane -n platform-control
+kubectl --context agents-platform rollout status deployment/control-plane -n platform-control --timeout=60s
 ```
 
 Проверка выхода в интернет через единый прокси (`:10801`, внешний IP должен совпасть с IP настроенного прокси, а не IP ноды):

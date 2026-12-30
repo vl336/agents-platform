@@ -135,11 +135,9 @@ public static class KubernetesSandboxSpecBuilder
         SandboxResourceNames.ValidateDnsLabel(pvcName, nameof(pvcName));
         SandboxResourceNames.ValidateDnsLabel(secretName, nameof(secretName));
 
-        if (string.IsNullOrWhiteSpace(request.ProxyHost) ||
-            request.ProxyHost.Contains("://", StringComparison.Ordinal) ||
-            request.ProxyHost.Any(char.IsWhiteSpace))
+        if (!ProxyOptions.IsValidHost(request.ProxyHost))
         {
-            throw new ArgumentException("ProxyHost must be a non-empty hostname or IP address.", nameof(request));
+            throw new ArgumentException("ProxyHost must be a valid hostname or IP address.", nameof(request));
         }
 
         if (request.ProxyPort is < 1 or > 65535)
@@ -158,7 +156,7 @@ public static class KubernetesSandboxSpecBuilder
         }
 
         var image = ResolveImage(request.HarnessType, options);
-        var proxyUrl = $"http://{request.ProxyHost.Trim()}:{request.ProxyPort}";
+        var proxyUrl = ProxyOptions.FormatProxyUrl(request.ProxyHost, request.ProxyPort);
 
         var envVars = new List<V1EnvVar>
         {
