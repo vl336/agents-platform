@@ -46,6 +46,12 @@ internal sealed class ControlPlaneUnitOfWork(ControlPlaneDbContext dbContext)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(lockKey);
 
+        if (dbContext.Database.CurrentTransaction is null)
+        {
+            throw new InvalidOperationException(
+                "TryAcquireAdvisoryTransactionLockAsync requires an active database transaction.");
+        }
+
         return dbContext.Database
             .SqlQuery<bool>($"SELECT pg_try_advisory_xact_lock(hashtextextended({lockKey}, 0)) AS \"Value\"")
             .SingleAsync(cancellationToken);

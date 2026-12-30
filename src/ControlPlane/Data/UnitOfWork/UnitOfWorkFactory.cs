@@ -9,31 +9,17 @@ public abstract class UnitOfWorkFactory<TContext, TUnitOfWork>(
 {
     protected abstract TUnitOfWork CreateUnitOfWork(TContext context);
 
-    public async Task ExecuteAsync(Func<TUnitOfWork, Task> operation, CancellationToken ct = default)
+    public Task ExecuteAsync(Func<TUnitOfWork, Task> operation, CancellationToken ct = default)
     {
-        await using var strategyContext = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-        var strategy = strategyContext.Database.CreateExecutionStrategy();
+        ArgumentNullException.ThrowIfNull(operation);
 
-        await strategy.ExecuteAsync(
-            async token =>
+        return ExecuteAsync(
+            async uow =>
             {
-                await using var dbContext = await dbContextFactory.CreateDbContextAsync(token).ConfigureAwait(false);
-                await using var transaction = await dbContext.Database.BeginTransactionAsync(token).ConfigureAwait(false);
-
-                try
-                {
-                    await operation(CreateUnitOfWork(dbContext)).ConfigureAwait(false);
-
-                    await dbContext.SaveChangesAsync(token).ConfigureAwait(false);
-                    await transaction.CommitAsync(token).ConfigureAwait(false);
-                }
-                catch
-                {
-                    try { await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
-                    throw;
-                }
+                await operation(uow).ConfigureAwait(false);
+                return true;
             },
-            ct).ConfigureAwait(false);
+            ct);
     }
 
     public async Task<T> ExecuteAsync<T>(Func<TUnitOfWork, Task<T>> operation, CancellationToken ct = default)

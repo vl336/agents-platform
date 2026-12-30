@@ -106,6 +106,8 @@ public class AgentTaskRepository(ControlPlaneDbContext dbContext) : IAgentTaskRe
         IReadOnlyCollection<string> excludedPvcs,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(excludedPvcs);
+
         var excludedPvcsParam = new NpgsqlParameter("excludedPvcs", NpgsqlDbType.Array | NpgsqlDbType.Text)
         {
             Value = excludedPvcs.Count == 0 ? Array.Empty<string>() : excludedPvcs.ToArray()
@@ -133,13 +135,22 @@ public class AgentTaskRepository(ControlPlaneDbContext dbContext) : IAgentTaskRe
         IReadOnlyCollection<AgentTaskStatus> expectedStatuses,
         AgentTaskStatus newStatus,
         DateTimeOffset updatedAt,
-        CancellationToken cancellationToken = default) =>
-        dbContext.AgentTasks
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(expectedStatuses);
+
+        if (expectedStatuses.Count == 0)
+        {
+            return Task.FromResult(0);
+        }
+
+        return dbContext.AgentTasks
             .Where(t => t.Id == id && expectedStatuses.Contains(t.Status))
             .ExecuteUpdateAsync(
                 s => s.SetProperty(t => t.Status, newStatus)
                       .SetProperty(t => t.UpdatedAt, updatedAt),
                 cancellationToken);
+    }
 
     public void Add(AgentTask task) => dbContext.AgentTasks.Add(task);
 
