@@ -1,79 +1,25 @@
-using System.Net;
+using System.ComponentModel.DataAnnotations;
 using System.Text.Json;
+using ControlPlane.Api.Validation;
 using ControlPlane.Data;
 using ControlPlane.Data.Entities;
 using ControlPlane.Data.UnitOfWork;
-using ControlPlane.Orchestration;
 using ControlPlane.Services;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Hosting;
 using Npgsql;
 using Shared.Protocol;
 
 namespace ControlPlane.Api;
 
-public sealed record CreateTaskRequest(
-    string Title,
-    string Prompt,
-    string RepositoryUrl,
-    string BranchName,
-    string? ProxyProfile = null,
-    HarnessType HarnessType = HarnessType.Mock,
-    Dictionary<string, string>? Options = null);
-
-public sealed record SendMessageRequest(string Content);
-
-public sealed record SubmitAuthCodeRequest(Guid RequestId, string Code);
-
-public sealed record CancelTaskRequest(string? Reason = null);
-
-public sealed record UpsertProxyProfileRequest(
-    int ProxyPort,
-    string? ExpectedExitIp = null,
-    string? ExpectedExitCidr = null,
-    bool IsEnabled = true,
-    string? Description = null);
-
 public static class TaskEndpoints
 {
-    private const int MaxOptionsCount = 20;
-    private const int MaxOptionKeyLength = 64;
-    private const int MaxOptionValueLength = 256;
-
-    private static readonly HashSet<string> AllowedOptionKeys = new(
-        [
-            "mock.targetFile",
-            "mock.steps",
-            "mock.stepDelayMs",
-            "mock.waitForUserMessages",
-            "mock.requireAuth",
-            "mock.authUrl",
-            "mock.expectedAuthCode",
-            "mock.authTimeoutSeconds",
-            "mock.fail",
-            "agy.model",
-            "agy.effort",
-            "agy.mode"
-        ],
-        StringComparer.Ordinal);
-
-    private static readonly HashSet<string> AllowedAgyEfforts = new(
-        ["none", "low", "medium", "high", "xhigh", "max"],
-        StringComparer.OrdinalIgnoreCase);
-
-    private static readonly HashSet<string> AllowedAgyModes = new(
-        ["accept-edits", "auto", "plan"],
-        StringComparer.OrdinalIgnoreCase);
-
-    private static readonly HashSet<string> InsecureDevOnlyOptionKeys = new(
-        [
-            "egressGuard.allowSkip",
-            "workspace.skipGit"
-        ],
-        StringComparer.Ordinal);
-
     private static readonly JsonSerializerOptions JsonOptions = CreateJsonOptions();
+
+    public static IServiceCollection AddControlPlaneApi(this IServiceCollection services)
+    {
+        services.AddValidation();
+        return services;
+    }
 
     public static IEndpointRouteBuilder MapControlPlaneApi(this IEndpointRouteBuilder app)
     {
@@ -97,61 +43,11 @@ public static class TaskEndpoints
     private static async Task<IResult> CreateTaskAsync(
         CreateTaskRequest request,
         IControlPlaneUnitOfWork uow,
-        IHostEnvironment environment,
-        IConfiguration configuration,
         CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(request.Title) ||
-            string.IsNullOrWhiteSpace(request.Prompt) ||
-            string.IsNullOrWhiteSpace(request.RepositoryUrl) ||
-            string.IsNullOrWhiteSpace(request.BranchName))
-        {
-            return Results.BadRequest(new { error = "Title, Prompt, RepositoryUrl, and BranchName are required." });
-        }
-
         var title = request.Title.Trim();
         var repoUrl = request.RepositoryUrl.Trim();
         var branchName = request.BranchName.Trim();
-
-        if (title.Length > 200)
-        {
-            return Results.BadRequest(new { error = "Title must not exceed 200 characters." });
-        }
-
-        if (repoUrl.Length > 500)
-        {
-            return Results.BadRequest(new { error = "RepositoryUrl must not exceed 500 characters." });
-        }
-
-        if (branchName.Length > 200 || !IsValidBranchName(branchName))
-        {
-            return Results.BadRequest(new { error = $"BranchName '{branchName}' is not a valid git branch name." });
-        }
-
-        if (!Uri.TryCreate(repoUrl, UriKind.Absolute, out var repoUri) ||
-            (repoUri.Scheme != Uri.UriSchemeHttp && repoUri.Scheme != Uri.UriSchemeHttps))
-        {
-            return Results.BadRequest(new { error = "RepositoryUrl must be an absolute http:// or https:// URL." });
-        }
-
-        if (!string.IsNullOrEmpty(repoUri.UserInfo))
-        {
-            return Results.BadRequest(new { error = "RepositoryUrl must not contain embedded credentials." });
-        }
-
-        if (!Enum.IsDefined(request.HarnessType))
-        {
-            return Results.BadRequest(new { error = $"Unsupported HarnessType '{request.HarnessType}'." });
-        }
-
-        var allowInsecureOptions = environment.IsDevelopment() ||
-            configuration.GetValue("Sandbox:AllowInsecureOptions", defaultValue: false);
-
-        if (!TryValidateOptions(request.Options, allowInsecureOptions, out var optionsError))
-        {
-            return Results.BadRequest(new { error = optionsError });
-        }
-
         var proxyProfileName = string.IsNullOrWhiteSpace(request.ProxyProfile)
             ? ControlPlaneDatabaseMigrator.DefaultProxyProfileName
             : request.ProxyProfile.Trim();
@@ -179,7 +75,14 @@ public static class TaskEndpoints
             ProxyProfile = proxyProfileName,
             HarnessType = request.HarnessType,
             OptionsJson = request.Options is { Count: > 0 }
-                ? JsonSerializer.Serialize(request.Options, JsonOptions)
+                ? JsonSerializer.Serialize(
+                    request.Options.ToDictionary(
+                        kv => kv.Key,
+                        kv => kv.Key.StartsWith("agy.", StringComparison.Ordinal) && kv.Value is not null
+                            ? kv.Value.Trim()
+                            : kv.Value,
+                        StringComparer.Ordinal),
+                    JsonOptions)
                 : null,
             CreatedAt = now,
             UpdatedAt = now
@@ -220,32 +123,28 @@ public static class TaskEndpoints
 
     private static async Task<IResult> ListTasksAsync(
         IControlPlaneUnitOfWork uow,
-        int take = 50,
+        [Range(1, 200)] int take = 50,
         CancellationToken ct = default)
     {
-        var boundedTake = Math.Clamp(take, 1, 200);
-        var items = await uow.AgentTasks.GetRecentSummariesAsync(boundedTake, ct);
+        var items = await uow.AgentTasks.GetRecentSummariesAsync(take, ct);
         return Results.Ok(items);
     }
 
     private static async Task<IResult> GetTaskDetailsAsync(
         Guid taskId,
         IControlPlaneUnitOfWork uow,
-        int messageLimit = 200,
-        int runLimit = 50,
+        [Range(1, 1000)] int messageLimit = 200,
+        [Range(1, 200)] int runLimit = 50,
         bool includeLogs = true,
         CancellationToken ct = default)
     {
-        var boundedMessageLimit = Math.Clamp(messageLimit, 1, 1000);
-        var boundedRunLimit = Math.Clamp(runLimit, 1, 200);
-
         var task = await uow.AgentTasks.GetByIdReadOnlyAsync(taskId, ct);
         if (task is null)
         {
             return Results.NotFound(new { error = $"Task '{taskId}' not found." });
         }
 
-        var runEntities = await uow.TaskRuns.GetRecentByTaskIdAsync(taskId, boundedRunLimit, ct);
+        var runEntities = await uow.TaskRuns.GetRecentByTaskIdAsync(taskId, runLimit, ct);
         var runs = runEntities.Select(r => new
         {
             r.Id,
@@ -266,7 +165,7 @@ public static class TaskEndpoints
 
         var messageEntities = await uow.TaskMessages.GetRecentByTaskIdAsync(
             taskId,
-            boundedMessageLimit,
+            messageLimit,
             includeLogs,
             ct);
         var messages = messageEntities.Select(m => new
@@ -304,11 +203,6 @@ public static class TaskEndpoints
         ITaskMessagingService messaging,
         CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(request.Content))
-        {
-            return Results.BadRequest(new { error = "Content is required." });
-        }
-
         try
         {
             var result = await messaging.SendUserMessageAsync(taskId, request.Content, ct);
@@ -326,11 +220,6 @@ public static class TaskEndpoints
         ITaskMessagingService messaging,
         CancellationToken ct)
     {
-        if (request.RequestId == Guid.Empty || string.IsNullOrWhiteSpace(request.Code))
-        {
-            return Results.BadRequest(new { error = "RequestId and Code are required." });
-        }
-
         var accepted = await messaging.SubmitAuthCodeAsync(taskId, request.RequestId, request.Code, ct);
         return accepted
             ? Results.Accepted()
@@ -369,44 +258,15 @@ public static class TaskEndpoints
     }
 
     private static async Task<IResult> UpsertProxyProfileAsync(
-        string name,
+        [DnsLabel] string name,
         UpsertProxyProfileRequest request,
         IControlPlaneUnitOfWork uow,
         CancellationToken ct)
     {
-        var trimmedName = name?.Trim() ?? string.Empty;
-        try
-        {
-            SandboxResourceNames.ValidateDnsLabel(trimmedName, nameof(name));
-        }
-        catch (ArgumentException ex)
-        {
-            return Results.BadRequest(new { error = ex.Message });
-        }
-
-        if (request.ProxyPort is < 1 or > 65535)
-        {
-            return Results.BadRequest(new { error = "ProxyPort must be between 1 and 65535." });
-        }
-
+        var trimmedName = name.Trim();
         var expectedIp = string.IsNullOrWhiteSpace(request.ExpectedExitIp) ? null : request.ExpectedExitIp.Trim();
         var expectedCidr = string.IsNullOrWhiteSpace(request.ExpectedExitCidr) ? null : request.ExpectedExitCidr.Trim();
         var description = string.IsNullOrWhiteSpace(request.Description) ? null : request.Description.Trim();
-
-        if (expectedIp is not null && (expectedIp.Length > 64 || !IPAddress.TryParse(expectedIp, out _)))
-        {
-            return Results.BadRequest(new { error = $"ExpectedExitIp '{expectedIp}' is not a valid IP address." });
-        }
-
-        if (expectedCidr is not null && (expectedCidr.Length > 64 || !IPNetwork.TryParse(expectedCidr, out _)))
-        {
-            return Results.BadRequest(new { error = $"ExpectedExitCidr '{expectedCidr}' is not a valid CIDR network." });
-        }
-
-        if (description is not null && description.Length > 500)
-        {
-            return Results.BadRequest(new { error = "Description must not exceed 500 characters." });
-        }
 
         var now = DateTimeOffset.UtcNow;
 
@@ -446,141 +306,6 @@ public static class TaskEndpoints
         }
 
         return Results.Ok(existing);
-    }
-
-    private static bool TryValidateOptions(
-        Dictionary<string, string>? options,
-        bool allowInsecureOptions,
-        out string? error)
-    {
-        error = null;
-        if (options is null || options.Count == 0)
-        {
-            return true;
-        }
-
-        if (options.Count > MaxOptionsCount)
-        {
-            error = $"Options cannot contain more than {MaxOptionsCount} entries.";
-            return false;
-        }
-
-        foreach (var (key, value) in options)
-        {
-            if (string.IsNullOrWhiteSpace(key) || key.Length > MaxOptionKeyLength)
-            {
-                error = $"Option key '{key}' is invalid or too long.";
-                return false;
-            }
-
-            if (value is not null && value.Length > MaxOptionValueLength)
-            {
-                error = $"Option value for '{key}' exceeds {MaxOptionValueLength} characters.";
-                return false;
-            }
-
-            if (AllowedOptionKeys.Contains(key))
-            {
-                if (!TryValidateAllowedOptionValue(key, value, out error))
-                {
-                    return false;
-                }
-
-                continue;
-            }
-
-            if (InsecureDevOnlyOptionKeys.Contains(key))
-            {
-                if (!allowInsecureOptions)
-                {
-                    error = $"Option '{key}' is disabled outside Development unless Sandbox:AllowInsecureOptions=true.";
-                    return false;
-                }
-
-                continue;
-            }
-
-            error = $"Option key '{key}' is not allowed.";
-            return false;
-        }
-
-        return true;
-    }
-
-    private static bool TryValidateAllowedOptionValue(string key, string? value, out string? error)
-    {
-        error = null;
-        var trimmed = value?.Trim() ?? string.Empty;
-
-        switch (key)
-        {
-            case "agy.model":
-                if (trimmed.Length == 0 || trimmed.Length > 128 || !char.IsAsciiLetterOrDigit(trimmed[0]) ||
-                    trimmed.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or ':' or '/' or '-')))
-                {
-                    error = "Option 'agy.model' must start with an alphanumeric character and contain only [a-zA-Z0-9._:/-].";
-                    return false;
-                }
-
-                return true;
-
-            case "agy.effort":
-                if (!AllowedAgyEfforts.Contains(trimmed))
-                {
-                    error = "Option 'agy.effort' must be one of: none, low, medium, high, xhigh, max.";
-                    return false;
-                }
-
-                return true;
-
-            case "agy.mode":
-                if (!AllowedAgyModes.Contains(trimmed))
-                {
-                    error = "Option 'agy.mode' must be one of: accept-edits, auto, plan.";
-                    return false;
-                }
-
-                return true;
-
-            default:
-                return true;
-        }
-    }
-
-    private static bool IsValidBranchName(string branchName)
-    {
-        if (string.IsNullOrWhiteSpace(branchName) ||
-            branchName == "@" ||
-            branchName.StartsWith('-') ||
-            branchName.StartsWith('/') ||
-            branchName.EndsWith('/') ||
-            branchName.EndsWith('.') ||
-            branchName.Contains("..", StringComparison.Ordinal) ||
-            branchName.Contains("//", StringComparison.Ordinal) ||
-            branchName.Contains("@{", StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        foreach (var ch in branchName)
-        {
-            if (char.IsControl(ch) || char.IsWhiteSpace(ch) || ch is '~' or '^' or ':' or '?' or '*' or '[' or '\\')
-            {
-                return false;
-            }
-        }
-
-        foreach (var segment in branchName.Split('/'))
-        {
-            if (segment.Length == 0 ||
-                segment.StartsWith('.') ||
-                segment.EndsWith(".lock", StringComparison.Ordinal))
-            {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     private static JsonSerializerOptions CreateJsonOptions()
