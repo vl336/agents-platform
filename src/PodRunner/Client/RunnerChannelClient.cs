@@ -31,8 +31,6 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
     private readonly LinkedList<PendingEvent> _pendingEvents = new();
     private readonly SemaphoreSlim _flushSignal = new(0, 1);
 
-    private string _currentToken;
-    private bool _tokenRotatedSinceConnect;
     private string? _cancellationReason;
     private long _nextSequence;
     private long _lastCommittedSequence;
@@ -60,7 +58,6 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
         _options = options;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _timeProvider = timeProvider ?? TimeProvider.System;
-        _currentToken = options.AuthToken;
 
         var hubUri = options.BuildHubUri();
         var retryPolicy = new RunnerReconnectPolicy(
@@ -70,11 +67,7 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
         _connection = new HubConnectionBuilder()
             .WithUrl(hubUri, httpOptions =>
             {
-                httpOptions.AccessTokenProvider = () =>
-                {
-                    Volatile.Write(ref _tokenRotatedSinceConnect, false);
-                    return Task.FromResult<string?>(Volatile.Read(ref _currentToken));
-                };
+                httpOptions.AccessTokenProvider = () => Task.FromResult<string?>(_options.AuthToken);
                 // ADR-002 §1 / T2.2: ControlPlane SignalR traffic (HTTP + WebSocket) must always bypass HTTP_PROXY/HTTPS_PROXY.
                 httpOptions.HttpMessageHandlerFactory = handler =>
                 {
@@ -748,12 +741,6 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                     {
                         return;
                     }
-
-                    if (ackOutcome == AckHandleOutcome.WaitForReconnect)
-                    {
-                        await Task.Delay(TimeSpan.FromMilliseconds(100), _timeProvider, ct).ConfigureAwait(false);
-                        break;
-                    }
                 }
             }
         }
@@ -808,7 +795,6 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
     private enum AckHandleOutcome
     {
         Continue,
-        WaitForReconnect,
         StopLoop
     }
 
@@ -877,17 +863,6 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                 return AckHandleOutcome.StopLoop;
 
             case EventRejectCode.Unauthorized:
-                if (Volatile.Read(ref _tokenRotatedSinceConnect) && !_terminalSent)
-                {
-                    // Connection was still authenticated with the pre-rotation token; keep the event buffered
-                    // and wait for SignalR automatic reconnect with the rotated _currentToken.
-                    _logger.LogInformation(
-                        "Event {EventType} (seq={Sequence}) rejected with Unauthorized after token rotation; waiting for reconnect with rotated token.",
-                        sent.Event.GetType().Name,
-                        sent.Event.Sequence);
-                    return AckHandleOutcome.WaitForReconnect;
-                }
-
                 _stopReconnecting = true;
                 if (_terminalSent)
                 {
@@ -1080,19 +1055,6 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                         msg,
                         ct).ConfigureAwait(false);
 
-                    var shouldReconnectForToken = false;
-                    if (!string.IsNullOrWhiteSpace(ack.RefreshedToken))
-                    {
-                        var previous = Interlocked.Exchange(ref _currentToken, ack.RefreshedToken);
-                        if (!string.Equals(previous, ack.RefreshedToken, StringComparison.Ordinal))
-                        {
-                            Volatile.Write(ref _tokenRotatedSinceConnect, true);
-                            shouldReconnectForToken = true;
-                        }
-
-                        _logger.LogInformation("Rotated runner authentication token for run {RunId}", _options.RunId);
-                    }
-
                     if (ack.CancelRequested)
                     {
                         _logger.LogInformation("ControlPlane requested cancellation via heartbeat for run {RunId}", _options.RunId);
@@ -1109,11 +1071,6 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                             Duplicate: false,
                             ack.LastCommittedSequence);
                         RemoveCommittedUpTo(ack.LastCommittedSequence, syntheticAck);
-                    }
-
-                    if (shouldReconnectForToken && !_stopReconnecting && !_terminalSent)
-                    {
-                        await ReconnectWithRotatedTokenAsync(ct).ConfigureAwait(false);
                     }
 
                     bool hasUncommitted;
@@ -1145,43 +1102,6 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             // Normal shutdown.
-        }
-    }
-
-    private async Task ReconnectWithRotatedTokenAsync(CancellationToken ct)
-    {
-        for (var attempt = 1; attempt <= 3; attempt++)
-        {
-            if (_stopReconnecting || _terminalSent || ct.IsCancellationRequested)
-            {
-                return;
-            }
-
-            try
-            {
-                _logger.LogInformation(
-                    "Reconnecting SignalR hub for run {RunId} with rotated token (attempt {Attempt}/3)",
-                    _options.RunId,
-                    attempt);
-
-                await _connection.StopAsync(ct).ConfigureAwait(false);
-                await _connection.StartAsync(ct).ConfigureAwait(false);
-                SignalFlush();
-                return;
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                return;
-            }
-            catch (Exception ex) when (attempt < 3)
-            {
-                _logger.LogWarning(
-                    ex,
-                    "Failed to reconnect SignalR hub with rotated token for run {RunId} (attempt {Attempt}/3); retrying...",
-                    _options.RunId,
-                    attempt);
-                await Task.Delay(TimeSpan.FromSeconds(attempt), _timeProvider, ct).ConfigureAwait(false);
-            }
         }
     }
 

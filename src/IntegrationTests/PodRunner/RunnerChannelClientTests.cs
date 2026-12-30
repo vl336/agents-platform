@@ -264,25 +264,23 @@ public sealed class RunnerChannelClientTests
     }
 
     [Fact]
-    public async Task Heartbeat_RotatesAuthToken_AndSignalsCancelRequested()
+    public async Task Heartbeat_SignalsCancelRequested()
     {
         var runId = Guid.NewGuid();
-        const string tokenV1 = "runner-token-v1";
-        const string tokenV2 = "runner-token-v2";
+        const string token = "runner-token-v1";
 
-        await using var server = await TestSignalRServer.StartAsync(tokenV1, tokenV2);
+        await using var server = await TestSignalRServer.StartAsync(token);
         server.State.NextHeartbeatAck = new HeartbeatAck(
             ServerTime: DateTimeOffset.UtcNow,
             CancelRequested: true,
-            LastCommittedSequence: 1,
-            RefreshedToken: tokenV2);
+            LastCommittedSequence: 1);
 
         var options = new RunnerChannelOptions
         {
             ControlPlaneUrl = server.BaseUri,
             RunId = runId,
             PodName = "agent-pod-hb",
-            AuthToken = tokenV1,
+            AuthToken = token,
             HeartbeatInterval = TimeSpan.FromMilliseconds(100),
             ReconnectDelays = [TimeSpan.FromMilliseconds(50)]
         };
@@ -293,14 +291,8 @@ public sealed class RunnerChannelClientTests
 
         await client.ConnectAndReportReadyAsync(cts.Token);
 
-        // Wait for heartbeat to fire, rotate token, and signal cancellation
+        // Wait for heartbeat to fire and signal cancellation
         await WaitUntilAsync(() => client.CancellationRequestedToken.IsCancellationRequested, cts.Token);
-
-        // Abort connection so client reconnects using the rotated token
-        server.State.AbortActiveConnection();
-        await WaitUntilAsync(
-            () => server.State.ObservedAuthHeaders.Contains($"{ProtocolConstants.AuthorizationScheme} {tokenV2}"),
-            cts.Token);
     }
 
     private static async Task WaitUntilAsync(Func<bool> predicate, CancellationToken ct)

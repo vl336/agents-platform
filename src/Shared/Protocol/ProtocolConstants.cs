@@ -11,10 +11,7 @@ public static class ProtocolConstants
     public const string GitHubTokenEnvironmentVariable = "GH_TOKEN";
     public const string AuthorizationScheme = "Bearer";
 
-    public const int DefaultTokenTtlSeconds = 900;
-    public const int TokenRotationThresholdSeconds = 300;
-    public const int PreviousTokenGraceSeconds = 60;
-    public const int TerminalRetryGraceSeconds = 60;
+    public const int DefaultTokenTtlSeconds = 90 * 24 * 60 * 60;
 
     public const int HeartbeatIntervalSeconds = 15;
     public const int ServerKeepAliveIntervalSeconds = 15;

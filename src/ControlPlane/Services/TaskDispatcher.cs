@@ -127,7 +127,6 @@ public sealed class TaskDispatcher(
 
             try
             {
-                tokenService.Revoke(run.Id);
                 connectionRegistry.CloseRun(run.Id, abortActiveConnection: true);
                 await sandboxOrchestrator.CleanupRunAsync(run.Id, expectedPodName, CancellationToken.None).ConfigureAwait(false);
             }

@@ -387,20 +387,13 @@ public sealed class AgyHarnessExecutionIntegrationTests(PostgresContainerFixture
             builder.Services.Configure<RunnerAuthOptions>(o => o.SigningKey = TestSigningKey);
             builder.Services.Configure<TaskDispatcherOptions>(o => o.Enabled = false);
 
-            builder.Services.AddSingleton<IRunnerTokenService, RunnerTokenService>();
+            builder.Services.AddRunnerAuthentication();
             builder.Services.AddSingleton<RunnerConnectionRegistry>();
             builder.Services.AddSingleton<IRunnerCommandDispatcher>(sp => sp.GetRequiredService<RunnerConnectionRegistry>());
             builder.Services.AddSingleton<RunnerEventProcessor>();
             builder.Services.AddSingleton<ITaskMessagingService, TaskMessagingService>();
             builder.Services.AddSingleton<GitHubSandboxTokenProvider>();
             builder.Services.AddSingleton<TaskDispatcher>();
-
-            builder.Services
-                .AddAuthentication(RunnerAuthenticationDefaults.Scheme)
-                .AddScheme<AuthenticationSchemeOptions, RunnerBearerAuthenticationHandler>(
-                    RunnerAuthenticationDefaults.Scheme,
-                    _ => { });
-            builder.Services.AddAuthorization();
 
             builder.Services
                 .AddSignalR(o => o.MaximumReceiveMessageSize = ProtocolConstants.MaxMessageSizeBytes)
