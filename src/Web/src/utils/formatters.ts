@@ -3,7 +3,6 @@ import type {
   AuthRequestMetadata,
   RunStatus,
   TaskDetails,
-  UserInputRequestMetadata,
 } from '@/types/controlPlane'
 
 export function formatTimeShort(iso: string): string {
@@ -56,8 +55,6 @@ export function formatRunStatusLabel(status: RunStatus): string {
       return 'выполняется'
     case 'waitingForAuth':
       return 'ждёт авторизации'
-    case 'waitingForInput':
-      return 'ждёт ввода'
     case 'cancelling':
       return 'останавливается'
     case 'completed':
@@ -97,21 +94,6 @@ export function parseAuthRequestMetadata(
     requestId: parsed.requestId,
     instructions: typeof parsed.instructions === 'string' ? parsed.instructions : null,
     expiresAt: typeof parsed.expiresAt === 'string' ? parsed.expiresAt : null,
-  }
-}
-
-export function parseUserInputMetadata(
-  metadataJson: string | null,
-): UserInputRequestMetadata | null {
-  const parsed = parseMetadataJson<Partial<UserInputRequestMetadata>>(metadataJson)
-  if (!parsed || typeof parsed.requestId !== 'string' || !parsed.requestId) {
-    return null
-  }
-  return {
-    requestId: parsed.requestId,
-    options: Array.isArray(parsed.options)
-      ? parsed.options.filter((item): item is string => typeof item === 'string')
-      : null,
   }
 }
 

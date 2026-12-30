@@ -25,8 +25,6 @@ public sealed record SendMessageRequest(string Content);
 
 public sealed record SubmitAuthCodeRequest(Guid RequestId, string Code);
 
-public sealed record SubmitUserInputRequest(Guid RequestId, string Answer);
-
 public sealed record CancelTaskRequest(string? Reason = null);
 
 public sealed record UpsertProxyProfileRequest(
@@ -85,7 +83,6 @@ public static class TaskEndpoints
         tasks.MapGet("/{taskId:guid}", GetTaskDetailsAsync);
         tasks.MapPost("/{taskId:guid}/messages", SendMessageAsync);
         tasks.MapPost("/{taskId:guid}/auth-code", SubmitAuthCodeAsync);
-        tasks.MapPost("/{taskId:guid}/user-input", SubmitUserInputAsync);
         tasks.MapPost("/{taskId:guid}/cancel", CancelTaskAsync);
         tasks.MapDelete("/{taskId:guid}/pod", StopTaskPodAsync);
 
@@ -386,23 +383,6 @@ public static class TaskEndpoints
         return accepted
             ? Results.Accepted()
             : Results.Conflict(new { error = "Task has no active run waiting for authorization." });
-    }
-
-    private static async Task<IResult> SubmitUserInputAsync(
-        Guid taskId,
-        SubmitUserInputRequest request,
-        ITaskMessagingService messaging,
-        CancellationToken ct)
-    {
-        if (request.RequestId == Guid.Empty || string.IsNullOrWhiteSpace(request.Answer))
-        {
-            return Results.BadRequest(new { error = "RequestId and Answer are required." });
-        }
-
-        var accepted = await messaging.SubmitUserInputResponseAsync(taskId, request.RequestId, request.Answer, ct);
-        return accepted
-            ? Results.Accepted()
-            : Results.Conflict(new { error = "Task has no active run waiting for user input." });
     }
 
     private static async Task<IResult> CancelTaskAsync(

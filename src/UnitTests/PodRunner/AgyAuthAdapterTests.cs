@@ -406,8 +406,5 @@ public sealed class AgyAuthAdapterTests : IDisposable
 
         public Task SendAgentMessageAsync(Guid messageId, string content, bool isFinal = false, CancellationToken cancellationToken = default) =>
             Task.CompletedTask;
-
-        public Task RequestUserInputAsync(Guid requestId, string question, IReadOnlyList<string>? options = null, CancellationToken cancellationToken = default) =>
-            Task.CompletedTask;
     }
 }

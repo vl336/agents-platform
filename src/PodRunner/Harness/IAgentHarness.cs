@@ -34,7 +34,7 @@ public interface IInteractiveAuthHandler
 }
 
 /// <summary>
-/// Event sink exposed to a harness for streaming logs, agent messages, and user-input prompts
+/// Event sink exposed to a harness for streaming logs and agent messages
 /// without coupling the harness directly to SignalR transport or run-status transitions.
 /// </summary>
 public interface IHarnessEventSink
@@ -49,12 +49,6 @@ public interface IHarnessEventSink
         string content,
         bool isFinal = false,
         CancellationToken cancellationToken = default);
-
-    Task RequestUserInputAsync(
-        Guid requestId,
-        string question,
-        IReadOnlyList<string>? options = null,
-        CancellationToken cancellationToken = default);
 }
 
 public sealed record AuthPromptRequest(
@@ -67,7 +61,6 @@ public sealed record HarnessExecutionContext(
     string WorkspaceDirectory,
     IReadOnlyDictionary<string, string> ProxyEnvironment,
     ChannelReader<UserMessageCommand> UserMessages,
-    ChannelReader<UserInputResponseCommand> UserInputResponses,
     IInteractiveAuthHandler AuthHandler,
     IHarnessEventSink Events,
     string? HomeDirectory = null);

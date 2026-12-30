@@ -63,15 +63,6 @@ public sealed record AuthRequiredEvent(
     string? Instructions = null,
     DateTimeOffset? ExpiresAt = null) : IRunnerEvent;
 
-public sealed record UserInputRequiredEvent(
-    Guid EventId,
-    Guid RunId,
-    long Sequence,
-    DateTimeOffset Timestamp,
-    Guid RequestId,
-    string Question,
-    IReadOnlyList<string>? Options = null) : IRunnerEvent;
-
 public sealed record RunCompletedEvent(
     Guid EventId,
     Guid RunId,

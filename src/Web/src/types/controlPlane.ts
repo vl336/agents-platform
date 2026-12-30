@@ -12,7 +12,6 @@ export type RunStatus =
   | 'preparingWorkspace'
   | 'running'
   | 'waitingForAuth'
-  | 'waitingForInput'
   | 'cancelling'
   | 'completed'
   | 'failed'
@@ -34,7 +33,6 @@ export type TaskMessageKind =
   | 'log'
   | 'statusChange'
   | 'authRequest'
-  | 'userInputRequest'
   | 'systemEvent'
 
 export interface TaskListItem {
@@ -137,11 +135,6 @@ export interface AuthRequestMetadata {
   requestId: string
   instructions?: string | null
   expiresAt?: string | null
-}
-
-export interface UserInputRequestMetadata {
-  requestId: string
-  options?: string[] | null
 }
 
 export interface LogMetadata {
