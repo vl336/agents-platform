@@ -87,6 +87,7 @@ public static class TaskEndpoints
         tasks.MapPost("/{taskId:guid}/auth-code", SubmitAuthCodeAsync);
         tasks.MapPost("/{taskId:guid}/user-input", SubmitUserInputAsync);
         tasks.MapPost("/{taskId:guid}/cancel", CancelTaskAsync);
+        tasks.MapDelete("/{taskId:guid}/pod", StopTaskPodAsync);
 
         var profiles = app.MapGroup("/api/proxy-profiles");
         profiles.MapGet("/", ListProxyProfilesAsync);
@@ -414,6 +415,17 @@ public static class TaskEndpoints
         return cancelled
             ? Results.Accepted()
             : Results.Conflict(new { error = "Task not found or already terminal." });
+    }
+
+    private static async Task<IResult> StopTaskPodAsync(
+        Guid taskId,
+        ITaskMessagingService messaging,
+        CancellationToken ct)
+    {
+        var stopped = await messaging.CancelTaskAsync(taskId, "Pod stopped manually via API.", ct);
+        return stopped
+            ? Results.Accepted(value: new { message = "Pod stop requested; PVC is preserved." })
+            : Results.Conflict(new { error = "Task has no active pod to stop." });
     }
 
     private static async Task<IResult> ListProxyProfilesAsync(

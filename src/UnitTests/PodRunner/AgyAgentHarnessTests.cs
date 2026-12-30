@@ -29,7 +29,19 @@ public sealed class AgyAgentHarnessTests : IDisposable
     {
         var ndjson = AgyStreamJsonParser.FormatUserTurnNdjson("Fix the bug\nwith tests");
         Assert.DoesNotContain('\n', ndjson);
-        Assert.Contains("\"type\":\"user\"", ndjson, StringComparison.Ordinal);
+        Assert.Contains("\"event\":\"user\"", ndjson, StringComparison.Ordinal);
+
+        var agyResultOkEvt = AgyStreamJsonParser.ParseLine("""{"event":"result","result":{"conversation_id":"abc","status":"SUCCESS","response":"Done via event envelope"}}""");
+        Assert.NotNull(agyResultOkEvt);
+        Assert.Equal(AgyStreamEventKind.TurnResult, agyResultOkEvt!.Kind);
+        Assert.False(agyResultOkEvt.IsError);
+        Assert.Equal("Done via event envelope", agyResultOkEvt.Text);
+
+        var agyResultErrEvt = AgyStreamJsonParser.ParseLine("""{"event":"result","result":{"conversation_id":"abc","status":"ERROR","response":"","error":"stream input error"}}""");
+        Assert.NotNull(agyResultErrEvt);
+        Assert.Equal(AgyStreamEventKind.TurnResult, agyResultErrEvt!.Kind);
+        Assert.True(agyResultErrEvt.IsError);
+        Assert.Equal("stream input error", agyResultErrEvt.ErrorMessage);
 
         var toolEvt = AgyStreamJsonParser.ParseLine("""{"type":"tool_use","name":"edit_file","status":"running"}""");
         Assert.NotNull(toolEvt);
@@ -100,7 +112,7 @@ public sealed class AgyAgentHarnessTests : IDisposable
             ["agy.mode"] = "auto"
         });
 
-        Assert.Contains("--print", args);
+        Assert.DoesNotContain("--print", args);
         Assert.Contains("--output-format", args);
         Assert.Contains("--input-format", args);
         Assert.Contains("stream-json", args);
