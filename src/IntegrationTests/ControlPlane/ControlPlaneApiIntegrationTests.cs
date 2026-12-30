@@ -106,6 +106,123 @@ public sealed class ControlPlaneApiIntegrationTests(PostgresContainerFixture pos
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
+    [Theory]
+    [InlineData("..invalid")]
+    [InlineData("feature/a..b")]
+    [InlineData("bad branch")]
+    [InlineData("feature/test.lock")]
+    public async Task CreateTask_InvalidBranchName_ReturnsBadRequest(string branchName)
+    {
+        await using var api = await StartApiAsync(postgres);
+
+        var payload = TaskBuilder.Create()
+            .WithRepository("https://example.invalid/repo.git", branchName)
+            .WithHarness(HarnessType.Mock)
+            .BuildApiPayload();
+
+        var response = await api.Client.PostAsJsonAsync("/api/tasks", payload);
+        await AssertValidationProblemAsync(response, "BranchName");
+    }
+
+    [Theory]
+    [InlineData("agy.model", "-bad-start")]
+    [InlineData("agy.effort", "ultra")]
+    [InlineData("agy.mode", "yolo")]
+    public async Task CreateTask_InvalidAgyOptionValue_ReturnsBadRequest(string key, string value)
+    {
+        await using var api = await StartApiAsync(postgres);
+
+        var payload = TaskBuilder.Create()
+            .WithHarness(HarnessType.Mock)
+            .WithOption(key, value)
+            .BuildApiPayload();
+
+        var response = await api.Client.PostAsJsonAsync("/api/tasks", payload);
+        await AssertValidationProblemAsync(response, "Options");
+    }
+
+    [Fact]
+    public async Task SendMessageAndAuthCode_InvalidRequests_ReturnBadRequest()
+    {
+        await using var api = await StartApiAsync(postgres);
+        var taskId = Guid.NewGuid();
+
+        var msgResp = await api.Client.PostAsJsonAsync($"/api/tasks/{taskId}/messages", new SendMessageRequest("   "));
+        await AssertValidationProblemAsync(msgResp, "Content");
+
+        var emptyReqIdResp = await api.Client.PostAsJsonAsync(
+            $"/api/tasks/{taskId}/auth-code",
+            new SubmitAuthCodeRequest(Guid.Empty, "CODE-123"));
+        await AssertValidationProblemAsync(emptyReqIdResp, "RequestId");
+
+        var emptyCodeResp = await api.Client.PostAsJsonAsync(
+            $"/api/tasks/{taskId}/auth-code",
+            new SubmitAuthCodeRequest(Guid.NewGuid(), " "));
+        await AssertValidationProblemAsync(emptyCodeResp, "Code");
+    }
+
+    [Theory]
+    [InlineData("INVALID_NAME", 10860, null, null, "name")]
+    [InlineData("valid-name", 0, null, null, "ProxyPort")]
+    [InlineData("valid-name", 70000, null, null, "ProxyPort")]
+    [InlineData("valid-name", 10861, "not-an-ip", null, "ExpectedExitIp")]
+    [InlineData("valid-name", 10862, null, "not-a-cidr", "ExpectedExitCidr")]
+    public async Task ProxyProfiles_InvalidParameters_ReturnBadRequest(
+        string name,
+        int port,
+        string? expectedExitIp,
+        string? expectedExitCidr,
+        string expectedErrorKey)
+    {
+        await using var api = await StartApiAsync(postgres);
+
+        var response = await api.Client.PutAsJsonAsync(
+            $"/api/proxy-profiles/{name}",
+            new UpsertProxyProfileRequest(port, expectedExitIp, expectedExitCidr));
+        await AssertValidationProblemAsync(response, expectedErrorKey);
+    }
+
+    [Theory]
+    [InlineData("/api/tasks?take=0")]
+    [InlineData("/api/tasks?take=201")]
+    public async Task ListTasks_OutOfRangeTake_ReturnsBadRequest(string url)
+    {
+        await using var api = await StartApiAsync(postgres);
+
+        var response = await api.Client.GetAsync(url);
+        await AssertValidationProblemAsync(response, "take");
+    }
+
+    [Theory]
+    [InlineData("messageLimit=0", "messageLimit")]
+    [InlineData("messageLimit=1001", "messageLimit")]
+    [InlineData("runLimit=0", "runLimit")]
+    [InlineData("runLimit=201", "runLimit")]
+    public async Task GetTaskDetails_OutOfRangeLimits_ReturnBadRequest(string query, string expectedErrorKey)
+    {
+        await using var api = await StartApiAsync(postgres);
+
+        var response = await api.Client.GetAsync($"/api/tasks/{Guid.NewGuid()}?{query}");
+        await AssertValidationProblemAsync(response, expectedErrorKey);
+    }
+
+    private static async Task AssertValidationProblemAsync(HttpResponseMessage response, string expectedField)
+    {
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var mediaType = response.Content.Headers.ContentType?.MediaType;
+        Assert.True(
+            mediaType is "application/problem+json" or "application/json",
+            $"Unexpected media type: {mediaType}");
+
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.True(
+            doc.RootElement.TryGetProperty("errors", out var errors),
+            $"Expected ValidationProblemDetails 'errors' property, got: {doc.RootElement.GetRawText()}");
+        Assert.True(
+            errors.EnumerateObject().Any(p => string.Equals(p.Name, expectedField, StringComparison.OrdinalIgnoreCase)),
+            $"Expected validation error for '{expectedField}', got: {errors.GetRawText()}");
+    }
+
     [Fact]
     public async Task CreateTask_UnknownOrDisabledProxyProfile_ReturnsBadRequest()
     {
@@ -225,6 +342,7 @@ public sealed class ControlPlaneApiIntegrationTests(PostgresContainerFixture pos
         builder.Services.AddSignalR(o => o.MaximumReceiveMessageSize = ProtocolConstants.MaxMessageSizeBytes)
             .AddJsonProtocol(o => ProtocolJson.Configure(o.PayloadSerializerOptions));
         builder.Services.ConfigureHttpJsonOptions(options => ProtocolJson.Configure(options.SerializerOptions));
+        builder.Services.AddControlPlaneApi();
 
         var app = builder.Build();
 

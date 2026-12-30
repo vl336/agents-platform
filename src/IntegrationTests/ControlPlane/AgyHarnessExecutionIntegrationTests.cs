@@ -402,6 +402,7 @@ public sealed class AgyHarnessExecutionIntegrationTests(PostgresContainerFixture
             builder.Services
                 .AddSignalR(o => o.MaximumReceiveMessageSize = ProtocolConstants.MaxMessageSizeBytes)
                 .AddJsonProtocol(o => ProtocolJson.Configure(o.PayloadSerializerOptions));
+            builder.Services.AddControlPlaneApi();
 
             var app = builder.Build();
             await app.Services.GetRequiredService<ControlPlaneDatabaseMigrator>().MigrateAndSeedAsync();

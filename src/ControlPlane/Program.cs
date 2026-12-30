@@ -17,6 +17,7 @@ builder.Services.Configure<GitHubSandboxTokenOptions>(
 builder.Services.AddSingleton<GitHubSandboxTokenProvider>();
 
 builder.Services.ConfigureHttpJsonOptions(options => ProtocolJson.Configure(options.SerializerOptions));
+builder.Services.AddControlPlaneApi();
 builder.Services.AddOpenApi();
 
 await using var app = builder.Build();
