@@ -49,8 +49,16 @@ const authCode = shallowRef('')
 const messagesBoxRef = useTemplateRef<HTMLDivElement>('messagesBox')
 const forceScrollNext = shallowRef(true)
 
+const VISIBLE_MESSAGE_KINDS = new Set<string>([
+  'userMessage',
+  'agentMessage',
+  'statusChange',
+  'systemEvent',
+  'authRequest',
+])
+
 const visibleMessages = computed(() =>
-  messages.filter((m) => m.kind !== 'log'),
+  messages.filter((m) => VISIBLE_MESSAGE_KINDS.has(m.kind)),
 )
 
 const safeAuthUrl = computed(() =>

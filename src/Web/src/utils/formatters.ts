@@ -65,6 +65,8 @@ export function formatRunStatusLabel(status: RunStatus): string {
       return 'остановлен'
     case 'timedOut':
       return 'тайм-аут'
+    default:
+      return String(status)
   }
 }
 
