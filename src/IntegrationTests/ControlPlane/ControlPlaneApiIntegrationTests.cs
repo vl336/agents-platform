@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using ControlPlane.Api;
 using ControlPlane.Data;
+using ControlPlane.Data.UnitOfWork;
 using ControlPlane.Orchestration;
 using ControlPlane.RunnerChannel;
 using ControlPlane.Services;
@@ -210,6 +211,9 @@ public sealed class ControlPlaneApiIntegrationTests(PostgresContainerFixture pos
         }
 
         builder.Services.AddSingleton<IDbContextFactory<ControlPlaneDbContext>>(factory);
+        builder.Services.AddSingleton<IUnitOfWorkFactory<IControlPlaneUnitOfWork>, ControlPlaneUnitOfWorkFactory>();
+        builder.Services.AddScoped(sp => sp.GetRequiredService<IDbContextFactory<ControlPlaneDbContext>>().CreateDbContext());
+        builder.Services.AddScoped<IControlPlaneUnitOfWork, ControlPlaneUnitOfWork>();
         builder.Services.AddSingleton<ITaskQueueService, PostgresTaskQueueService>();
         builder.Services.AddSingleton<ISandboxOrchestrator, LocalMockSandboxOrchestrator>();
         builder.Services.Configure<RunnerAuthOptions>(o => o.SigningKey = "integration-test-cp-api-signing-key-32-bytes!!");

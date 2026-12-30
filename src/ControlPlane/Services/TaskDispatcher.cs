@@ -1,8 +1,8 @@
 using ControlPlane.Data;
 using ControlPlane.Data.Entities;
+using ControlPlane.Data.UnitOfWork;
 using ControlPlane.Orchestration;
 using ControlPlane.RunnerChannel;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -37,7 +37,7 @@ public sealed record DispatchedSandboxRun(
 /// </summary>
 public sealed class TaskDispatcher(
     ITaskQueueService taskQueueService,
-    IDbContextFactory<ControlPlaneDbContext> dbContextFactory,
+    IUnitOfWorkFactory<IControlPlaneUnitOfWork> unitOfWorkFactory,
     ISandboxOrchestrator sandboxOrchestrator,
     IRunnerTokenService tokenService,
     RunnerConnectionRegistry connectionRegistry,
@@ -63,14 +63,9 @@ public sealed class TaskDispatcher(
 
         try
         {
-            ProxyProfileEntity? proxyProfile;
-            await using (var db = await dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false))
-            {
-                proxyProfile = await db.ProxyProfiles
-                    .AsNoTracking()
-                    .FirstOrDefaultAsync(p => p.Name == run.ProxyProfile, cancellationToken)
-                    .ConfigureAwait(false);
-            }
+            var proxyProfile = await unitOfWorkFactory.ExecuteReadOnlyAsync(
+                uow => uow.ProxyProfiles.GetByNameReadOnlyAsync(run.ProxyProfile, cancellationToken),
+                cancellationToken).ConfigureAwait(false);
 
             if (proxyProfile is null || !proxyProfile.IsEnabled)
             {
@@ -151,41 +146,18 @@ public sealed class TaskDispatcher(
         string podName,
         CancellationToken cancellationToken)
     {
-        await using var probeDb = await dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        var strategy = probeDb.Database.CreateExecutionStrategy();
-
-        await strategy.ExecuteAsync(
-            async ct =>
+        await unitOfWorkFactory.ExecuteAsync(
+            async uow =>
             {
-                await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-                await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
-                try
-                {
-                    var now = DateTimeOffset.UtcNow;
+                var now = DateTimeOffset.UtcNow;
 
-                    await db.AgentTasks
-                        .Where(t => t.Id == taskId)
-                        .ExecuteUpdateAsync(
-                            s => s.SetProperty(t => t.PvcName, pvcName)
-                                  .SetProperty(t => t.UpdatedAt, now),
-                            ct)
-                        .ConfigureAwait(false);
+                await uow.AgentTasks
+                    .UpdatePvcNameAsync(taskId, pvcName, now, cancellationToken)
+                    .ConfigureAwait(false);
 
-                    await db.TaskRuns
-                        .Where(r => r.Id == runId)
-                        .ExecuteUpdateAsync(
-                            s => s.SetProperty(r => r.PodName, podName)
-                                  .SetProperty(r => r.PvcName, pvcName),
-                            ct)
-                        .ConfigureAwait(false);
-
-                    await tx.CommitAsync(ct).ConfigureAwait(false);
-                }
-                catch
-                {
-                    try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
-                    throw;
-                }
+                await uow.TaskRuns
+                    .UpdateSandboxNamesAsync(runId, podName, pvcName, cancellationToken)
+                    .ConfigureAwait(false);
             },
             cancellationToken).ConfigureAwait(false);
     }
@@ -194,45 +166,23 @@ public sealed class TaskDispatcher(
     {
         try
         {
-            await using var probeDb = await dbContextFactory.CreateDbContextAsync(CancellationToken.None).ConfigureAwait(false);
-            var strategy = probeDb.Database.CreateExecutionStrategy();
-
-            await strategy.ExecuteAsync(
-                async ct =>
+            await unitOfWorkFactory.ExecuteAsync(
+                async uow =>
                 {
-                    await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-                    await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
-                    try
-                    {
-                        var now = DateTimeOffset.UtcNow;
+                    var now = DateTimeOffset.UtcNow;
 
-                        await db.TaskRuns
-                            .Where(r => r.Id == runId)
-                            .ExecuteUpdateAsync(
-                                s => s.SetProperty(r => r.Status, RunStatus.Failed)
-                                      .SetProperty(r => r.Outcome, RunOutcome.Failed)
-                                      .SetProperty(r => r.ErrorCode, "SANDBOX_START_FAILED")
-                                      .SetProperty(r => r.ErrorMessage, errorMessage)
-                                      .SetProperty(r => r.Summary, errorMessage)
-                                      .SetProperty(r => r.CompletedAt, now),
-                                ct)
-                            .ConfigureAwait(false);
+                    await uow.TaskRuns
+                        .MarkFailedAsync(runId, "SANDBOX_START_FAILED", errorMessage, now, CancellationToken.None)
+                        .ConfigureAwait(false);
 
-                        await db.AgentTasks
-                            .Where(t => t.Id == taskId && t.Status == AgentTaskStatus.Running)
-                            .ExecuteUpdateAsync(
-                                s => s.SetProperty(t => t.Status, AgentTaskStatus.Failed)
-                                      .SetProperty(t => t.UpdatedAt, now),
-                                ct)
-                            .ConfigureAwait(false);
-
-                        await tx.CommitAsync(ct).ConfigureAwait(false);
-                    }
-                    catch
-                    {
-                        try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
-                        throw;
-                    }
+                    await uow.AgentTasks
+                        .UpdateStatusIfInAsync(
+                            taskId,
+                            [AgentTaskStatus.Running],
+                            AgentTaskStatus.Failed,
+                            now,
+                            CancellationToken.None)
+                        .ConfigureAwait(false);
                 },
                 CancellationToken.None).ConfigureAwait(false);
         }

@@ -1,7 +1,7 @@
 using ControlPlane.Data.Entities;
+using ControlPlane.Data.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
-using NpgsqlTypes;
 using Shared.Protocol;
 
 namespace ControlPlane.Data;
@@ -22,50 +22,9 @@ public interface ITaskQueueService
 }
 
 public sealed class PostgresTaskQueueService(
-    IDbContextFactory<ControlPlaneDbContext> dbContextFactory) : ITaskQueueService
+    IUnitOfWorkFactory<IControlPlaneUnitOfWork> unitOfWorkFactory) : ITaskQueueService
 {
     private const int MaxCandidateAttempts = 32;
-
-    // Select the oldest Pending task that:
-    //  1. Has an enabled ProxyProfile in ProxyProfiles.
-    //  2. Has no active (non-terminal) TaskRun for the same TaskId.
-    //  3. If PvcName is set, is not in excludedPvcs and has no active TaskRun for the same PvcName.
-    //  4. Is not in excludedIds.
-    // Uses FOR UPDATE OF t SKIP LOCKED so concurrent workers never block on or double-claim rows.
-    private const string ClaimCandidateSql = """
-        SELECT t.*
-        FROM "AgentTasks" AS t
-        WHERE t."Status" = 'Pending'
-          AND NOT (t."Id" = ANY(@excludedIds))
-          AND (
-              t."PvcName" IS NULL
-              OR NOT (t."PvcName" = ANY(@excludedPvcs))
-          )
-          AND EXISTS (
-              SELECT 1
-              FROM "ProxyProfiles" AS pp
-              WHERE pp."Name" = t."ProxyProfile"
-                AND pp."IsEnabled" = TRUE
-          )
-          AND NOT EXISTS (
-              SELECT 1
-              FROM "TaskRuns" AS r
-              WHERE r."TaskId" = t."Id"
-                AND r."Status" NOT IN ('Completed', 'Failed', 'Cancelled', 'TimedOut')
-          )
-          AND (
-              t."PvcName" IS NULL
-              OR NOT EXISTS (
-                  SELECT 1
-                  FROM "TaskRuns" AS r
-                  WHERE r."PvcName" = t."PvcName"
-                    AND r."Status" NOT IN ('Completed', 'Failed', 'Cancelled', 'TimedOut')
-              )
-          )
-        ORDER BY t."CreatedAt" ASC, t."Id" ASC
-        FOR UPDATE OF t SKIP LOCKED
-        LIMIT 1
-        """;
 
     public async Task<ClaimedTaskRun?> TryClaimNextTaskAsync(
         string workerId,
@@ -73,41 +32,22 @@ public sealed class PostgresTaskQueueService(
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workerId);
 
-        await using var strategyProbeDb = await dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        var strategy = strategyProbeDb.Database.CreateExecutionStrategy();
+        var excludedPvcs = new List<string>();
 
-        return await strategy.ExecuteAsync(
-            async ct =>
+        for (var attempt = 0; attempt < MaxCandidateAttempts; attempt++)
+        {
+            try
             {
-                // Fresh DbContext per retry attempt prevents stale tracked entities across retries.
-                await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-
-                var excludedIds = new List<Guid>();
-                var excludedPvcs = new List<string>();
-
-                for (var attempt = 0; attempt < MaxCandidateAttempts; attempt++)
-                {
-                    await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
-                    try
+                var outcome = await unitOfWorkFactory.ExecuteAsync(
+                    async uow =>
                     {
-                        var excludedIdsParam = new NpgsqlParameter("excludedIds", NpgsqlDbType.Array | NpgsqlDbType.Uuid)
-                        {
-                            Value = excludedIds.ToArray()
-                        };
-                        var excludedPvcsParam = new NpgsqlParameter("excludedPvcs", NpgsqlDbType.Array | NpgsqlDbType.Text)
-                        {
-                            Value = excludedPvcs.ToArray()
-                        };
-
-                        var task = await db.AgentTasks
-                            .FromSqlRaw(ClaimCandidateSql, excludedIdsParam, excludedPvcsParam)
-                            .FirstOrDefaultAsync(ct)
+                        var task = await uow.AgentTasks
+                            .TryLockNextClaimableAsync(excludedPvcs, cancellationToken)
                             .ConfigureAwait(false);
 
                         if (task is null)
                         {
-                            await TryRollbackAsync(tx).ConfigureAwait(false);
-                            return null;
+                            return ClaimAttemptResult.NoneAvailable;
                         }
 
                         // Acquire a 64-bit transaction-scoped advisory lock keyed by PvcName (when present)
@@ -115,34 +55,22 @@ public sealed class PostgresTaskQueueService(
                         // cannot both pass the NOT EXISTS check before either commits its TaskRun.
                         if (!string.IsNullOrWhiteSpace(task.PvcName))
                         {
-                            var lockKey = $"pvc:{task.PvcName}";
-                            var acquired = await db.Database
-                                .SqlQuery<bool>($"SELECT pg_try_advisory_xact_lock(hashtextextended({lockKey}, 0)) AS \"Value\"")
-                                .SingleAsync(ct)
+                            var acquired = await uow
+                                .TryAcquireAdvisoryTransactionLockAsync($"pvc:{task.PvcName}", cancellationToken)
                                 .ConfigureAwait(false);
 
                             if (!acquired)
                             {
-                                await TryRollbackAsync(tx).ConfigureAwait(false);
-                                db.ChangeTracker.Clear();
-                                excludedPvcs.Add(task.PvcName);
-                                continue;
+                                return ClaimAttemptResult.SkipPvc(task.PvcName);
                             }
 
-                            var pvcBusy = await db.TaskRuns.AnyAsync(
-                                r => r.PvcName == task.PvcName &&
-                                     r.Status != RunStatus.Completed &&
-                                     r.Status != RunStatus.Failed &&
-                                     r.Status != RunStatus.Cancelled &&
-                                     r.Status != RunStatus.TimedOut,
-                                ct).ConfigureAwait(false);
+                            var pvcBusy = await uow.TaskRuns
+                                .HasActiveByPvcNameAsync(task.PvcName, cancellationToken)
+                                .ConfigureAwait(false);
 
                             if (pvcBusy)
                             {
-                                await TryRollbackAsync(tx).ConfigureAwait(false);
-                                db.ChangeTracker.Clear();
-                                excludedPvcs.Add(task.PvcName);
-                                continue;
+                                return ClaimAttemptResult.SkipPvc(task.PvcName);
                             }
                         }
 
@@ -163,29 +91,31 @@ public sealed class PostgresTaskQueueService(
                             StartedAt = now
                         };
 
-                        db.TaskRuns.Add(run);
-                        await db.SaveChangesAsync(ct).ConfigureAwait(false);
-                        await tx.CommitAsync(ct).ConfigureAwait(false);
+                        uow.TaskRuns.Add(run);
+                        return ClaimAttemptResult.Claimed(new ClaimedTaskRun(task, run));
+                    },
+                    cancellationToken).ConfigureAwait(false);
 
-                        return new ClaimedTaskRun(task, run);
-                    }
-                    catch (DbUpdateException ex) when (IsActiveRunUniqueViolation(ex))
-                    {
-                        await TryRollbackAsync(tx).ConfigureAwait(false);
-                        db.ChangeTracker.Clear();
-                        // Contention race caught by DB unique partial index; retry next candidate.
-                    }
-                    catch
-                    {
-                        await TryRollbackAsync(tx).ConfigureAwait(false);
-                        db.ChangeTracker.Clear();
-                        throw;
-                    }
+                if (outcome.ClaimedRun is not null)
+                {
+                    return outcome.ClaimedRun;
+                }
+
+                if (outcome.ExcludedPvc is not null)
+                {
+                    excludedPvcs.Add(outcome.ExcludedPvc);
+                    continue;
                 }
 
                 return null;
-            },
-            cancellationToken).ConfigureAwait(false);
+            }
+            catch (DbUpdateException ex) when (IsActiveRunUniqueViolation(ex))
+            {
+                // Contention race caught by DB unique partial index; retry next candidate.
+            }
+        }
+
+        return null;
     }
 
     private static bool IsActiveRunUniqueViolation(DbUpdateException ex) =>
@@ -193,15 +123,10 @@ public sealed class PostgresTaskQueueService(
         pg.SqlState == PostgresErrorCodes.UniqueViolation &&
         pg.ConstraintName is "IX_TaskRuns_ActivePvcName" or "IX_TaskRuns_ActiveTaskId";
 
-    private static async Task TryRollbackAsync(Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction tx)
+    private readonly record struct ClaimAttemptResult(ClaimedTaskRun? ClaimedRun, string? ExcludedPvc)
     {
-        try
-        {
-            await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
-        }
-        catch
-        {
-            // Preserve the original exception for retry classification.
-        }
+        public static ClaimAttemptResult NoneAvailable => default;
+        public static ClaimAttemptResult Claimed(ClaimedTaskRun run) => new(run, null);
+        public static ClaimAttemptResult SkipPvc(string pvcName) => new(null, pvcName);
     }
 }

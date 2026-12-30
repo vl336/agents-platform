@@ -2,6 +2,7 @@ using System.Net;
 using System.Security.Claims;
 using ControlPlane.Data;
 using ControlPlane.Data.Entities;
+using ControlPlane.Data.UnitOfWork;
 using ControlPlane.Orchestration;
 using ControlPlane.RunnerChannel;
 using ControlPlane.Services;
@@ -422,6 +423,7 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
             builder.WebHost.UseUrls("http://127.0.0.1:0");
 
             builder.Services.AddSingleton<IDbContextFactory<ControlPlaneDbContext>>(new RetryDbContextFactory(connectionString));
+            builder.Services.AddSingleton<IUnitOfWorkFactory<IControlPlaneUnitOfWork>, ControlPlaneUnitOfWorkFactory>();
             builder.Services.AddSingleton<ControlPlaneDatabaseMigrator>();
             builder.Services.AddSingleton<ITaskQueueService, PostgresTaskQueueService>();
             builder.Services.AddSingleton<ISandboxOrchestrator, LocalMockSandboxOrchestrator>();

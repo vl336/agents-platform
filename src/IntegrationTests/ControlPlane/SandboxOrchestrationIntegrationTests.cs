@@ -1,6 +1,7 @@
 using System.Net;
 using ControlPlane.Data;
 using ControlPlane.Data.Entities;
+using ControlPlane.Data.UnitOfWork;
 using ControlPlane.Orchestration;
 using k8s;
 using k8s.Autorest;
@@ -192,7 +193,7 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
 
         var options = Options.Create(new SandboxOrchestrationOptions());
         var reconciler = new SandboxReconciler(
-            factory,
+            new ControlPlaneUnitOfWorkFactory(factory),
             fakeOrchestrator,
             options,
             NullLogger<SandboxReconciler>.Instance,
