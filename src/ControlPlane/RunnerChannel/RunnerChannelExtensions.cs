@@ -1,5 +1,5 @@
 using ControlPlane.Services;
-using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Shared.Protocol;
@@ -8,6 +8,25 @@ namespace ControlPlane.RunnerChannel;
 
 public static class RunnerChannelExtensions
 {
+    public static IServiceCollection AddRunnerAuthentication(this IServiceCollection services)
+    {
+        services.AddSingleton<IRunnerTokenService, RunnerTokenService>();
+
+        services
+            .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+            .AddJwtBearer();
+
+        services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme)
+            .Configure<IRunnerTokenService>((options, tokens) =>
+            {
+                options.MapInboundClaims = false;
+                options.TokenValidationParameters = tokens.CreateValidationParameters();
+            });
+
+        services.AddAuthorization();
+        return services;
+    }
+
     public static IHostApplicationBuilder AddRunnerChannel(this IHostApplicationBuilder builder)
     {
         builder.Services.Configure<RunnerAuthOptions>(
@@ -15,21 +34,13 @@ public static class RunnerChannelExtensions
         builder.Services.Configure<TaskDispatcherOptions>(
             builder.Configuration.GetSection(TaskDispatcherOptions.SectionName));
 
-        builder.Services.AddSingleton<IRunnerTokenService, RunnerTokenService>();
+        builder.Services.AddRunnerAuthentication();
         builder.Services.AddSingleton<RunnerConnectionRegistry>();
         builder.Services.AddSingleton<IRunnerCommandDispatcher>(sp => sp.GetRequiredService<RunnerConnectionRegistry>());
         builder.Services.AddSingleton<RunnerEventProcessor>();
         builder.Services.AddSingleton<ITaskMessagingService, TaskMessagingService>();
         builder.Services.AddSingleton<TaskDispatcher>();
         builder.Services.AddHostedService<TaskDispatcherHostedService>();
-
-        builder.Services
-            .AddAuthentication(RunnerAuthenticationDefaults.Scheme)
-            .AddScheme<AuthenticationSchemeOptions, RunnerBearerAuthenticationHandler>(
-                RunnerAuthenticationDefaults.Scheme,
-                _ => { });
-
-        builder.Services.AddAuthorization();
 
         builder.Services
             .AddSignalR(options =>

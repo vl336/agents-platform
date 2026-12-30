@@ -92,5 +92,4 @@ public sealed record HeartbeatMessage(
 public sealed record HeartbeatAck(
     DateTimeOffset ServerTime,
     bool CancelRequested = false,
-    long LastCommittedSequence = 0,
-    string? RefreshedToken = null);
+    long LastCommittedSequence = 0);

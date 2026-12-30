@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.SignalR;
@@ -10,18 +11,15 @@ namespace ControlPlane.RunnerChannel;
 /// SignalR hub at <see cref="ProtocolConstants.RunnerHubPath"/> handling bidirectional
 /// communication between ControlPlane and PodRunner per ADR-002.
 /// </summary>
-[Authorize(AuthenticationSchemes = RunnerAuthenticationDefaults.Scheme)]
+[Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme)]
 public sealed class RunnerHub(
     RunnerConnectionRegistry connectionRegistry,
     RunnerEventProcessor eventProcessor,
-    IRunnerTokenService tokenService,
     ILogger<RunnerHub> logger) : Hub<IRunnerClient>, IControlPlaneHub
 {
     public override async Task OnConnectedAsync()
     {
-        if (!RunnerBearerAuthenticationHandler.TryExtractClaims(Context.User, out var claims) ||
-            claims is null ||
-            !tokenService.IsSessionAllowed(claims))
+        if (!RunnerTokenClaims.TryFromPrincipal(Context.User, out var claims) || claims is null)
         {
             Context.Abort();
             return;
@@ -47,7 +45,7 @@ public sealed class RunnerHub(
 
     public override async Task OnDisconnectedAsync(Exception? exception)
     {
-        if (RunnerBearerAuthenticationHandler.TryExtractClaims(Context.User, out var claims) && claims is not null)
+        if (RunnerTokenClaims.TryFromPrincipal(Context.User, out var claims) && claims is not null)
         {
             connectionRegistry.UnregisterConnection(claims.RunId, Context.ConnectionId);
             logger.LogInformation(
@@ -83,9 +81,7 @@ public sealed class RunnerHub(
 
     public Task AckCommandAsync(CommandAck ack)
     {
-        if (!RunnerBearerAuthenticationHandler.TryExtractClaims(Context.User, out var claims) ||
-            claims is null ||
-            !tokenService.IsSessionAllowed(claims))
+        if (!RunnerTokenClaims.TryFromPrincipal(Context.User, out var claims) || claims is null)
         {
             Context.Abort();
             throw new HubException("Unauthorized runner connection.");
@@ -115,9 +111,7 @@ public sealed class RunnerHub(
 
     public Task<HeartbeatAck> HeartbeatAsync(HeartbeatMessage message)
     {
-        if (!RunnerBearerAuthenticationHandler.TryExtractClaims(Context.User, out var claims) ||
-            claims is null ||
-            !tokenService.IsSessionAllowed(claims))
+        if (!RunnerTokenClaims.TryFromPrincipal(Context.User, out var claims) || claims is null)
         {
             Context.Abort();
             throw new HubException("Unauthorized runner connection.");
@@ -128,7 +122,7 @@ public sealed class RunnerHub(
 
     private Task<EventAck> HandleEventAsync(IRunnerEvent evt)
     {
-        if (!RunnerBearerAuthenticationHandler.TryExtractClaims(Context.User, out var claims) || claims is null)
+        if (!RunnerTokenClaims.TryFromPrincipal(Context.User, out var claims) || claims is null)
         {
             Context.Abort();
             return Task.FromResult(new EventAck(
@@ -139,19 +133,6 @@ public sealed class RunnerHub(
                 LastCommittedSequence: 0,
                 EventRejectCode.Unauthorized,
                 "Missing runner claims."));
-        }
-
-        if (!tokenService.IsSessionAllowed(claims))
-        {
-            Context.Abort();
-            return Task.FromResult(new EventAck(
-                evt.EventId,
-                evt.Sequence,
-                Accepted: false,
-                Duplicate: false,
-                LastCommittedSequence: 0,
-                EventRejectCode.Unauthorized,
-                "Runner token is expired or revoked."));
         }
 
         return eventProcessor.ProcessEventAsync(claims, evt, Context.ConnectionAborted);

@@ -1,9 +1,10 @@
+using System.Net;
+using System.Security.Claims;
 using ControlPlane.Data;
 using ControlPlane.Data.Entities;
 using ControlPlane.Orchestration;
 using ControlPlane.RunnerChannel;
 using ControlPlane.Services;
-using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -12,7 +13,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
+using Microsoft.IdentityModel.JsonWebTokens;
 using PodRunner.Client;
 using Shared.Protocol;
 
@@ -160,14 +161,66 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
         var dispatched = await host.Dispatcher.DispatchOnceAsync(cts.Token);
         Assert.NotNull(dispatched);
 
-        // 1. Connecting with an invalid token must fail authentication (401).
+        // 1. Connecting with invalid, wrong-key, expired, or missing tokens must fail with HTTP 401.
         await using (var badClient = CreateRunnerClient(host.BaseUri, dispatched!.RunId, dispatched.PodName, "invalid.jwt.token"))
         {
-            await Assert.ThrowsAnyAsync<Exception>(() => badClient.ConnectAndReportReadyAsync(cts.Token));
+            var ex = await Assert.ThrowsAsync<HttpRequestException>(() => badClient.ConnectAndReportReadyAsync(cts.Token));
+            Assert.Equal(HttpStatusCode.Unauthorized, ex.StatusCode);
         }
 
-        // 2. Verify RunnerEventProcessor enforces sub/pod match, EventId idempotency, SequenceGap, and SequenceConflict.
-        Assert.True(host.TokenService.TryValidateToken(dispatched.AuthToken, out var claims));
+        var wrongKeyService = new RunnerTokenService(
+            Microsoft.Extensions.Options.Options.Create(new RunnerAuthOptions
+            {
+                SigningKey = "completely-different-signing-key-at-least-32-bytes!"
+            }),
+            NullLogger<RunnerTokenService>.Instance);
+        var wrongKeyToken = wrongKeyService.IssueToken(dispatched.RunId, taskId, dispatched.PodName);
+        await using (var wrongKeyClient = CreateRunnerClient(host.BaseUri, dispatched.RunId, dispatched.PodName, wrongKeyToken))
+        {
+            var ex = await Assert.ThrowsAsync<HttpRequestException>(() => wrongKeyClient.ConnectAndReportReadyAsync(cts.Token));
+            Assert.Equal(HttpStatusCode.Unauthorized, ex.StatusCode);
+        }
+
+        var expiredService = new RunnerTokenService(
+            Microsoft.Extensions.Options.Options.Create(new RunnerAuthOptions
+            {
+                SigningKey = TestSigningKey,
+                TokenTtlSeconds = 60
+            }),
+            NullLogger<RunnerTokenService>.Instance,
+            timeProvider: new FixedTimeProvider(DateTimeOffset.UtcNow.AddMinutes(-10)));
+        var expiredToken = expiredService.IssueToken(dispatched.RunId, taskId, dispatched.PodName);
+        await using (var expiredClient = CreateRunnerClient(host.BaseUri, dispatched.RunId, dispatched.PodName, expiredToken))
+        {
+            var ex = await Assert.ThrowsAsync<HttpRequestException>(() => expiredClient.ConnectAndReportReadyAsync(cts.Token));
+            Assert.Equal(HttpStatusCode.Unauthorized, ex.StatusCode);
+        }
+
+        using (var httpClient = new HttpClient { BaseAddress = host.BaseUri })
+        {
+            using var negotiateResp = await httpClient.PostAsync($"{ProtocolConstants.RunnerHubPath}/negotiate?negotiateVersion=1", content: null, cts.Token);
+            Assert.Equal(HttpStatusCode.Unauthorized, negotiateResp.StatusCode);
+        }
+
+        // 1b. Connecting with a valid JWT but mismatched pod (PodName) or tid (TaskId) must be rejected on the hub with Unauthorized.
+        await using (var wrongPodClient = CreateRunnerClient(host.BaseUri, dispatched.RunId, "spoofed-pod-name", dispatched.AuthToken))
+        {
+            var ex = await Assert.ThrowsAsync<RunnerProtocolException>(() => wrongPodClient.ConnectAndReportReadyAsync(cts.Token));
+            Assert.Equal(EventRejectCode.Unauthorized, ex.RejectCode);
+        }
+
+        var wrongTaskIdToken = host.TokenService.IssueToken(dispatched.RunId, Guid.NewGuid(), dispatched.PodName);
+        await using (var wrongTaskIdClient = CreateRunnerClient(host.BaseUri, dispatched.RunId, dispatched.PodName, wrongTaskIdToken))
+        {
+            var ex = await Assert.ThrowsAsync<RunnerProtocolException>(() => wrongTaskIdClient.ConnectAndReportReadyAsync(cts.Token));
+            Assert.Equal(EventRejectCode.Unauthorized, ex.RejectCode);
+        }
+
+        // 2. Verify RunnerEventProcessor enforces sub/pod match, EventId idempotency, SequenceGap, SequenceConflict, and post-terminal rules.
+        var jwtHandler = new JsonWebTokenHandler { MapInboundClaims = false };
+        var validationResult = await jwtHandler.ValidateTokenAsync(dispatched.AuthToken, host.TokenService.CreateValidationParameters());
+        Assert.True(validationResult.IsValid);
+        Assert.True(RunnerTokenClaims.TryFromPrincipal(new ClaimsPrincipal(validationResult.ClaimsIdentity), out var claims));
 
         var wrongRunAck = await host.EventProcessor.ProcessEventAsync(
             claims!,
@@ -229,6 +282,22 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
             cts.Token);
         Assert.False(badTransAck.Accepted);
         Assert.Equal(EventRejectCode.InvalidTransition, badTransAck.RejectCode);
+
+        // Post-completion behavior without token revocation: duplicate EventId is still accepted, new events get RunAlreadyTerminal.
+        var completedEvt = new RunCompletedEvent(Guid.NewGuid(), dispatched.RunId, 2, DateTimeOffset.UtcNow, RunOutcome.Failed, ErrorCode: "TEST_FAIL");
+        var completedAck = await host.EventProcessor.ProcessEventAsync(claims!, completedEvt, cts.Token);
+        Assert.True(completedAck.Accepted);
+
+        var dupCompletedAck = await host.EventProcessor.ProcessEventAsync(claims!, completedEvt, cts.Token);
+        Assert.True(dupCompletedAck.Accepted);
+        Assert.True(dupCompletedAck.Duplicate);
+
+        var afterTerminalAck = await host.EventProcessor.ProcessEventAsync(
+            claims!,
+            new RunLogEvent(Guid.NewGuid(), dispatched.RunId, 3, DateTimeOffset.UtcNow, RunLogLevel.Info, RunLogSource.Runner, "late log"),
+            cts.Token);
+        Assert.False(afterTerminalAck.Accepted);
+        Assert.Equal(EventRejectCode.RunAlreadyTerminal, afterTerminalAck.RejectCode);
     }
 
     [Fact]
@@ -360,20 +429,13 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
             builder.Services.Configure<RunnerAuthOptions>(o => o.SigningKey = TestSigningKey);
             builder.Services.Configure<TaskDispatcherOptions>(o => o.Enabled = false);
 
-            builder.Services.AddSingleton<IRunnerTokenService, RunnerTokenService>();
+            builder.Services.AddRunnerAuthentication();
             builder.Services.AddSingleton<RunnerConnectionRegistry>();
             builder.Services.AddSingleton<IRunnerCommandDispatcher>(sp => sp.GetRequiredService<RunnerConnectionRegistry>());
             builder.Services.AddSingleton<RunnerEventProcessor>();
             builder.Services.AddSingleton<ITaskMessagingService, TaskMessagingService>();
             builder.Services.AddSingleton<GitHubSandboxTokenProvider>();
             builder.Services.AddSingleton<TaskDispatcher>();
-
-            builder.Services
-                .AddAuthentication(RunnerAuthenticationDefaults.Scheme)
-                .AddScheme<AuthenticationSchemeOptions, RunnerBearerAuthenticationHandler>(
-                    RunnerAuthenticationDefaults.Scheme,
-                    _ => { });
-            builder.Services.AddAuthorization();
 
             builder.Services
                 .AddSignalR(o => o.MaximumReceiveMessageSize = ProtocolConstants.MaxMessageSizeBytes)
@@ -413,5 +475,10 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
 
         public Task<ControlPlaneDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(CreateDbContext());
+    }
+
+    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
     }
 }

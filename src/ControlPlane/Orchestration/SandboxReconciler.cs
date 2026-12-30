@@ -25,7 +25,6 @@ public sealed class SandboxReconciler(
     IOptions<SandboxOrchestrationOptions> optionsAccessor,
     ILogger<SandboxReconciler> logger,
     TimeProvider? timeProvider = null,
-    IRunnerTokenService? tokenService = null,
     RunnerConnectionRegistry? connectionRegistry = null)
 {
     private static readonly RunStatus[] TerminalStatuses =
@@ -44,7 +43,6 @@ public sealed class SandboxReconciler(
     private readonly ILogger<SandboxReconciler> _logger =
         logger ?? throw new ArgumentNullException(nameof(logger));
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
-    private readonly IRunnerTokenService? _tokenService = tokenService;
     private readonly RunnerConnectionRegistry? _connectionRegistry = connectionRegistry;
     private readonly ConcurrentDictionary<Guid, DateTimeOffset> _cancellingObservedAt = new();
 
@@ -94,7 +92,6 @@ public sealed class SandboxReconciler(
             runsToCleanup.Add((run.Id, pod?.PodName ?? run.PodName));
             _cancellingObservedAt.TryRemove(run.Id, out _);
 
-            _tokenService?.Revoke(run.Id);
             _connectionRegistry?.CloseRun(run.Id, abortActiveConnection: true);
 
             _logger.LogWarning(

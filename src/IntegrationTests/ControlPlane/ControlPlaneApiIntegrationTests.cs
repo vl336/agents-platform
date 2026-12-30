@@ -213,7 +213,7 @@ public sealed class ControlPlaneApiIntegrationTests(PostgresContainerFixture pos
         builder.Services.AddSingleton<ITaskQueueService, PostgresTaskQueueService>();
         builder.Services.AddSingleton<ISandboxOrchestrator, LocalMockSandboxOrchestrator>();
         builder.Services.Configure<RunnerAuthOptions>(o => o.SigningKey = "integration-test-cp-api-signing-key-32-bytes!!");
-        builder.Services.AddSingleton<IRunnerTokenService, RunnerTokenService>();
+        builder.Services.AddRunnerAuthentication();
         builder.Services.AddSingleton<RunnerConnectionRegistry>();
         builder.Services.AddSingleton<IRunnerCommandDispatcher>(sp => sp.GetRequiredService<RunnerConnectionRegistry>());
         builder.Services.AddSingleton<RunnerEventProcessor>();
@@ -241,6 +241,8 @@ public sealed class ControlPlaneApiIntegrationTests(PostgresContainerFixture pos
             });
         }
 
+        app.UseAuthentication();
+        app.UseAuthorization();
         app.MapControlPlaneApi();
         await app.StartAsync();
 

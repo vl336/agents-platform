@@ -1,112 +1,170 @@
+using System.Security.Claims;
+using System.Text;
 using ControlPlane.RunnerChannel;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Tokens;
+using Shared.Protocol;
 
 namespace UnitTests.ControlPlane;
 
 public sealed class RunnerTokenServiceTests
 {
-    private const string TestSigningKey = "test-signing-key-at-least-32-bytes-long-012345";
+    private const string TestSigningKey = "test-signing-key-at-least-64-bytes-long-for-hs256-and-hs512-0123456789";
+    private const string OtherSigningKey = "other-signing-key-at-least-32-bytes-long-987654";
 
     [Fact]
-    public void IssueAndValidateToken_RoundTripsClaimsAndRejectsTampering()
+    public async Task IssueToken_RoundTripsClaimsViaJwtValidation_AndRejectsTampering()
     {
-        var clock = new MutableTimeProvider(new DateTimeOffset(2026, 12, 27, 20, 0, 0, TimeSpan.Zero));
-        var svc = CreateService(clock);
+        var svc = CreateService();
+        var handler = new JsonWebTokenHandler { MapInboundClaims = false };
 
         var runId = Guid.NewGuid();
         var taskId = Guid.NewGuid();
         var token = svc.IssueToken(runId, taskId, "agent-run-1");
 
-        Assert.True(svc.TryValidateToken(token, out var claims));
+        var validResult = await handler.ValidateTokenAsync(token, svc.CreateValidationParameters());
+        Assert.True(validResult.IsValid);
+        Assert.True(RunnerTokenClaims.TryFromPrincipal(new ClaimsPrincipal(validResult.ClaimsIdentity), out var claims));
         Assert.NotNull(claims);
         Assert.Equal(runId, claims!.RunId);
         Assert.Equal(taskId, claims.TaskId);
         Assert.Equal("agent-run-1", claims.PodName);
 
+        // Default TTL is 90 days.
+        var jwt = handler.ReadJsonWebToken(token);
+        var ttl = jwt.ValidTo - jwt.ValidFrom;
+        Assert.Equal(TimeSpan.FromSeconds(ProtocolConstants.DefaultTokenTtlSeconds), ttl);
+        Assert.Equal(TimeSpan.FromDays(90), ttl);
+
         // Tampered signature must fail.
         var tampered = token[..^2] + (token[^2] == 'A' ? "BB" : "AA");
-        Assert.False(svc.TryValidateToken(tampered, out _));
-        Assert.False(svc.TryValidateToken("not.a.jwt", out _));
+        var tamperedResult = await handler.ValidateTokenAsync(tampered, svc.CreateValidationParameters());
+        Assert.False(tamperedResult.IsValid);
+
+        var malformedResult = await handler.ValidateTokenAsync("not.a.jwt", svc.CreateValidationParameters());
+        Assert.False(malformedResult.IsValid);
     }
 
     [Fact]
-    public void TokenRotation_HandlesLostHeartbeatAckAndGraceWindow()
+    public async Task IssueToken_RejectsWrongKeyIssuerAudienceAndAlgorithm()
     {
-        var clock = new MutableTimeProvider(new DateTimeOffset(2026, 12, 27, 20, 0, 0, TimeSpan.Zero));
-        var svc = CreateService(clock);
+        var svc = CreateService();
+        var otherSvc = new RunnerTokenService(
+            Options.Create(new RunnerAuthOptions { SigningKey = OtherSigningKey }),
+            NullLogger<RunnerTokenService>.Instance,
+            new StubHostEnvironment(Environments.Development));
 
-        var runId = Guid.NewGuid();
-        var taskId = Guid.NewGuid();
-        var token1 = svc.IssueToken(runId, taskId, "agent-run-1");
+        var handler = new JsonWebTokenHandler { MapInboundClaims = false };
+        var validationParams = svc.CreateValidationParameters();
 
-        Assert.True(svc.TryValidateToken(token1, out var claims1));
+        // Wrong signing key.
+        var otherKeyToken = otherSvc.IssueToken(Guid.NewGuid(), Guid.NewGuid(), "agent-run-other");
+        Assert.False((await handler.ValidateTokenAsync(otherKeyToken, validationParams)).IsValid);
 
-        // 5 minutes elapsed -> 10 minutes remaining (> 5m threshold) -> no rotation yet.
-        clock.Advance(TimeSpan.FromMinutes(5));
-        Assert.Null(svc.TryRotateIfNeeded(claims1!));
+        // Wrong issuer, wrong audience, and non-HS256 algorithm (HS512).
+        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(TestSigningKey));
+        var hs256 = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
+        var hs512 = new SigningCredentials(key, SecurityAlgorithms.HmacSha512);
+        var now = DateTime.UtcNow;
 
-        // 11 minutes elapsed -> 4 minutes remaining (<= 5m threshold) -> rotates.
-        clock.Advance(TimeSpan.FromMinutes(6));
-        var token2 = svc.TryRotateIfNeeded(claims1!);
-        Assert.NotNull(token2);
-        Assert.NotEqual(token1, token2);
+        var wrongIss = handler.CreateToken(new SecurityTokenDescriptor
+        {
+            Issuer = "wrong-issuer",
+            Audience = RunnerAuthenticationDefaults.Audience,
+            IssuedAt = now,
+            NotBefore = now,
+            Expires = now.AddMinutes(5),
+            SigningCredentials = hs256
+        });
+        Assert.False((await handler.ValidateTokenAsync(wrongIss, validationParams)).IsValid);
 
-        // Simulated lost HeartbeatAck: runner retries with old claims1 within grace window -> returns same token2.
-        var token2Retry = svc.TryRotateIfNeeded(claims1!);
-        Assert.Equal(token2, token2Retry);
+        var wrongAud = handler.CreateToken(new SecurityTokenDescriptor
+        {
+            Issuer = RunnerAuthenticationDefaults.Issuer,
+            Audience = "wrong-audience",
+            IssuedAt = now,
+            NotBefore = now,
+            Expires = now.AddMinutes(5),
+            SigningCredentials = hs256
+        });
+        Assert.False((await handler.ValidateTokenAsync(wrongAud, validationParams)).IsValid);
 
-        // Both old (within 60s grace) and new tokens are valid.
-        Assert.True(svc.TryValidateToken(token1, out _));
-        Assert.True(svc.TryValidateToken(token2!, out _));
-
-        // After 61s grace window, old token is rejected while new token stays valid.
-        clock.Advance(TimeSpan.FromSeconds(61));
-        Assert.False(svc.TryValidateToken(token1, out _));
-        Assert.True(svc.TryValidateToken(token2!, out _));
+        var wrongAlg = handler.CreateToken(new SecurityTokenDescriptor
+        {
+            Issuer = RunnerAuthenticationDefaults.Issuer,
+            Audience = RunnerAuthenticationDefaults.Audience,
+            IssuedAt = now,
+            NotBefore = now,
+            Expires = now.AddMinutes(5),
+            SigningCredentials = hs512
+        });
+        Assert.False((await handler.ValidateTokenAsync(wrongAlg, validationParams)).IsValid);
     }
 
     [Fact]
-    public void MarkTerminal_AllowsRetryDuringGraceAndDisablesRotation()
+    public async Task IssueToken_ExpiredToken_IsRejectedByValidationParameters()
     {
-        var clock = new MutableTimeProvider(new DateTimeOffset(2026, 12, 27, 20, 0, 0, TimeSpan.Zero));
-        var svc = CreateService(clock);
+        var pastClock = new FixedTimeProvider(DateTimeOffset.UtcNow.AddMinutes(-10));
+        var svc = new RunnerTokenService(
+            Options.Create(new RunnerAuthOptions
+            {
+                SigningKey = TestSigningKey,
+                TokenTtlSeconds = 60
+            }),
+            NullLogger<RunnerTokenService>.Instance,
+            new StubHostEnvironment(Environments.Development),
+            pastClock);
 
-        var runId = Guid.NewGuid();
-        var token = svc.IssueToken(runId, Guid.NewGuid(), "agent-run-term");
-        Assert.True(svc.TryValidateToken(token, out var claims));
+        var token = svc.IssueToken(Guid.NewGuid(), Guid.NewGuid(), "agent-run-expired");
+        var handler = new JsonWebTokenHandler { MapInboundClaims = false };
 
-        svc.MarkTerminal(runId);
-
-        clock.Advance(TimeSpan.FromSeconds(30));
-        Assert.True(svc.TryValidateToken(token, out _));
-        Assert.Null(svc.TryRotateIfNeeded(claims!));
-
-        clock.Advance(TimeSpan.FromSeconds(35));
-        Assert.False(svc.TryValidateToken(token, out _));
-        Assert.False(svc.IsSessionAllowed(claims!));
+        var result = await handler.ValidateTokenAsync(token, svc.CreateValidationParameters());
+        Assert.False(result.IsValid);
     }
 
     [Fact]
-    public void Revoke_ImmediatelyInvalidatesTokenAndOpenSession()
+    public void TryFromPrincipal_RejectsMissingOrInvalidClaims()
     {
-        var clock = new MutableTimeProvider(new DateTimeOffset(2026, 12, 27, 20, 0, 0, TimeSpan.Zero));
-        var svc = CreateService(clock);
+        Assert.False(RunnerTokenClaims.TryFromPrincipal(null, out _));
+        Assert.False(RunnerTokenClaims.TryFromPrincipal(new ClaimsPrincipal(new ClaimsIdentity()), out _));
 
-        var runId = Guid.NewGuid();
-        var token = svc.IssueToken(runId, Guid.NewGuid(), "agent-run-rev");
-        Assert.True(svc.TryValidateToken(token, out var claims));
+        var badSub = new ClaimsPrincipal(new ClaimsIdentity([
+            new Claim(RunnerAuthenticationDefaults.RunIdClaim, "not-a-guid"),
+            new Claim(RunnerAuthenticationDefaults.TaskIdClaim, Guid.NewGuid().ToString("D")),
+            new Claim(RunnerAuthenticationDefaults.PodNameClaim, "pod-1")
+        ]));
+        Assert.False(RunnerTokenClaims.TryFromPrincipal(badSub, out _));
 
-        svc.Revoke(runId);
-        Assert.False(svc.TryValidateToken(token, out _));
-        Assert.False(svc.IsSessionAllowed(claims!));
+        var badTid = new ClaimsPrincipal(new ClaimsIdentity([
+            new Claim(RunnerAuthenticationDefaults.RunIdClaim, Guid.NewGuid().ToString("D")),
+            new Claim(RunnerAuthenticationDefaults.TaskIdClaim, "not-a-guid"),
+            new Claim(RunnerAuthenticationDefaults.PodNameClaim, "pod-1")
+        ]));
+        Assert.False(RunnerTokenClaims.TryFromPrincipal(badTid, out _));
+
+        var emptyPod = new ClaimsPrincipal(new ClaimsIdentity([
+            new Claim(RunnerAuthenticationDefaults.RunIdClaim, Guid.NewGuid().ToString("D")),
+            new Claim(RunnerAuthenticationDefaults.TaskIdClaim, Guid.NewGuid().ToString("D")),
+            new Claim(RunnerAuthenticationDefaults.PodNameClaim, "   ")
+        ]));
+        Assert.False(RunnerTokenClaims.TryFromPrincipal(emptyPod, out _));
     }
 
     [Fact]
-    public void Constructor_RejectsShortKeyAndMissingKeyInProduction()
+    public void Constructor_RejectsInvalidTtlShortKeyAndMissingKeyInProduction()
     {
+        Assert.Throws<InvalidOperationException>(() => new RunnerTokenService(
+            Options.Create(new RunnerAuthOptions { SigningKey = TestSigningKey, TokenTtlSeconds = 0 }),
+            NullLogger<RunnerTokenService>.Instance));
+
+        Assert.Throws<InvalidOperationException>(() => new RunnerTokenService(
+            Options.Create(new RunnerAuthOptions { SigningKey = TestSigningKey, TokenTtlSeconds = -10 }),
+            NullLogger<RunnerTokenService>.Instance));
+
         Assert.Throws<InvalidOperationException>(() => new RunnerTokenService(
             Options.Create(new RunnerAuthOptions { SigningKey = "too-short" }),
             NullLogger<RunnerTokenService>.Instance));
@@ -126,18 +184,16 @@ public sealed class RunnerTokenServiceTests
         }
     }
 
-    private static RunnerTokenService CreateService(TimeProvider clock) =>
+    private static RunnerTokenService CreateService(TimeProvider? clock = null) =>
         new(
             Options.Create(new RunnerAuthOptions { SigningKey = TestSigningKey }),
             NullLogger<RunnerTokenService>.Instance,
             new StubHostEnvironment(Environments.Development),
             clock);
 
-    private sealed class MutableTimeProvider(DateTimeOffset start) : TimeProvider
+    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
     {
-        private DateTimeOffset _now = start;
-        public void Advance(TimeSpan delta) => _now += delta;
-        public override DateTimeOffset GetUtcNow() => _now;
+        public override DateTimeOffset GetUtcNow() => now;
     }
 
     private sealed class StubHostEnvironment(string envName) : IHostEnvironment

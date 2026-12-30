@@ -19,7 +19,6 @@ namespace ControlPlane.RunnerChannel;
 public sealed class RunnerEventProcessor(
     IDbContextFactory<ControlPlaneDbContext> dbContextFactory,
     RunnerConnectionRegistry connectionRegistry,
-    IRunnerTokenService tokenService,
     ISandboxOrchestrator sandboxOrchestrator,
     ILogger<RunnerEventProcessor> logger,
     TimeProvider? timeProvider = null)
@@ -34,12 +33,6 @@ public sealed class RunnerEventProcessor(
     {
         ArgumentNullException.ThrowIfNull(claims);
         ArgumentNullException.ThrowIfNull(evt);
-
-        // Enforce active session revocation/expiry even on already-open SignalR connections.
-        if (!tokenService.IsSessionAllowed(claims))
-        {
-            return new EventAck(evt.EventId, evt.Sequence, Accepted: false, Duplicate: false, LastCommittedSequence: 0, EventRejectCode.Unauthorized, "Runner token is expired or revoked.");
-        }
 
         // CRITICAL ADR-002 §2 invariant: never trust payload RunId / PodName without matching token claims.
         if (evt.RunId != claims.RunId)
@@ -125,7 +118,7 @@ public sealed class RunnerEventProcessor(
 
                     var now = _timeProvider.GetUtcNow();
 
-                    // 1. Idempotency check by (RunId, EventId) — valid even in terminal grace period.
+                    // 1. Idempotency check by (RunId, EventId) — valid even after run reaches a terminal status.
                     var isDuplicate = await db.TaskMessages
                         .AnyAsync(m => m.RunId == claims.RunId && m.EventId == evt.EventId, ct)
                         .ConfigureAwait(false);
@@ -205,7 +198,7 @@ public sealed class RunnerEventProcessor(
                         startTaskToSend = await BuildStartTaskCommandAsync(db, run, task, now, ct).ConfigureAwait(false);
                     }
 
-                    if (evt is RunCompletedEvent completedEvt)
+                    if (evt is RunCompletedEvent)
                     {
                         markTerminal = true;
                         podNameToCleanup = run.PodName;
@@ -233,7 +226,6 @@ public sealed class RunnerEventProcessor(
 
             if (markTerminal)
             {
-                tokenService.MarkTerminal(claims.RunId);
                 connectionRegistry.CloseRun(claims.RunId, abortActiveConnection: false);
 
                 try
@@ -262,11 +254,6 @@ public sealed class RunnerEventProcessor(
         ArgumentNullException.ThrowIfNull(claims);
         ArgumentNullException.ThrowIfNull(message);
 
-        if (!tokenService.IsSessionAllowed(claims))
-        {
-            throw new HubException("Runner token is expired or revoked.");
-        }
-
         if (message.RunId != claims.RunId)
         {
             logger.LogWarning(
@@ -278,7 +265,6 @@ public sealed class RunnerEventProcessor(
 
         var now = _timeProvider.GetUtcNow();
         long lastCommittedSequence = 0;
-        var isRunActive = false;
         var isCancellingInDb = false;
 
         await using var probeDb = await dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
@@ -287,7 +273,6 @@ public sealed class RunnerEventProcessor(
         await strategy.ExecuteAsync(
             async ct =>
             {
-                isRunActive = false;
                 isCancellingInDb = false;
 
                 await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
@@ -298,7 +283,6 @@ public sealed class RunnerEventProcessor(
                     isCancellingInDb = run.Status == RunStatus.Cancelling;
                     if (!run.Status.IsTerminal())
                     {
-                        isRunActive = true;
                         run.LastHeartbeatAt = now;
                         await db.SaveChangesAsync(ct).ConfigureAwait(false);
                     }
@@ -307,13 +291,11 @@ public sealed class RunnerEventProcessor(
             cancellationToken).ConfigureAwait(false);
 
         var cancelRequested = connectionRegistry.IsCancelRequested(claims.RunId) || isCancellingInDb;
-        var refreshedToken = isRunActive ? tokenService.TryRotateIfNeeded(claims) : null;
 
         return new HeartbeatAck(
             ServerTime: now,
             CancelRequested: cancelRequested,
-            LastCommittedSequence: lastCommittedSequence,
-            RefreshedToken: refreshedToken);
+            LastCommittedSequence: lastCommittedSequence);
     }
 
     private static async Task<StartTaskCommand> BuildStartTaskCommandAsync(
