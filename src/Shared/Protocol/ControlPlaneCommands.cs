@@ -34,13 +34,6 @@ public sealed record UserMessageCommand(
     string Content,
     DateTimeOffset SentAt) : IControlPlaneCommand;
 
-public sealed record UserInputResponseCommand(
-    Guid CommandId,
-    Guid RunId,
-    Guid RequestId,
-    string Answer,
-    DateTimeOffset RespondedAt) : IControlPlaneCommand;
-
 public sealed record AuthCodeCommand(
     Guid CommandId,
     Guid RunId,

@@ -20,23 +20,13 @@ export interface ActiveAuthRequest {
   createdAt: string
 }
 
-export interface ActiveUserInputRequest {
-  messageId: string
-  question: string
-  requestId: string
-  options: string[] | null
-  createdAt: string
-}
-
 const {
   taskId,
   messages,
   isSessionActive,
   sendingMessage,
   submittingAuth,
-  submittingInput,
   authRequest,
-  userInputRequest,
   error,
 } = defineProps<{
   taskId: string
@@ -44,27 +34,31 @@ const {
   isSessionActive: boolean
   sendingMessage: boolean
   submittingAuth: boolean
-  submittingInput: boolean
   authRequest: ActiveAuthRequest | null
-  userInputRequest: ActiveUserInputRequest | null
   error: string | null
 }>()
 
 const emit = defineEmits<{
   sendMessage: [content: string]
   submitAuthCode: [payload: { requestId: string; code: string }]
-  submitUserInput: [payload: { requestId: string; answer: string }]
   copied: [ok: boolean]
 }>()
 
 const draft = shallowRef('')
 const authCode = shallowRef('')
-const userAnswer = shallowRef('')
 const messagesBoxRef = useTemplateRef<HTMLDivElement>('messagesBox')
 const forceScrollNext = shallowRef(true)
 
+const VISIBLE_MESSAGE_KINDS = new Set<string>([
+  'userMessage',
+  'agentMessage',
+  'statusChange',
+  'systemEvent',
+  'authRequest',
+])
+
 const visibleMessages = computed(() =>
-  messages.filter((m) => m.kind !== 'log'),
+  messages.filter((m) => VISIBLE_MESSAGE_KINDS.has(m.kind)),
 )
 
 const safeAuthUrl = computed(() =>
@@ -103,7 +97,6 @@ watch(
   () => {
     forceScrollNext.value = true
     authCode.value = ''
-    userAnswer.value = ''
     void scrollToBottomIfNeeded(true)
   },
 )
@@ -120,14 +113,6 @@ watch(
   () => authRequest?.requestId,
   () => {
     authCode.value = ''
-    void scrollToBottomIfNeeded()
-  },
-)
-
-watch(
-  () => userInputRequest?.requestId,
-  () => {
-    userAnswer.value = ''
     void scrollToBottomIfNeeded()
   },
 )
@@ -152,16 +137,8 @@ function handleSubmitAuth() {
   emit('submitAuthCode', { requestId: authRequest.requestId, code })
 }
 
-function handleSubmitInput(explicitAnswer?: string) {
-  if (!userInputRequest) return
-  const answer = (explicitAnswer ?? userAnswer.value).trim()
-  if (!answer || submittingInput) return
-  emit('submitUserInput', { requestId: userInputRequest.requestId, answer })
-}
-
 defineExpose({
   clearDraft: () => { draft.value = '' },
-  clearUserAnswer: () => { userAnswer.value = '' },
 })
 </script>
 
@@ -226,7 +203,7 @@ defineExpose({
           </div>
         </div>
 
-        <!-- Historical AuthRequest / UserInputRequest markers -->
+        <!-- Historical AuthRequest markers -->
         <div
           v-else-if="msg.kind === 'authRequest'"
           class="flex justify-start"
@@ -235,20 +212,6 @@ defineExpose({
             class="max-w-[85%] sm:max-w-[70%] px-3.5 py-2 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-200/90 font-mono break-all"
           >
             Запрос авторизации Antigravity • {{ formatTimeShort(msg.createdAt) }}
-          </div>
-        </div>
-
-        <div
-          v-else-if="msg.kind === 'userInputRequest'"
-          class="flex justify-start"
-        >
-          <div
-            class="max-w-[85%] sm:max-w-[70%] px-3.5 py-2 rounded-xl bg-sky-500/10 border border-sky-500/25 text-xs text-sky-200/90"
-          >
-            Вопрос агента: {{ msg.content }}
-            <span class="text-[10px] font-mono text-sky-300/60 ml-1.5">
-              {{ formatTimeShort(msg.createdAt) }}
-            </span>
           </div>
         </div>
       </template>
@@ -312,57 +275,6 @@ defineExpose({
             class="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-50 text-xs font-medium text-white shrink-0 transition-all cursor-pointer disabled:cursor-not-allowed"
           >
             {{ submittingAuth ? 'Отправка…' : 'Подтвердить' }}
-          </button>
-        </form>
-      </div>
-
-      <!-- Active UserInputRequest card -->
-      <div
-        v-if="userInputRequest"
-        class="p-4 rounded-2xl bg-sky-500/10 border border-sky-500/35 space-y-3 max-w-xl"
-      >
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-xs font-semibold text-sky-200">
-            Агент ждёт ваш ответ
-          </span>
-          <span class="text-[10px] font-mono text-sky-300/70">
-            {{ formatTimeShort(userInputRequest.createdAt) }}
-          </span>
-        </div>
-
-        <p class="text-sm text-slate-200 whitespace-pre-wrap leading-relaxed">
-          {{ userInputRequest.question }}
-        </p>
-
-        <div
-          v-if="userInputRequest.options && userInputRequest.options.length > 0"
-          class="flex flex-wrap gap-2"
-        >
-          <button
-            v-for="(option, index) in userInputRequest.options"
-            :key="`${index}-${option}`"
-            type="button"
-            :disabled="submittingInput"
-            class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-sky-500/30 text-xs text-slate-100 transition-all cursor-pointer disabled:opacity-50"
-            @click="handleSubmitInput(option)"
-          >
-            {{ option }}
-          </button>
-        </div>
-
-        <form class="flex items-center gap-2" @submit.prevent="handleSubmitInput()">
-          <input
-            v-model="userAnswer"
-            type="text"
-            placeholder="Введите ответ…"
-            class="flex-1 px-3 py-2 rounded-xl bg-slate-950/90 border border-slate-700/80 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
-          />
-          <button
-            type="submit"
-            :disabled="!userAnswer.trim() || submittingInput"
-            class="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-xs font-medium text-white shrink-0 transition-all cursor-pointer disabled:cursor-not-allowed"
-          >
-            {{ submittingInput ? 'Отправка…' : 'Ответить' }}
           </button>
         </form>
       </div>

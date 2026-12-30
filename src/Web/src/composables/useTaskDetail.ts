@@ -14,10 +14,7 @@ import {
   type TaskDetails,
   type TaskMessageItem,
 } from '@/types/controlPlane'
-import {
-  parseAuthRequestMetadata,
-  parseUserInputMetadata,
-} from '@/utils/formatters'
+import { parseAuthRequestMetadata } from '@/utils/formatters'
 
 export type ActiveViewTab = 'chat' | 'log'
 
@@ -86,32 +83,6 @@ export function useTaskDetail(
     }
   })
 
-  const latestUserInputRequest = computed(() => {
-    const details = chatDetails.value
-    const run = activeRun.value
-    if (!details || !run || run.status !== 'waitingForInput') return null
-
-    let candidate: TaskMessageItem | null = null
-    for (let i = details.messages.length - 1; i >= 0; i--) {
-      const msg = details.messages[i]
-      if (msg && msg.kind === 'userInputRequest' && msg.runId === run.id) {
-        candidate = msg
-        break
-      }
-    }
-    if (!candidate) return null
-    const meta = parseUserInputMetadata(candidate.metadataJson)
-    if (!meta) return null
-
-    return {
-      messageId: candidate.id,
-      question: candidate.content,
-      requestId: meta.requestId,
-      options: meta.options ?? null,
-      createdAt: candidate.createdAt,
-    }
-  })
-
   function clearPollTimer() {
     if (pollTimer !== undefined) {
       clearTimeout(pollTimer)
@@ -164,13 +135,13 @@ export function useTaskDetail(
       chatDetails.value = result
       error.value = null
 
-      // If run is waiting for auth/input and the request fell out of the 200-message window, retry once with 1000.
+      // If run is waiting for auth and the request fell out of the 200-message window, retry once with 1000.
       const run = getActiveRun(result.runs)
       const needsInteractiveLookup =
         requestedLimit < LOG_MESSAGE_LIMIT &&
         run !== null &&
-        ((run.status === 'waitingForAuth' && !result.messages.some((m) => m.kind === 'authRequest' && m.runId === run.id)) ||
-          (run.status === 'waitingForInput' && !result.messages.some((m) => m.kind === 'userInputRequest' && m.runId === run.id)))
+        run.status === 'waitingForAuth' &&
+        !result.messages.some((m) => m.kind === 'authRequest' && m.runId === run.id)
 
       if (needsInteractiveLookup) {
         void fetchChat(targetTaskId, { silent: true, messageLimit: LOG_MESSAGE_LIMIT })
@@ -285,7 +256,6 @@ export function useTaskDetail(
     latestRun,
     isSessionActive,
     latestAuthRequest,
-    latestUserInputRequest,
     loading: readonly(loading),
     loadingLogs: readonly(loadingLogs),
     error: readonly(error),

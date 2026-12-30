@@ -133,11 +133,4 @@ public sealed class RunnerHarnessEventSink(IRunnerChannelClient channelClient) :
         bool isFinal = false,
         CancellationToken cancellationToken = default) =>
         _channelClient.SendAgentMessageAsync(messageId, content, isFinal, cancellationToken);
-
-    public Task RequestUserInputAsync(
-        Guid requestId,
-        string question,
-        IReadOnlyList<string>? options = null,
-        CancellationToken cancellationToken = default) =>
-        _channelClient.RequestUserInputAsync(requestId, question, options, cancellationToken);
 }

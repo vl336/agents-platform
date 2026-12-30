@@ -127,17 +127,6 @@ export function submitAuthCode(
   })
 }
 
-export function submitUserInput(
-  taskId: string,
-  requestId: string,
-  answer: string,
-): Promise<void> {
-  return requestNoContent(`/api/tasks/${taskId}/user-input`, {
-    method: 'POST',
-    body: JSON.stringify({ requestId, answer }),
-  })
-}
-
 export function stopTaskPod(taskId: string): Promise<void> {
   return requestNoContent(`/api/tasks/${taskId}/pod`, {
     method: 'DELETE',

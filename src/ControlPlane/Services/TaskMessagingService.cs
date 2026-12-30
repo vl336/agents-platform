@@ -29,12 +29,6 @@ public interface ITaskMessagingService
         string code,
         CancellationToken cancellationToken = default);
 
-    Task<bool> SubmitUserInputResponseAsync(
-        Guid taskId,
-        Guid requestId,
-        string answer,
-        CancellationToken cancellationToken = default);
-
     Task<bool> CancelTaskAsync(
         Guid taskId,
         string reason,
@@ -191,33 +185,6 @@ public sealed class TaskMessagingService(
         }
 
         return enqueued;
-    }
-
-    public async Task<bool> SubmitUserInputResponseAsync(
-        Guid taskId,
-        Guid requestId,
-        string answer,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(answer);
-
-        var activeRunId = await unitOfWorkFactory.ExecuteReadOnlyAsync(
-            uow => uow.TaskRuns.GetIdByTaskIdAndStatusAsync(taskId, RunStatus.WaitingForInput, cancellationToken),
-            cancellationToken).ConfigureAwait(false);
-
-        if (!activeRunId.HasValue)
-        {
-            return false;
-        }
-
-        var command = new UserInputResponseCommand(
-            CommandId: Guid.NewGuid(),
-            RunId: activeRunId.Value,
-            RequestId: requestId,
-            Answer: answer,
-            RespondedAt: _timeProvider.GetUtcNow());
-
-        return await connectionRegistry.EnqueueAndSendAsync(activeRunId.Value, command, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<bool> CancelTaskAsync(

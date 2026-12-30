@@ -39,7 +39,7 @@ const showStopButton = computed(
 
 const dotToneClass = computed(() => {
   if (!details) return 'bg-slate-600'
-  if (activeRun?.status === 'waitingForAuth' || activeRun?.status === 'waitingForInput') {
+  if (activeRun?.status === 'waitingForAuth') {
     return 'bg-amber-400'
   }
   if (activeRun) return 'bg-emerald-400'

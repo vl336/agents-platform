@@ -823,7 +823,6 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
             public Task<EventAck> ReportLogAsync(RunLogEvent evt) => Accept(evt);
             public Task<EventAck> ReportAgentMessageAsync(AgentMessageEvent evt) => Accept(evt);
             public Task<EventAck> RequestAuthAsync(AuthRequiredEvent evt) => Accept(evt);
-            public Task<EventAck> RequestUserInputAsync(UserInputRequiredEvent evt) => Accept(evt);
 
             public Task<EventAck> ReportCompletedAsync(RunCompletedEvent evt)
             {
@@ -854,9 +853,8 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
                 (RunStatus.Starting, RunStatus.VerifyingProxy or RunStatus.Failed or RunStatus.Cancelled or RunStatus.TimedOut) => true,
                 (RunStatus.VerifyingProxy, RunStatus.PreparingWorkspace or RunStatus.Cancelling or RunStatus.Failed or RunStatus.TimedOut) => true,
                 (RunStatus.PreparingWorkspace, RunStatus.Running or RunStatus.Cancelling or RunStatus.Failed or RunStatus.TimedOut) => true,
-                (RunStatus.Running, RunStatus.WaitingForAuth or RunStatus.WaitingForInput or RunStatus.Cancelling or RunStatus.Completed or RunStatus.Failed or RunStatus.TimedOut) => true,
+                (RunStatus.Running, RunStatus.WaitingForAuth or RunStatus.Cancelling or RunStatus.Completed or RunStatus.Failed or RunStatus.TimedOut) => true,
                 (RunStatus.WaitingForAuth, RunStatus.Running or RunStatus.Cancelling or RunStatus.Failed or RunStatus.TimedOut) => true,
-                (RunStatus.WaitingForInput, RunStatus.Running or RunStatus.Cancelling or RunStatus.Failed or RunStatus.TimedOut) => true,
                 (RunStatus.Cancelling, RunStatus.Cancelled or RunStatus.Failed or RunStatus.TimedOut) => true,
                 _ => false
             };

@@ -299,9 +299,6 @@ public sealed class RunnerConnectionRegistry(
                 case UserMessageCommand msg:
                     await client.ReceiveUserMessageAsync(msg).ConfigureAwait(false);
                     break;
-                case UserInputResponseCommand resp:
-                    await client.ReceiveUserInputResponseAsync(resp).ConfigureAwait(false);
-                    break;
                 case AuthCodeCommand auth:
                     // Never log auth.Code.
                     await client.ReceiveAuthCodeAsync(auth).ConfigureAwait(false);

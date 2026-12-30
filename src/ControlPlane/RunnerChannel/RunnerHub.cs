@@ -73,9 +73,6 @@ public sealed class RunnerHub(
     public Task<EventAck> RequestAuthAsync(AuthRequiredEvent evt) =>
         HandleEventAsync(evt);
 
-    public Task<EventAck> RequestUserInputAsync(UserInputRequiredEvent evt) =>
-        HandleEventAsync(evt);
-
     public Task<EventAck> ReportCompletedAsync(RunCompletedEvent evt) =>
         HandleEventAsync(evt);
 

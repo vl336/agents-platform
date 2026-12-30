@@ -7,6 +7,7 @@ public enum TaskMessageKind
     Log = 2,
     StatusChange = 3,
     AuthRequest = 4,
+    [Obsolete("Unused; retained only for reading legacy database rows.")]
     UserInputRequest = 5,
     SystemEvent = 6
 }

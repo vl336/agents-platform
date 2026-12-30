@@ -5,7 +5,6 @@ import {
   sendTaskMessage,
   stopTaskPod,
   submitAuthCode,
-  submitUserInput,
 } from '@/api/controlPlaneApi'
 import type {
   CreateTaskPayload,
@@ -19,7 +18,6 @@ export function useTaskActions() {
   const creating = shallowRef(false)
   const sendingMessage = shallowRef(false)
   const submittingAuth = shallowRef(false)
-  const submittingInput = shallowRef(false)
   const stoppingPod = shallowRef(false)
 
   async function create(
@@ -85,32 +83,6 @@ export function useTaskActions() {
     }
   }
 
-  async function sendUserInput(
-    taskId: string,
-    requestId: string,
-    answer: string,
-  ): Promise<{ outcome: SubmitOutcome; error: string | null }> {
-    submittingInput.value = true
-    try {
-      await submitUserInput(taskId, requestId, answer)
-      return { outcome: 'ok', error: null }
-    } catch (cause) {
-      if (cause instanceof ApiError && cause.status === 409) {
-        return {
-          outcome: 'stale',
-          error: 'Запрос ввода уже неактуален, состояние обновлено.',
-        }
-      }
-      return {
-        outcome: 'error',
-        error:
-          cause instanceof Error ? cause.message : 'Не удалось отправить ответ.',
-      }
-    } finally {
-      submittingInput.value = false
-    }
-  }
-
   async function stopPod(
     taskId: string,
   ): Promise<{ outcome: SubmitOutcome; error: string | null }> {
@@ -139,12 +111,10 @@ export function useTaskActions() {
     creating: readonly(creating),
     sendingMessage: readonly(sendingMessage),
     submittingAuth: readonly(submittingAuth),
-    submittingInput: readonly(submittingInput),
     stoppingPod: readonly(stoppingPod),
     create,
     sendMessage,
     sendAuthCode,
-    sendUserInput,
     stopPod,
   }
 }
