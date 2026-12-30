@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using ControlPlane.Data;
 using ControlPlane.Data.Entities;
+using ControlPlane.Data.UnitOfWork;
 using ControlPlane.Orchestration;
 using ControlPlane.Services;
 using Microsoft.EntityFrameworkCore;
@@ -98,7 +99,7 @@ public static class TaskEndpoints
 
     private static async Task<IResult> CreateTaskAsync(
         CreateTaskRequest request,
-        IDbContextFactory<ControlPlaneDbContext> dbFactory,
+        IControlPlaneUnitOfWork uow,
         IHostEnvironment environment,
         IConfiguration configuration,
         CancellationToken ct)
@@ -158,11 +159,7 @@ public static class TaskEndpoints
             ? ControlPlaneDatabaseMigrator.DefaultProxyProfileName
             : request.ProxyProfile.Trim();
 
-        await using var db = await dbFactory.CreateDbContextAsync(ct);
-
-        var profile = await db.ProxyProfiles
-            .AsNoTracking()
-            .FirstOrDefaultAsync(p => p.Name == proxyProfileName, ct);
+        var profile = await uow.ProxyProfiles.GetByNameReadOnlyAsync(proxyProfileName, ct);
         if (profile is null)
         {
             return Results.BadRequest(new { error = $"ProxyProfile '{proxyProfileName}' does not exist." });
@@ -191,8 +188,8 @@ public static class TaskEndpoints
             UpdatedAt = now
         };
 
-        db.AgentTasks.Add(task);
-        db.TaskMessages.Add(new TaskMessage
+        uow.AgentTasks.Add(task);
+        uow.TaskMessages.Add(new TaskMessage
         {
             Id = Guid.NewGuid(),
             TaskId = task.Id,
@@ -203,7 +200,7 @@ public static class TaskEndpoints
 
         try
         {
-            await db.SaveChangesAsync(ct);
+            await uow.SaveChangesAsync(ct);
         }
         catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation })
         {
@@ -225,39 +222,18 @@ public static class TaskEndpoints
     }
 
     private static async Task<IResult> ListTasksAsync(
-        IDbContextFactory<ControlPlaneDbContext> dbFactory,
+        IControlPlaneUnitOfWork uow,
         int take = 50,
         CancellationToken ct = default)
     {
         var boundedTake = Math.Clamp(take, 1, 200);
-        await using var db = await dbFactory.CreateDbContextAsync(ct);
-
-        var items = await db.AgentTasks
-            .AsNoTracking()
-            .OrderByDescending(t => t.CreatedAt)
-            .ThenBy(t => t.Id)
-            .Take(boundedTake)
-            .Select(t => new
-            {
-                t.Id,
-                t.Title,
-                t.Status,
-                t.RepositoryUrl,
-                t.BranchName,
-                t.ProxyProfile,
-                t.HarnessType,
-                t.PvcName,
-                t.CreatedAt,
-                t.UpdatedAt
-            })
-            .ToListAsync(ct);
-
+        var items = await uow.AgentTasks.GetRecentSummariesAsync(boundedTake, ct);
         return Results.Ok(items);
     }
 
     private static async Task<IResult> GetTaskDetailsAsync(
         Guid taskId,
-        IDbContextFactory<ControlPlaneDbContext> dbFactory,
+        IControlPlaneUnitOfWork uow,
         int messageLimit = 200,
         int runLimit = 50,
         bool includeLogs = true,
@@ -266,70 +242,46 @@ public static class TaskEndpoints
         var boundedMessageLimit = Math.Clamp(messageLimit, 1, 1000);
         var boundedRunLimit = Math.Clamp(runLimit, 1, 200);
 
-        await using var db = await dbFactory.CreateDbContextAsync(ct);
-
-        var task = await db.AgentTasks
-            .AsNoTracking()
-            .FirstOrDefaultAsync(t => t.Id == taskId, ct);
-
+        var task = await uow.AgentTasks.GetByIdReadOnlyAsync(taskId, ct);
         if (task is null)
         {
             return Results.NotFound(new { error = $"Task '{taskId}' not found." });
         }
 
-        var runs = await db.TaskRuns
-            .AsNoTracking()
-            .Where(r => r.TaskId == taskId)
-            .OrderByDescending(r => r.StartedAt)
-            .Take(boundedRunLimit)
-            .Select(r => new
-            {
-                r.Id,
-                r.PodName,
-                r.PvcName,
-                r.ProxyProfile,
-                r.HarnessType,
-                r.Status,
-                r.Outcome,
-                r.LastSequence,
-                r.Summary,
-                r.ErrorCode,
-                r.ErrorMessage,
-                r.StartedAt,
-                r.CompletedAt,
-                r.LastHeartbeatAt
-            })
-            .ToListAsync(ct);
-
-        runs.Reverse();
-
-        var messageQuery = db.TaskMessages
-            .AsNoTracking()
-            .Where(m => m.TaskId == taskId);
-
-        if (!includeLogs)
+        var runEntities = await uow.TaskRuns.GetRecentByTaskIdAsync(taskId, boundedRunLimit, ct);
+        var runs = runEntities.Select(r => new
         {
-            messageQuery = messageQuery.Where(m => m.Kind != TaskMessageKind.Log);
-        }
+            r.Id,
+            r.PodName,
+            r.PvcName,
+            r.ProxyProfile,
+            r.HarnessType,
+            r.Status,
+            r.Outcome,
+            r.LastSequence,
+            r.Summary,
+            r.ErrorCode,
+            r.ErrorMessage,
+            r.StartedAt,
+            r.CompletedAt,
+            r.LastHeartbeatAt
+        }).ToList();
 
-        var messages = await messageQuery
-            .OrderByDescending(m => m.CreatedAt)
-            .ThenByDescending(m => m.Sequence)
-            .ThenByDescending(m => m.Id)
-            .Take(boundedMessageLimit)
-            .Select(m => new
-            {
-                m.Id,
-                m.RunId,
-                m.Kind,
-                m.Sequence,
-                m.Content,
-                m.MetadataJson,
-                m.CreatedAt
-            })
-            .ToListAsync(ct);
-
-        messages.Reverse();
+        var messageEntities = await uow.TaskMessages.GetRecentByTaskIdAsync(
+            taskId,
+            boundedMessageLimit,
+            includeLogs,
+            ct);
+        var messages = messageEntities.Select(m => new
+        {
+            m.Id,
+            m.RunId,
+            m.Kind,
+            m.Sequence,
+            m.Content,
+            m.MetadataJson,
+            m.CreatedAt
+        }).ToList();
 
         return Results.Ok(new
         {
@@ -429,21 +381,17 @@ public static class TaskEndpoints
     }
 
     private static async Task<IResult> ListProxyProfilesAsync(
-        IDbContextFactory<ControlPlaneDbContext> dbFactory,
+        IControlPlaneUnitOfWork uow,
         CancellationToken ct)
     {
-        await using var db = await dbFactory.CreateDbContextAsync(ct);
-        var items = await db.ProxyProfiles
-            .AsNoTracking()
-            .OrderBy(p => p.Name)
-            .ToListAsync(ct);
+        var items = await uow.ProxyProfiles.GetAllAsync(ct);
         return Results.Ok(items);
     }
 
     private static async Task<IResult> UpsertProxyProfileAsync(
         string name,
         UpsertProxyProfileRequest request,
-        IDbContextFactory<ControlPlaneDbContext> dbFactory,
+        IControlPlaneUnitOfWork uow,
         CancellationToken ct)
     {
         var trimmedName = name?.Trim() ?? string.Empty;
@@ -482,8 +430,7 @@ public static class TaskEndpoints
 
         var now = DateTimeOffset.UtcNow;
 
-        await using var db = await dbFactory.CreateDbContextAsync(ct);
-        var existing = await db.ProxyProfiles.FirstOrDefaultAsync(p => p.Name == trimmedName, ct);
+        var existing = await uow.ProxyProfiles.GetByNameAsync(trimmedName, ct);
         if (existing is null)
         {
             existing = new ProxyProfileEntity
@@ -497,7 +444,7 @@ public static class TaskEndpoints
                 CreatedAt = now,
                 UpdatedAt = now
             };
-            db.ProxyProfiles.Add(existing);
+            uow.ProxyProfiles.Add(existing);
         }
         else
         {
@@ -511,7 +458,7 @@ public static class TaskEndpoints
 
         try
         {
-            await db.SaveChangesAsync(ct);
+            await uow.SaveChangesAsync(ct);
         }
         catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {

@@ -1,8 +1,7 @@
 using System.Collections.Concurrent;
-using ControlPlane.Data;
 using ControlPlane.Data.Entities;
+using ControlPlane.Data.UnitOfWork;
 using ControlPlane.RunnerChannel;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -20,22 +19,19 @@ public sealed record ReconcileSummary(
 /// leave tasks stuck in <see cref="AgentTaskStatus.Running"/> or <see cref="AgentTaskStatus.WaitingForUser"/>.
 /// </summary>
 public sealed class SandboxReconciler(
-    IDbContextFactory<ControlPlaneDbContext> dbContextFactory,
+    IUnitOfWorkFactory<IControlPlaneUnitOfWork> unitOfWorkFactory,
     ISandboxOrchestrator orchestrator,
     IOptions<SandboxOrchestrationOptions> optionsAccessor,
     ILogger<SandboxReconciler> logger,
     TimeProvider? timeProvider = null,
     RunnerConnectionRegistry? connectionRegistry = null)
 {
-    private static readonly RunStatus[] TerminalStatuses =
-        [RunStatus.Completed, RunStatus.Failed, RunStatus.Cancelled, RunStatus.TimedOut];
-
     private static readonly HashSet<string> FatalWaitingReasons = new(
         ["InvalidImageName", "CreateContainerConfigError", "ErrImageNeverPull"],
         StringComparer.OrdinalIgnoreCase);
 
-    private readonly IDbContextFactory<ControlPlaneDbContext> _dbContextFactory =
-        dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
+    private readonly IUnitOfWorkFactory<IControlPlaneUnitOfWork> _unitOfWorkFactory =
+        unitOfWorkFactory ?? throw new ArgumentNullException(nameof(unitOfWorkFactory));
     private readonly ISandboxOrchestrator _orchestrator =
         orchestrator ?? throw new ArgumentNullException(nameof(orchestrator));
     private readonly SandboxOrchestrationOptions _options =
@@ -52,15 +48,9 @@ public sealed class SandboxReconciler(
 
         // Read active runs BEFORE listing pods so a newly created pod + run committed concurrently
         // is never falsely flagged as POD_MISSING.
-        List<TaskRun> activeRuns;
-        await using (var readDb = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false))
-        {
-            activeRuns = await readDb.TaskRuns
-                .AsNoTracking()
-                .Where(r => !TerminalStatuses.Contains(r.Status))
-                .ToListAsync(cancellationToken)
-                .ConfigureAwait(false);
-        }
+        var activeRuns = await _unitOfWorkFactory.ExecuteReadOnlyAsync(
+            uow => uow.TaskRuns.GetAllActiveAsync(cancellationToken),
+            cancellationToken).ConfigureAwait(false);
 
         var pods = await _orchestrator.ListManagedPodsAsync(cancellationToken).ConfigureAwait(false);
         var podsByRunId = pods
@@ -151,58 +141,40 @@ public sealed class SandboxReconciler(
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
-        await using var probeDb = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        var strategy = probeDb.Database.CreateExecutionStrategy();
-
-        return await strategy.ExecuteAsync(
-            async ct =>
+        return await _unitOfWorkFactory.ExecuteAsync(
+            async uow =>
             {
-                await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-                await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
-                try
+                // Guard with !TerminalStatuses so a concurrent SignalR completion is never overwritten.
+                var affected = await uow.TaskRuns
+                    .TryMarkTerminalIfActiveAsync(
+                        run.Id,
+                        action.TargetStatus,
+                        action.Outcome,
+                        action.ErrorCode,
+                        action.ErrorMessage,
+                        now,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (affected == 0)
                 {
-                    // Guard with !TerminalStatuses so a concurrent SignalR completion is never overwritten.
-                    var affected = await db.TaskRuns
-                        .Where(r => r.Id == run.Id && !TerminalStatuses.Contains(r.Status))
-                        .ExecuteUpdateAsync(
-                            setters => setters
-                                .SetProperty(r => r.Status, action.TargetStatus)
-                                .SetProperty(r => r.Outcome, action.Outcome)
-                                .SetProperty(r => r.ErrorCode, action.ErrorCode)
-                                .SetProperty(r => r.ErrorMessage, action.ErrorMessage)
-                                .SetProperty(r => r.Summary, action.ErrorMessage)
-                                .SetProperty(r => r.CompletedAt, now),
-                            ct)
-                        .ConfigureAwait(false);
-
-                    if (affected == 0)
-                    {
-                        await tx.RollbackAsync(ct).ConfigureAwait(false);
-                        return false;
-                    }
-
-                    var targetTaskStatus = action.TargetStatus == RunStatus.Cancelled
-                        ? AgentTaskStatus.Cancelled
-                        : AgentTaskStatus.Failed;
-
-                    await db.AgentTasks
-                        .Where(t => t.Id == run.TaskId &&
-                                    (t.Status == AgentTaskStatus.Running || t.Status == AgentTaskStatus.WaitingForUser))
-                        .ExecuteUpdateAsync(
-                            setters => setters
-                                .SetProperty(t => t.Status, targetTaskStatus)
-                                .SetProperty(t => t.UpdatedAt, now),
-                            ct)
-                        .ConfigureAwait(false);
-
-                    await tx.CommitAsync(ct).ConfigureAwait(false);
-                    return true;
+                    return false;
                 }
-                catch
-                {
-                    try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
-                    throw;
-                }
+
+                var targetTaskStatus = action.TargetStatus == RunStatus.Cancelled
+                    ? AgentTaskStatus.Cancelled
+                    : AgentTaskStatus.Failed;
+
+                await uow.AgentTasks
+                    .UpdateStatusIfInAsync(
+                        run.TaskId,
+                        [AgentTaskStatus.Running, AgentTaskStatus.WaitingForUser],
+                        targetTaskStatus,
+                        now,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+
+                return true;
             },
             cancellationToken).ConfigureAwait(false);
     }

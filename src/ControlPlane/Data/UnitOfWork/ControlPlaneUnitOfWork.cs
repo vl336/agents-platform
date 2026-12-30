@@ -39,4 +39,15 @@ internal sealed class ControlPlaneUnitOfWork(ControlPlaneDbContext dbContext)
 
     public Task<int> SaveChangesAsync(CancellationToken cancellationToken = default) =>
         dbContext.SaveChangesAsync(cancellationToken);
+
+    public Task<bool> TryAcquireAdvisoryTransactionLockAsync(
+        string lockKey,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(lockKey);
+
+        return dbContext.Database
+            .SqlQuery<bool>($"SELECT pg_try_advisory_xact_lock(hashtextextended({lockKey}, 0)) AS \"Value\"")
+            .SingleAsync(cancellationToken);
+    }
 }

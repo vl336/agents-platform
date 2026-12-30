@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using ControlPlane.Data;
 using ControlPlane.Data.Entities;
+using ControlPlane.Data.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
@@ -66,7 +67,7 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
             await seedDb.SaveChangesAsync();
         }
 
-        var queue = new PostgresTaskQueueService(factory);
+        var queue = new PostgresTaskQueueService(new ControlPlaneUnitOfWorkFactory(factory));
         var claimed = new ConcurrentBag<ClaimedTaskRun>();
         var startGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -147,7 +148,7 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
             await seedDb.SaveChangesAsync();
         }
 
-        var queue = new PostgresTaskQueueService(factory);
+        var queue = new PostgresTaskQueueService(new ControlPlaneUnitOfWorkFactory(factory));
         var claimed = new ConcurrentBag<ClaimedTaskRun>();
         var startGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -219,7 +220,7 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
             await seedDb.SaveChangesAsync();
         }
 
-        var queue = new PostgresTaskQueueService(factory);
+        var queue = new PostgresTaskQueueService(new ControlPlaneUnitOfWorkFactory(factory));
         Assert.Null(await queue.TryClaimNextTaskAsync("worker-1"));
     }
 
@@ -268,7 +269,7 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
             await seedDb.SaveChangesAsync();
         }
 
-        var queue = new PostgresTaskQueueService(factory);
+        var queue = new PostgresTaskQueueService(new ControlPlaneUnitOfWorkFactory(factory));
         var first = await queue.TryClaimNextTaskAsync("worker-1");
         var second = await queue.TryClaimNextTaskAsync("worker-2");
 
@@ -307,7 +308,7 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
             await seedDb.SaveChangesAsync();
         }
 
-        var queue = new PostgresTaskQueueService(factory);
+        var queue = new PostgresTaskQueueService(new ControlPlaneUnitOfWorkFactory(factory));
         var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(i => queue.TryClaimNextTaskAsync($"w-{i}")));
         var claimed = results.Where(r => r is not null).ToArray();
 

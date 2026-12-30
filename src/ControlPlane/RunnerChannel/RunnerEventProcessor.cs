@@ -1,11 +1,9 @@
 using System.Text;
 using System.Text.Json;
-using ControlPlane.Data;
 using ControlPlane.Data.Entities;
+using ControlPlane.Data.UnitOfWork;
 using ControlPlane.Orchestration;
-using ControlPlane.Services;
 using Microsoft.AspNetCore.SignalR;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Shared.Protocol;
 
@@ -17,7 +15,7 @@ namespace ControlPlane.RunnerChannel;
 /// state machine, PostgreSQL persistence, StartTaskCommand dispatch, and post-completion cleanup).
 /// </summary>
 public sealed class RunnerEventProcessor(
-    IDbContextFactory<ControlPlaneDbContext> dbContextFactory,
+    IUnitOfWorkFactory<IControlPlaneUnitOfWork> unitOfWorkFactory,
     RunnerConnectionRegistry connectionRegistry,
     ISandboxOrchestrator sandboxOrchestrator,
     ILogger<RunnerEventProcessor> logger,
@@ -81,139 +79,115 @@ public sealed class RunnerEventProcessor(
                 $"RunLogEvent.Text exceeds MaxLogChunkBytes ({ProtocolConstants.MaxLogChunkBytes} bytes).");
         }
 
-        await using var probeDb = await dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        var strategy = probeDb.Database.CreateExecutionStrategy();
-
         StartTaskCommand? startTaskToSend = null;
         string? podNameToCleanup = null;
         var markTerminal = false;
 
-        var ack = await strategy.ExecuteAsync(
-            async ct =>
+        var ack = await unitOfWorkFactory.ExecuteAsync(
+            async uow =>
             {
                 startTaskToSend = null;
                 podNameToCleanup = null;
                 markTerminal = false;
 
-                await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-                await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
-                try
+                // Consistent lock order across the entire codebase: AgentTasks FOR UPDATE -> TaskRuns FOR UPDATE.
+                var task = await uow.AgentTasks
+                    .GetByIdForUpdateAsync(claims.TaskId, cancellationToken)
+                    .ConfigureAwait(false);
+
+                var run = await uow.TaskRuns
+                    .GetByIdForUpdateAsync(claims.RunId, cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (run is null || run.TaskId != claims.TaskId)
                 {
-                    // Consistent lock order across the entire codebase: AgentTasks FOR UPDATE -> TaskRuns FOR UPDATE.
-                    var task = await db.AgentTasks
-                        .FromSqlInterpolated($"SELECT * FROM \"AgentTasks\" WHERE \"Id\" = {claims.TaskId} FOR UPDATE")
-                        .FirstOrDefaultAsync(ct)
-                        .ConfigureAwait(false);
-
-                    var run = await db.TaskRuns
-                        .FromSqlInterpolated($"SELECT * FROM \"TaskRuns\" WHERE \"Id\" = {claims.RunId} FOR UPDATE")
-                        .FirstOrDefaultAsync(ct)
-                        .ConfigureAwait(false);
-
-                    if (run is null || run.TaskId != claims.TaskId)
-                    {
-                        await TryRollbackAsync(tx).ConfigureAwait(false);
-                        return new EventAck(evt.EventId, evt.Sequence, Accepted: false, Duplicate: false, LastCommittedSequence: 0, EventRejectCode.Unauthorized, "Run not found or token tid mismatch.");
-                    }
-
-                    var now = _timeProvider.GetUtcNow();
-
-                    // 1. Idempotency check by (RunId, EventId) — valid even after run reaches a terminal status.
-                    var isDuplicate = await db.TaskMessages
-                        .AnyAsync(m => m.RunId == claims.RunId && m.EventId == evt.EventId, ct)
-                        .ConfigureAwait(false);
-                    if (isDuplicate)
-                    {
-                        // If a duplicate PodReadyEvent arrives while still in Starting and StartTaskCommand
-                        // was not issued (e.g. lost before send or after ControlPlane restart), re-issue it.
-                        if (evt is PodReadyEvent &&
-                            run.Status == RunStatus.Starting &&
-                            task is not null &&
-                            !connectionRegistry.HasSentStartTask(run.Id))
-                        {
-                            startTaskToSend = await BuildStartTaskCommandAsync(db, run, task, now, ct).ConfigureAwait(false);
-                        }
-
-                        await TryRollbackAsync(tx).ConfigureAwait(false);
-                        return new EventAck(evt.EventId, evt.Sequence, Accepted: true, Duplicate: true, LastCommittedSequence: run.LastSequence);
-                    }
-
-                    // 2. Reject new events on terminal runs.
-                    if (run.Status.IsTerminal())
-                    {
-                        await TryRollbackAsync(tx).ConfigureAwait(false);
-                        return new EventAck(
-                            evt.EventId,
-                            evt.Sequence,
-                            Accepted: false,
-                            Duplicate: false,
-                            LastCommittedSequence: run.LastSequence,
-                            EventRejectCode.RunAlreadyTerminal,
-                            $"Run is already in terminal status '{run.Status}'.");
-                    }
-
-                    // 3. Strict monotonic sequence check.
-                    if (evt.Sequence <= run.LastSequence)
-                    {
-                        await TryRollbackAsync(tx).ConfigureAwait(false);
-                        return new EventAck(
-                            evt.EventId,
-                            evt.Sequence,
-                            Accepted: false,
-                            Duplicate: false,
-                            LastCommittedSequence: run.LastSequence,
-                            EventRejectCode.SequenceConflict,
-                            $"Sequence {evt.Sequence} conflicts with LastCommittedSequence {run.LastSequence}.");
-                    }
-
-                    if (evt.Sequence > run.LastSequence + 1)
-                    {
-                        await TryRollbackAsync(tx).ConfigureAwait(false);
-                        return new EventAck(
-                            evt.EventId,
-                            evt.Sequence,
-                            Accepted: false,
-                            Duplicate: false,
-                            LastCommittedSequence: run.LastSequence,
-                            EventRejectCode.SequenceGap,
-                            $"Expected sequence {run.LastSequence + 1}, got {evt.Sequence}.");
-                    }
-
-                    var reject = ApplyEventToEntities(run, task, evt, now, out var message);
-                    if (reject is not null)
-                    {
-                        await TryRollbackAsync(tx).ConfigureAwait(false);
-                        return reject;
-                    }
-
-                    run.LastSequence = evt.Sequence;
-                    run.LastHeartbeatAt = now;
-                    if (message is not null)
-                    {
-                        db.TaskMessages.Add(message);
-                    }
-
-                    if (evt is PodReadyEvent && task is not null && !connectionRegistry.HasSentStartTask(run.Id))
-                    {
-                        startTaskToSend = await BuildStartTaskCommandAsync(db, run, task, now, ct).ConfigureAwait(false);
-                    }
-
-                    if (evt is RunCompletedEvent)
-                    {
-                        markTerminal = true;
-                        podNameToCleanup = run.PodName;
-                    }
-
-                    await db.SaveChangesAsync(ct).ConfigureAwait(false);
-                    await tx.CommitAsync(ct).ConfigureAwait(false);
-
-                    return new EventAck(evt.EventId, evt.Sequence, Accepted: true, Duplicate: false, LastCommittedSequence: run.LastSequence);
+                    return new EventAck(evt.EventId, evt.Sequence, Accepted: false, Duplicate: false, LastCommittedSequence: 0, EventRejectCode.Unauthorized, "Run not found or token tid mismatch.");
                 }
-                catch
+
+                var now = _timeProvider.GetUtcNow();
+
+                // 1. Idempotency check by (RunId, EventId) — valid even after run reaches a terminal status.
+                var isDuplicate = await uow.TaskMessages
+                    .ExistsByRunAndEventIdAsync(claims.RunId, evt.EventId, cancellationToken)
+                    .ConfigureAwait(false);
+                if (isDuplicate)
                 {
-                    await TryRollbackAsync(tx).ConfigureAwait(false);
-                    throw;
+                    // If a duplicate PodReadyEvent arrives while still in Starting and StartTaskCommand
+                    // was not issued (e.g. lost before send or after ControlPlane restart), re-issue it.
+                    if (evt is PodReadyEvent &&
+                        run.Status == RunStatus.Starting &&
+                        task is not null &&
+                        !connectionRegistry.HasSentStartTask(run.Id))
+                    {
+                        startTaskToSend = await BuildStartTaskCommandAsync(uow, run, task, now, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    return new EventAck(evt.EventId, evt.Sequence, Accepted: true, Duplicate: true, LastCommittedSequence: run.LastSequence);
                 }
+
+                // 2. Reject new events on terminal runs.
+                if (run.Status.IsTerminal())
+                {
+                    return new EventAck(
+                        evt.EventId,
+                        evt.Sequence,
+                        Accepted: false,
+                        Duplicate: false,
+                        LastCommittedSequence: run.LastSequence,
+                        EventRejectCode.RunAlreadyTerminal,
+                        $"Run is already in terminal status '{run.Status}'.");
+                }
+
+                // 3. Strict monotonic sequence check.
+                if (evt.Sequence <= run.LastSequence)
+                {
+                    return new EventAck(
+                        evt.EventId,
+                        evt.Sequence,
+                        Accepted: false,
+                        Duplicate: false,
+                        LastCommittedSequence: run.LastSequence,
+                        EventRejectCode.SequenceConflict,
+                        $"Sequence {evt.Sequence} conflicts with LastCommittedSequence {run.LastSequence}.");
+                }
+
+                if (evt.Sequence > run.LastSequence + 1)
+                {
+                    return new EventAck(
+                        evt.EventId,
+                        evt.Sequence,
+                        Accepted: false,
+                        Duplicate: false,
+                        LastCommittedSequence: run.LastSequence,
+                        EventRejectCode.SequenceGap,
+                        $"Expected sequence {run.LastSequence + 1}, got {evt.Sequence}.");
+                }
+
+                var reject = ApplyEventToEntities(run, task, evt, now, out var message);
+                if (reject is not null)
+                {
+                    return reject;
+                }
+
+                run.LastSequence = evt.Sequence;
+                run.LastHeartbeatAt = now;
+                if (message is not null)
+                {
+                    uow.TaskMessages.Add(message);
+                }
+
+                if (evt is PodReadyEvent && task is not null && !connectionRegistry.HasSentStartTask(run.Id))
+                {
+                    startTaskToSend = await BuildStartTaskCommandAsync(uow, run, task, now, cancellationToken).ConfigureAwait(false);
+                }
+
+                if (evt is RunCompletedEvent)
+                {
+                    markTerminal = true;
+                    podNameToCleanup = run.PodName;
+                }
+
+                return new EventAck(evt.EventId, evt.Sequence, Accepted: true, Duplicate: false, LastCommittedSequence: run.LastSequence);
             },
             cancellationToken).ConfigureAwait(false);
 
@@ -264,29 +238,23 @@ public sealed class RunnerEventProcessor(
         }
 
         var now = _timeProvider.GetUtcNow();
-        long lastCommittedSequence = 0;
-        var isCancellingInDb = false;
 
-        await using var probeDb = await dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        var strategy = probeDb.Database.CreateExecutionStrategy();
-
-        await strategy.ExecuteAsync(
-            async ct =>
+        var (lastCommittedSequence, isCancellingInDb) = await unitOfWorkFactory.ExecuteAsync(
+            async uow =>
             {
-                isCancellingInDb = false;
-
-                await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-                var run = await db.TaskRuns.FirstOrDefaultAsync(r => r.Id == claims.RunId, ct).ConfigureAwait(false);
-                if (run is not null)
+                var run = await uow.TaskRuns.GetByIdAsync(claims.RunId, cancellationToken).ConfigureAwait(false);
+                if (run is null)
                 {
-                    lastCommittedSequence = run.LastSequence;
-                    isCancellingInDb = run.Status == RunStatus.Cancelling;
-                    if (!run.Status.IsTerminal())
-                    {
-                        run.LastHeartbeatAt = now;
-                        await db.SaveChangesAsync(ct).ConfigureAwait(false);
-                    }
+                    return (0L, false);
                 }
+
+                var cancelling = run.Status == RunStatus.Cancelling;
+                if (!run.Status.IsTerminal())
+                {
+                    run.LastHeartbeatAt = now;
+                }
+
+                return (run.LastSequence, cancelling);
             },
             cancellationToken).ConfigureAwait(false);
 
@@ -299,15 +267,14 @@ public sealed class RunnerEventProcessor(
     }
 
     private static async Task<StartTaskCommand> BuildStartTaskCommandAsync(
-        ControlPlaneDbContext db,
+        IControlPlaneUnitOfWork uow,
         TaskRun run,
         AgentTask task,
         DateTimeOffset now,
         CancellationToken ct)
     {
-        var proxyProfile = await db.ProxyProfiles
-            .AsNoTracking()
-            .FirstOrDefaultAsync(p => p.Name == run.ProxyProfile, ct)
+        var proxyProfile = await uow.ProxyProfiles
+            .GetByNameReadOnlyAsync(run.ProxyProfile, ct)
             .ConfigureAwait(false);
 
         IReadOnlyDictionary<string, string>? options = null;
@@ -552,10 +519,5 @@ public sealed class RunnerEventProcessor(
         var opts = new JsonSerializerOptions();
         ProtocolJson.Configure(opts);
         return opts;
-    }
-
-    private static async Task TryRollbackAsync(Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction tx)
-    {
-        try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
     }
 }
