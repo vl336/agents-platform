@@ -9,7 +9,6 @@ public sealed record AgentTaskSummary(
     AgentTaskStatus Status,
     string RepositoryUrl,
     string BranchName,
-    string ProxyProfile,
     HarnessType HarnessType,
     string? PvcName,
     DateTimeOffset CreatedAt,

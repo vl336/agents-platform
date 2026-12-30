@@ -41,7 +41,6 @@ export interface TaskListItem {
   status: AgentTaskStatus
   repositoryUrl: string
   branchName: string
-  proxyProfile: string
   harnessType: HarnessType
   pvcName: string | null
   createdAt: string
@@ -52,7 +51,6 @@ export interface TaskRunItem {
   id: string
   podName: string | null
   pvcName: string | null
-  proxyProfile: string
   harnessType: HarnessType
   status: RunStatus
   outcome: RunOutcome | null
@@ -82,7 +80,6 @@ export interface TaskDetails {
   status: AgentTaskStatus
   repositoryUrl: string
   branchName: string
-  proxyProfile: string
   harnessType: HarnessType
   pvcName: string | null
   createdAt: string
@@ -96,7 +93,6 @@ export interface CreateTaskPayload {
   prompt: string
   repositoryUrl: string
   branchName: string
-  proxyProfile?: string
   harnessType: HarnessType
   options?: Record<string, string>
 }
@@ -107,7 +103,6 @@ export interface CreateTaskResponse {
   status: AgentTaskStatus
   repositoryUrl: string
   branchName: string
-  proxyProfile: string
   harnessType: HarnessType
   pvcName: string | null
   createdAt: string
@@ -118,17 +113,6 @@ export interface SendUserMessageResult {
   deliveredLive: boolean
   requeuedForNewPod: boolean
   activeRunId: string | null
-}
-
-export interface ProxyProfileItem {
-  name: string
-  proxyPort: number
-  expectedExitIp: string | null
-  expectedExitCidr: string | null
-  isEnabled: boolean
-  description: string | null
-  createdAt: string
-  updatedAt: string
 }
 
 export interface AuthRequestMetadata {

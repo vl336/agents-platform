@@ -1,4 +1,3 @@
-using ControlPlane.Data.Entities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -6,7 +5,7 @@ namespace ControlPlane.Data;
 
 /// <summary>
 /// Applies EF Core migrations safely across concurrent replicas/initContainers using
-/// a PostgreSQL session advisory lock, and seeds the default sing-box proxy profile.
+/// a PostgreSQL session advisory lock.
 /// </summary>
 public sealed class ControlPlaneDatabaseMigrator(
     IDbContextFactory<ControlPlaneDbContext> dbContextFactory,
@@ -14,15 +13,13 @@ public sealed class ControlPlaneDatabaseMigrator(
 {
     // Stable arbitrary 64-bit key for PostgreSQL advisory lock during schema migrations.
     private const long MigrationLockKey = 728391045123456789L;
-    public const string DefaultProxyProfileName = "default";
-    public const int DefaultSingBoxProxyPort = 10801;
 
-    public async Task MigrateAndSeedAsync(CancellationToken cancellationToken = default)
+    public async Task MigrateAsync(CancellationToken cancellationToken = default)
     {
         await using var strategyProbeDb = await dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var strategy = strategyProbeDb.Database.CreateExecutionStrategy();
 
-        // Execute the entire Open -> Lock -> Migrate -> Seed -> Unlock unit inside the execution strategy
+        // Execute the entire Open -> Lock -> Migrate -> Unlock unit inside the execution strategy
         // with a fresh DbContext per attempt so a transient disconnect never silently loses the advisory lock.
         await strategy.ExecuteAsync(
             async ct =>
@@ -42,8 +39,7 @@ public sealed class ControlPlaneDatabaseMigrator(
                     logger.LogInformation("Applying EF Core migrations for ControlPlaneDbContext...");
                     await db.Database.MigrateAsync(ct).ConfigureAwait(false);
 
-                    await SeedDefaultProxyProfileAsync(db, ct).ConfigureAwait(false);
-                    logger.LogInformation("Database migrations and seed completed.");
+                    logger.LogInformation("Database migrations completed.");
                 }
                 finally
                 {
@@ -65,29 +61,5 @@ public sealed class ControlPlaneDatabaseMigrator(
                 }
             },
             cancellationToken).ConfigureAwait(false);
-    }
-
-    private static async Task SeedDefaultProxyProfileAsync(
-        ControlPlaneDbContext db,
-        CancellationToken cancellationToken)
-    {
-        var hasAnyProfile = await db.ProxyProfiles.AnyAsync(cancellationToken).ConfigureAwait(false);
-        if (hasAnyProfile)
-        {
-            return;
-        }
-
-        var now = DateTimeOffset.UtcNow;
-        db.ProxyProfiles.Add(new ProxyProfileEntity
-        {
-            Name = DefaultProxyProfileName,
-            ProxyPort = DefaultSingBoxProxyPort,
-            IsEnabled = true,
-            Description = "Default sing-box proxy profile (port 10801).",
-            CreatedAt = now,
-            UpdatedAt = now
-        });
-
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 }

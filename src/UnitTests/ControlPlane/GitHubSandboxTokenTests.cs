@@ -41,7 +41,7 @@ public sealed class GitHubSandboxTokenTests
             TaskId: taskId,
             RunId: runId,
             ExistingPvcName: null,
-            ProxyProfile: "default",
+            ProxyHost: ProxyOptions.DefaultHost,
             ProxyPort: 10801,
             HarnessType: HarnessType.Agy,
             AuthToken: "runner-jwt",

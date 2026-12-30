@@ -3,7 +3,6 @@ import { computed, shallowRef, watch } from 'vue'
 import type {
   CreateTaskPayload,
   HarnessType,
-  ProxyProfileItem,
   TaskRunItem,
 } from '@/types/controlPlane'
 import { isTerminalRunStatus } from '@/types/controlPlane'
@@ -19,9 +18,6 @@ const {
   open,
   creating,
   submittingAuth,
-  proxyProfiles,
-  profilesLoading,
-  profilesError,
   createdTaskId,
   activeRun,
   authRequest,
@@ -30,9 +26,6 @@ const {
   open: boolean
   creating: boolean
   submittingAuth: boolean
-  proxyProfiles: readonly ProxyProfileItem[]
-  profilesLoading: boolean
-  profilesError: string | null
   createdTaskId: string | null
   activeRun: TaskRunItem | null
   authRequest: ActiveAuthRequest | null
@@ -50,7 +43,6 @@ const title = shallowRef('')
 const prompt = shallowRef('')
 const repositoryUrl = shallowRef('')
 const branchName = shallowRef('')
-const proxyProfile = shallowRef('')
 const harnessType = shallowRef<HarnessType>('agy')
 const authCode = shallowRef('')
 const formError = shallowRef<string | null>(null)
@@ -75,16 +67,6 @@ watch(
     harnessType.value = 'agy'
     authCode.value = ''
     formError.value = null
-    proxyProfile.value = proxyProfiles[0]?.name ?? ''
-  },
-)
-
-watch(
-  () => proxyProfiles,
-  (profiles) => {
-    if (!proxyProfile.value && profiles[0]) {
-      proxyProfile.value = profiles[0].name
-    }
   },
 )
 
@@ -137,7 +119,6 @@ function handleCreate() {
     prompt: trimmedPrompt,
     repositoryUrl: trimmedRepo,
     branchName: trimmedBranch,
-    proxyProfile: proxyProfile.value || undefined,
     harnessType: harnessType.value,
   })
 }
@@ -247,44 +228,17 @@ function handleSubmitAuth() {
             </div>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label class="block text-xs font-medium text-slate-300 mb-1.5">
-                Harness
-              </label>
-              <select
-                v-model="harnessType"
-                class="w-full px-3.5 py-2 rounded-xl bg-slate-950/90 border border-slate-700/80 text-xs text-white focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
-              >
-                <option value="agy">agy</option>
-                <option value="mock">mock</option>
-              </select>
-            </div>
-
-            <div>
-              <label class="block text-xs font-medium text-slate-300 mb-1.5">
-                Профиль прокси
-              </label>
-              <select
-                v-model="proxyProfile"
-                :disabled="profilesLoading"
-                class="w-full px-3.5 py-2 rounded-xl bg-slate-950/90 border border-slate-700/80 text-xs text-white focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 disabled:opacity-50"
-              >
-                <option v-if="proxyProfiles.length === 0" value="">
-                  {{ profilesLoading ? 'Загрузка…' : 'default (сервер)' }}
-                </option>
-                <option
-                  v-for="profile in proxyProfiles"
-                  :key="profile.name"
-                  :value="profile.name"
-                >
-                  {{ profile.name }}
-                </option>
-              </select>
-              <p v-if="profilesError" class="text-[11px] text-amber-300 mt-1">
-                Не удалось загрузить профили: {{ profilesError }}
-              </p>
-            </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-300 mb-1.5">
+              Harness
+            </label>
+            <select
+              v-model="harnessType"
+              class="w-full px-3.5 py-2 rounded-xl bg-slate-950/90 border border-slate-700/80 text-xs text-white focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
+            >
+              <option value="agy">agy</option>
+              <option value="mock">mock</option>
+            </select>
           </div>
 
           <div>

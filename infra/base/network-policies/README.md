@@ -1,6 +1,6 @@
 # Сетевая изоляция песочницы (`CiliumNetworkPolicy`)
 
-Политики в этой директории реализуют модель **default-deny** для всех подов в неймспейсе `agent-sandboxes` (как на входящий, так и на исходящий трафик, включая запрет общения Pod↔Pod внутри `agent-sandboxes`).
+Политика в этой директории реализует модель **default-deny** для всех подов в неймспейсе `agent-sandboxes` (как на входящий, так и на исходящий трафик, включая запрет общения Pod↔Pod внутри `agent-sandboxes`).
 
 ## Базовая политика (`agent-sandboxes-base.yaml`)
 
@@ -11,16 +11,5 @@
    - Прямой DNS к `8.8.8.8:53` и резолв внешних доменов (`ifconfig.me`, `example.com`) через `kube-dns` блокируются — внешний DNS резолвит `sing-box`.
 2. **Внутренний сервис `ControlPlane`** в `platform-control` (поды с меткой `app.kubernetes.io/name: control-plane`, порт `8080/TCP`, контракт `ADR-002` / `T3.4`).
    - Все остальные поды в `platform-control` (включая PostgreSQL), `kubernetes.default.svc`, `169.254.169.254`, интернет напрямую и соседние поды в `agent-sandboxes` заблокированы.
-
-## Политики профилей прокси (`agent-sandboxes-proxy-*.yaml`)
-
-Доступ к `sing-box` в `proxy-system` выдаётся строго на порт назначенного профиля через `endpointSelector` по метке пода `proxy-profile: <name>`:
-
-- `agent-sandboxes-proxy-default.yaml`: `proxy-profile: default` → `sing-box` (`app.kubernetes.io/name: sing-box` в `proxy-system`) на порт `10801/TCP`.
-
-### Добавление политики для нового профиля прокси
-
-При добавлении нового профиля (например, `eu` на порту `10802`, см. [`infra/base/proxy/README.md`](../proxy/README.md)):
-
-1. Создайте файл `agent-sandboxes-proxy-<name>.yaml` по образцу `agent-sandboxes-proxy-default.yaml`, указав `proxy-profile: <name>` и нужный `port`.
-2. Добавьте его в `infra/base/network-policies/kustomization.yaml`.
+3. **Единый прокси-шлюз `sing-box`** в `proxy-system` (поды с меткой `app.kubernetes.io/name: sing-box`, порт `10801/TCP`).
+   - Порт должен быть синхронизирован с `sing-box.config.json`, `proxy.config.json` и `infra/base/proxy/*`.

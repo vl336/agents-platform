@@ -13,7 +13,6 @@ param(
     [string]$KubeContext = "agents-platform",
     [int]$LocalApiPort = 18081,
     [string]$HarnessType = "mock",
-    [string]$ProxyProfile = "default",
     [string]$RepositoryUrl = "https://github.com/vl336/agents-platform.git",
     [string]$BranchName = "master",
     [switch]$AllowInsecureDevOptions
@@ -96,7 +95,6 @@ try {
         prompt = "Run 1: create marker file"
         repositoryUrl = $RepositoryUrl
         branchName = $BranchName
-        proxyProfile = $ProxyProfile
         harnessType = $HarnessType
     }
     if ($options.Count -gt 0) {

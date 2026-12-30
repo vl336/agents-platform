@@ -187,7 +187,6 @@ public sealed class AgyHarnessExecutionIntegrationTests(PostgresContainerFixture
                 Prompt: prompt,
                 RepositoryUrl: "https://example.invalid/repo.git",
                 BranchName: "ershov/test",
-                ProxyProfile: ControlPlaneDatabaseMigrator.DefaultProxyProfileName,
                 HarnessType: HarnessType.Agy,
                 Options: new Dictionary<string, string>
                 {
@@ -405,7 +404,7 @@ public sealed class AgyHarnessExecutionIntegrationTests(PostgresContainerFixture
             builder.Services.AddControlPlaneApi();
 
             var app = builder.Build();
-            await app.Services.GetRequiredService<ControlPlaneDatabaseMigrator>().MigrateAndSeedAsync();
+            await app.Services.GetRequiredService<ControlPlaneDatabaseMigrator>().MigrateAsync();
 
             app.UseAuthentication();
             app.UseAuthorization();

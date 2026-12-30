@@ -1,12 +1,8 @@
 using System.ComponentModel.DataAnnotations;
 using System.Text.Json;
-using ControlPlane.Api.Validation;
-using ControlPlane.Data;
 using ControlPlane.Data.Entities;
 using ControlPlane.Data.UnitOfWork;
 using ControlPlane.Services;
-using Microsoft.EntityFrameworkCore;
-using Npgsql;
 using Shared.Protocol;
 
 namespace ControlPlane.Api;
@@ -33,10 +29,6 @@ public static class TaskEndpoints
         tasks.MapPost("/{taskId:guid}/cancel", CancelTaskAsync);
         tasks.MapDelete("/{taskId:guid}/pod", StopTaskPodAsync);
 
-        var profiles = app.MapGroup("/api/proxy-profiles");
-        profiles.MapGet("/", ListProxyProfilesAsync);
-        profiles.MapPut("/{name}", UpsertProxyProfileAsync);
-
         return app;
     }
 
@@ -48,20 +40,6 @@ public static class TaskEndpoints
         var title = request.Title.Trim();
         var repoUrl = request.RepositoryUrl.Trim();
         var branchName = request.BranchName.Trim();
-        var proxyProfileName = string.IsNullOrWhiteSpace(request.ProxyProfile)
-            ? ControlPlaneDatabaseMigrator.DefaultProxyProfileName
-            : request.ProxyProfile.Trim();
-
-        var profile = await uow.ProxyProfiles.GetByNameReadOnlyAsync(proxyProfileName, ct);
-        if (profile is null)
-        {
-            return Results.BadRequest(new { error = $"ProxyProfile '{proxyProfileName}' does not exist." });
-        }
-
-        if (!profile.IsEnabled)
-        {
-            return Results.BadRequest(new { error = $"ProxyProfile '{proxyProfileName}' is disabled." });
-        }
 
         var now = DateTimeOffset.UtcNow;
         var task = new AgentTask
@@ -72,7 +50,6 @@ public static class TaskEndpoints
             Status = AgentTaskStatus.Pending,
             RepositoryUrl = repoUrl,
             BranchName = branchName,
-            ProxyProfile = proxyProfileName,
             HarnessType = request.HarnessType,
             OptionsJson = request.Options is { Count: > 0 }
                 ? JsonSerializer.Serialize(
@@ -98,14 +75,7 @@ public static class TaskEndpoints
             CreatedAt = now
         });
 
-        try
-        {
-            await uow.SaveChangesAsync(ct);
-        }
-        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation })
-        {
-            return Results.BadRequest(new { error = "Referenced ProxyProfile is invalid." });
-        }
+        await uow.SaveChangesAsync(ct);
 
         return Results.Created($"/api/tasks/{task.Id}", new
         {
@@ -114,7 +84,6 @@ public static class TaskEndpoints
             task.Status,
             task.RepositoryUrl,
             task.BranchName,
-            task.ProxyProfile,
             task.HarnessType,
             task.PvcName,
             task.CreatedAt
@@ -150,7 +119,6 @@ public static class TaskEndpoints
             r.Id,
             r.PodName,
             r.PvcName,
-            r.ProxyProfile,
             r.HarnessType,
             r.Status,
             r.Outcome,
@@ -187,7 +155,6 @@ public static class TaskEndpoints
             task.Status,
             task.RepositoryUrl,
             task.BranchName,
-            task.ProxyProfile,
             task.HarnessType,
             task.PvcName,
             task.CreatedAt,
@@ -247,65 +214,6 @@ public static class TaskEndpoints
         return stopped
             ? Results.Accepted(value: new { message = "Pod stop requested; PVC is preserved." })
             : Results.Conflict(new { error = "Task has no active pod to stop." });
-    }
-
-    private static async Task<IResult> ListProxyProfilesAsync(
-        IControlPlaneUnitOfWork uow,
-        CancellationToken ct)
-    {
-        var items = await uow.ProxyProfiles.GetAllAsync(ct);
-        return Results.Ok(items);
-    }
-
-    private static async Task<IResult> UpsertProxyProfileAsync(
-        [DnsLabel] string name,
-        UpsertProxyProfileRequest request,
-        IControlPlaneUnitOfWork uow,
-        CancellationToken ct)
-    {
-        var trimmedName = name.Trim();
-        var expectedIp = string.IsNullOrWhiteSpace(request.ExpectedExitIp) ? null : request.ExpectedExitIp.Trim();
-        var expectedCidr = string.IsNullOrWhiteSpace(request.ExpectedExitCidr) ? null : request.ExpectedExitCidr.Trim();
-        var description = string.IsNullOrWhiteSpace(request.Description) ? null : request.Description.Trim();
-
-        var now = DateTimeOffset.UtcNow;
-
-        var existing = await uow.ProxyProfiles.GetByNameAsync(trimmedName, ct);
-        if (existing is null)
-        {
-            existing = new ProxyProfileEntity
-            {
-                Name = trimmedName,
-                ProxyPort = request.ProxyPort,
-                ExpectedExitIp = expectedIp,
-                ExpectedExitCidr = expectedCidr,
-                IsEnabled = request.IsEnabled,
-                Description = description,
-                CreatedAt = now,
-                UpdatedAt = now
-            };
-            uow.ProxyProfiles.Add(existing);
-        }
-        else
-        {
-            existing.ProxyPort = request.ProxyPort;
-            existing.ExpectedExitIp = expectedIp;
-            existing.ExpectedExitCidr = expectedCidr;
-            existing.IsEnabled = request.IsEnabled;
-            existing.Description = description;
-            existing.UpdatedAt = now;
-        }
-
-        try
-        {
-            await uow.SaveChangesAsync(ct);
-        }
-        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
-        {
-            return Results.Conflict(new { error = $"ProxyPort {request.ProxyPort} or profile '{trimmedName}' conflicts with an existing profile." });
-        }
-
-        return Results.Ok(existing);
     }
 
     private static JsonSerializerOptions CreateJsonOptions()

@@ -11,14 +11,12 @@ public class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext> optio
     public DbSet<AgentTask> AgentTasks => Set<AgentTask>();
     public DbSet<TaskRun> TaskRuns => Set<TaskRun>();
     public DbSet<TaskMessage> TaskMessages => Set<TaskMessage>();
-    public DbSet<ProxyProfileEntity> ProxyProfiles => Set<ProxyProfileEntity>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.ApplyConfiguration(new AgentTaskConfiguration());
         modelBuilder.ApplyConfiguration(new TaskRunConfiguration());
         modelBuilder.ApplyConfiguration(new TaskMessageConfiguration());
-        modelBuilder.ApplyConfiguration(new ProxyProfileConfiguration());
 
         base.OnModelCreating(modelBuilder);
     }

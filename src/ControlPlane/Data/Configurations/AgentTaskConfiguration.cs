@@ -37,10 +37,6 @@ public class AgentTaskConfiguration : IEntityTypeConfiguration<AgentTask>
         builder.Property(t => t.PvcName)
             .HasMaxLength(253);
 
-        builder.Property(t => t.ProxyProfile)
-            .HasMaxLength(100)
-            .IsRequired();
-
         builder.Property(t => t.HarnessType)
             .HasConversion<string>()
             .HasMaxLength(32)
@@ -54,12 +50,6 @@ public class AgentTaskConfiguration : IEntityTypeConfiguration<AgentTask>
 
         builder.Property(t => t.UpdatedAt)
             .HasDefaultValueSql("now()");
-
-        builder.HasOne<ProxyProfileEntity>()
-            .WithMany()
-            .HasForeignKey(t => t.ProxyProfile)
-            .HasPrincipalKey(p => p.Name)
-            .OnDelete(DeleteBehavior.Restrict);
 
         builder.HasIndex(t => t.Status);
         builder.HasIndex(t => t.CreatedAt);

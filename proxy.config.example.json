@@ -1,0 +1,8 @@
+{
+  "Proxy": {
+    "Host": "sing-box.proxy-system.svc.cluster.local",
+    "Port": 10801,
+    "ExpectedExitIp": "203.0.113.10",
+    "ExpectedExitCidr": null
+  }
+}

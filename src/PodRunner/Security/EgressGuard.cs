@@ -187,9 +187,8 @@ public sealed class EgressGuard : IEgressGuard
                 }
 
                 _logger.LogInformation(
-                    "Egress Guard succeeded for run {RunId} (profile={Profile}, exitIp={ExitIp})",
+                    "Egress Guard succeeded for run {RunId} (exitIp={ExitIp})",
                     command.RunId,
-                    command.ProxyProfile,
                     normalizedIp);
 
                 return new EgressGuardResult(

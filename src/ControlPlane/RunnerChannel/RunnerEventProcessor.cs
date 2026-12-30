@@ -5,6 +5,7 @@ using ControlPlane.Data.UnitOfWork;
 using ControlPlane.Orchestration;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Shared.Protocol;
 
 namespace ControlPlane.RunnerChannel;
@@ -18,10 +19,12 @@ public sealed class RunnerEventProcessor(
     IUnitOfWorkFactory<IControlPlaneUnitOfWork> unitOfWorkFactory,
     RunnerConnectionRegistry connectionRegistry,
     ISandboxOrchestrator sandboxOrchestrator,
+    IOptions<ProxyOptions> proxyOptionsAccessor,
     ILogger<RunnerEventProcessor> logger,
     TimeProvider? timeProvider = null)
 {
     private static readonly JsonSerializerOptions MetadataJsonOptions = CreateMetadataJsonOptions();
+    private readonly ProxyOptions _proxyOptions = proxyOptionsAccessor.Value;
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     public async Task<EventAck> ProcessEventAsync(
@@ -119,7 +122,7 @@ public sealed class RunnerEventProcessor(
                         task is not null &&
                         !connectionRegistry.HasSentStartTask(run.Id))
                     {
-                        startTaskToSend = await BuildStartTaskCommandAsync(uow, run, task, now, cancellationToken).ConfigureAwait(false);
+                        startTaskToSend = BuildStartTaskCommand(run, task, now);
                     }
 
                     return new EventAck(evt.EventId, evt.Sequence, Accepted: true, Duplicate: true, LastCommittedSequence: run.LastSequence);
@@ -178,7 +181,7 @@ public sealed class RunnerEventProcessor(
 
                 if (evt is PodReadyEvent && task is not null && !connectionRegistry.HasSentStartTask(run.Id))
                 {
-                    startTaskToSend = await BuildStartTaskCommandAsync(uow, run, task, now, cancellationToken).ConfigureAwait(false);
+                    startTaskToSend = BuildStartTaskCommand(run, task, now);
                 }
 
                 if (evt is RunCompletedEvent)
@@ -266,17 +269,11 @@ public sealed class RunnerEventProcessor(
             LastCommittedSequence: lastCommittedSequence);
     }
 
-    private static async Task<StartTaskCommand> BuildStartTaskCommandAsync(
-        IControlPlaneUnitOfWork uow,
+    private StartTaskCommand BuildStartTaskCommand(
         TaskRun run,
         AgentTask task,
-        DateTimeOffset now,
-        CancellationToken ct)
+        DateTimeOffset now)
     {
-        var proxyProfile = await uow.ProxyProfiles
-            .GetByNameReadOnlyAsync(run.ProxyProfile, ct)
-            .ConfigureAwait(false);
-
         IReadOnlyDictionary<string, string>? options = null;
         if (!string.IsNullOrWhiteSpace(task.OptionsJson))
         {
@@ -299,10 +296,9 @@ public sealed class RunnerEventProcessor(
             BranchName: task.BranchName,
             Prompt: task.Prompt,
             HarnessType: run.HarnessType,
-            ProxyProfile: run.ProxyProfile,
             IssuedAt: now,
-            ExpectedExitIp: proxyProfile?.ExpectedExitIp,
-            ExpectedExitCidr: proxyProfile?.ExpectedExitCidr,
+            ExpectedExitIp: string.IsNullOrWhiteSpace(_proxyOptions.ExpectedExitIp) ? null : _proxyOptions.ExpectedExitIp.Trim(),
+            ExpectedExitCidr: string.IsNullOrWhiteSpace(_proxyOptions.ExpectedExitCidr) ? null : _proxyOptions.ExpectedExitCidr.Trim(),
             Options: options);
     }
 

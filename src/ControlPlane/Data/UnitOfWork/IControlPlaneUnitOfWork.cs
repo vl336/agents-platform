@@ -7,7 +7,6 @@ public interface IControlPlaneUnitOfWork
     IAgentTaskRepository AgentTasks { get; }
     ITaskRunRepository TaskRuns { get; }
     ITaskMessageRepository TaskMessages { get; }
-    IProxyProfileRepository ProxyProfiles { get; }
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
 

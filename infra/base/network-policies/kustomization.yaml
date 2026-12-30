@@ -3,4 +3,3 @@ kind: Kustomization
 
 resources:
   - agent-sandboxes-base.yaml
-  - agent-sandboxes-proxy-default.yaml

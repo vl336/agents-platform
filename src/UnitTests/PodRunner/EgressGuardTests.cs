@@ -273,7 +273,6 @@ public sealed class EgressGuardTests
             BranchName: "ershov/test",
             Prompt: "test",
             HarnessType: HarnessType.Mock,
-            ProxyProfile: "default",
             IssuedAt: DateTimeOffset.UtcNow,
             ExpectedExitIp: expectedIp,
             ExpectedExitCidr: expectedCidr,

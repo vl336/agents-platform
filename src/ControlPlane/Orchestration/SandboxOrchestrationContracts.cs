@@ -21,8 +21,6 @@ public sealed class SandboxOrchestrationOptions
 
     public string ControlPlaneUrl { get; set; } = "http://control-plane.platform-control.svc.cluster.local:8080";
 
-    public string SingBoxHost { get; set; } = "sing-box.proxy-system.svc.cluster.local";
-
     public string? EgressCheckUrl { get; set; }
 
     public string? EgressCheckFallbackUrl { get; set; }
@@ -109,14 +107,14 @@ public sealed record StartSandboxRequest(
     Guid TaskId,
     Guid RunId,
     string? ExistingPvcName,
-    string ProxyProfile,
+    string ProxyHost,
     int ProxyPort,
     HarnessType HarnessType,
     string AuthToken,
     string? GitHubToken = null)
 {
     public override string ToString() =>
-        $"StartSandboxRequest {{ TaskId = {TaskId}, RunId = {RunId}, ExistingPvcName = {ExistingPvcName}, ProxyProfile = {ProxyProfile}, ProxyPort = {ProxyPort}, HarnessType = {HarnessType}, AuthToken = [REDACTED], HasGitHubToken = {!string.IsNullOrWhiteSpace(GitHubToken)} }}";
+        $"StartSandboxRequest {{ TaskId = {TaskId}, RunId = {RunId}, ExistingPvcName = {ExistingPvcName}, ProxyHost = {ProxyHost}, ProxyPort = {ProxyPort}, HarnessType = {HarnessType}, AuthToken = [REDACTED], HasGitHubToken = {!string.IsNullOrWhiteSpace(GitHubToken)} }}";
 }
 
 public sealed record StartedSandbox(

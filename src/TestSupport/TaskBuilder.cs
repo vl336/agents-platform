@@ -11,7 +11,6 @@ public sealed class TaskBuilder
     private string _prompt = "Reply with OK";
     private string _repositoryUrl = "https://example.invalid/repo.git";
     private string _branchName = "main";
-    private string _proxyProfile = "default";
     private string _harnessType = "agy";
     private readonly Dictionary<string, string> _options = new(StringComparer.Ordinal);
 
@@ -33,12 +32,6 @@ public sealed class TaskBuilder
     {
         _repositoryUrl = repositoryUrl;
         _branchName = branchName;
-        return this;
-    }
-
-    public TaskBuilder WithProxyProfile(string proxyProfile)
-    {
-        _proxyProfile = proxyProfile;
         return this;
     }
 
@@ -66,7 +59,6 @@ public sealed class TaskBuilder
         prompt = _prompt,
         repositoryUrl = _repositoryUrl,
         branchName = _branchName,
-        proxyProfile = _proxyProfile,
         harnessType = _harnessType,
         options = _options
     };

@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     Idempotently creates or updates native Kubernetes Secrets for agents-platform
-    from local files that are excluded from Git (.env and sing-box.config.json).
+    from local files that are excluded from Git (.env, sing-box.config.json, and proxy.config.json).
 
 .DESCRIPTION
     Compatible with Windows PowerShell 5.1 and PowerShell 7+.
@@ -12,9 +12,11 @@
 param(
     [string]$EnvFile = ".env",
     [string]$SingBoxConfigFile = "sing-box.config.json",
+    [string]$ProxyConfigFile = "proxy.config.json",
     [string]$ControlNamespace = "platform-control",
     [string]$ProxyNamespace = "proxy-system",
     [string]$ControlSecretName = "platform-control-secrets",
+    [string]$ProxyConfigSecretName = "control-plane-proxy-config",
     [string]$SingBoxSecretName = "sing-box-config",
     [string]$KubeContext = ""
 )
@@ -103,8 +105,13 @@ if (-not (Test-Path -LiteralPath $SingBoxConfigFile -PathType Leaf)) {
     throw "sing-box config file not found: '$SingBoxConfigFile'. Copy sing-box.config.example.json to sing-box.config.json and fill in real values."
 }
 
+if (-not (Test-Path -LiteralPath $ProxyConfigFile -PathType Leaf)) {
+    throw "Proxy config file not found: '$ProxyConfigFile'. Copy proxy.config.example.json to proxy.config.json and fill in real values."
+}
+
 $resolvedEnvPath = (Resolve-Path -LiteralPath $EnvFile).Path
 $resolvedSingBoxPath = (Resolve-Path -LiteralPath $SingBoxConfigFile).Path
+$resolvedProxyConfigPath = (Resolve-Path -LiteralPath $ProxyConfigFile).Path
 
 # Validate sing-box config JSON before sending it to the cluster.
 try {
@@ -112,6 +119,14 @@ try {
 }
 catch {
     throw "Invalid JSON in '$SingBoxConfigFile': $($_.Exception.Message)"
+}
+
+# Validate proxy config JSON before sending it to the cluster.
+try {
+    $null = [System.IO.File]::ReadAllText($resolvedProxyConfigPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+}
+catch {
+    throw "Invalid JSON in '$ProxyConfigFile': $($_.Exception.Message)"
 }
 
 $envMap = Read-DotEnvFile -Path $resolvedEnvPath
@@ -170,6 +185,13 @@ finally {
         Remove-Item -LiteralPath $tempEnvFile -Force -ErrorAction SilentlyContinue
     }
 }
+
+Write-Output "Applying secret '$ProxyConfigSecretName' in namespace '$ControlNamespace' (key: proxy.json)..."
+Invoke-KubectlApplySecret -CreateArgs @(
+    $ProxyConfigSecretName,
+    "-n", $ControlNamespace,
+    "--from-file=proxy.json=$resolvedProxyConfigPath"
+)
 
 Write-Output "Applying secret '$SingBoxSecretName' in namespace '$ProxyNamespace' (key: config.json)..."
 Invoke-KubectlApplySecret -CreateArgs @(

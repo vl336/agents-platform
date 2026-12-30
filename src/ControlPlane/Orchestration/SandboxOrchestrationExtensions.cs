@@ -13,6 +13,11 @@ public static class SandboxOrchestrationExtensions
         builder.Services.Configure<SandboxOrchestrationOptions>(
             builder.Configuration.GetSection(SandboxOrchestrationOptions.SectionName));
 
+        builder.Services.AddOptions<ProxyOptions>()
+            .Bind(builder.Configuration.GetSection(ProxyOptions.SectionName))
+            .ValidateOnStart();
+        builder.Services.AddSingleton<IValidateOptions<ProxyOptions>, ProxyOptionsValidator>();
+
         var mode = builder.Configuration
             .GetSection(SandboxOrchestrationOptions.SectionName)
             .GetValue<string>(nameof(SandboxOrchestrationOptions.Mode)) ?? "Mock";

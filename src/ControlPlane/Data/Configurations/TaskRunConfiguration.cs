@@ -26,10 +26,6 @@ public class TaskRunConfiguration : IEntityTypeConfiguration<TaskRun>
         builder.Property(r => r.PvcName)
             .HasMaxLength(253);
 
-        builder.Property(r => r.ProxyProfile)
-            .HasMaxLength(100)
-            .IsRequired();
-
         builder.Property(r => r.HarnessType)
             .HasConversion<string>()
             .HasMaxLength(32)
@@ -57,12 +53,6 @@ public class TaskRunConfiguration : IEntityTypeConfiguration<TaskRun>
             .WithMany(t => t.Runs)
             .HasForeignKey(r => r.TaskId)
             .OnDelete(DeleteBehavior.Cascade);
-
-        builder.HasOne<ProxyProfileEntity>()
-            .WithMany()
-            .HasForeignKey(r => r.ProxyProfile)
-            .HasPrincipalKey(p => p.Name)
-            .OnDelete(DeleteBehavior.Restrict);
 
         builder.HasIndex(r => new { r.TaskId, r.StartedAt }, "IX_TaskRuns_TaskId_StartedAt");
         builder.HasIndex(r => r.Status);

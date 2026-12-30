@@ -249,7 +249,6 @@ public sealed class SandboxEnvironment : IAsyncDisposable
             BranchName: "main",
             Prompt: "Verify egress",
             HarnessType: HarnessType.Agy,
-            ProxyProfile: "default",
             IssuedAt: DateTimeOffset.UtcNow,
             ExpectedExitIp: expectedExitIp,
             ExpectedExitCidr: null);

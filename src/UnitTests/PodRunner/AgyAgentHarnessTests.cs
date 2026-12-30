@@ -251,7 +251,6 @@ public sealed class AgyAgentHarnessTests : IDisposable
                 BranchName: "ershov/test",
                 Prompt: prompt,
                 HarnessType: HarnessType.Agy,
-                ProxyProfile: "default",
                 IssuedAt: DateTimeOffset.UtcNow),
             WorkspaceDirectory: workspace,
             ProxyEnvironment: new Dictionary<string, string>(),

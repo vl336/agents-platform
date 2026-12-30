@@ -8,6 +8,7 @@
   - Порт **`8081/TCP`** (`api`) — операторский HTTP API `/api/*` (заблокирован для `agent-sandboxes` политикой Cilium, используется через `kubectl port-forward`).
 - **ServiceAccount:** `control-plane` (RBAC права строго в `agent-sandboxes`)
 - **Миграции:** `initContainer` `migrate` (`--migrate-only`, под `pg_advisory_lock`)
+- **Конфигурация прокси:** монтируется из Kubernetes Secret `control-plane-proxy-config` (ключ `proxy.json` → `/etc/control-plane/proxy/proxy.json`, переменная `PROXY_CONFIG_PATH`). Загружается через `scripts/bootstrap-secrets.ps1` из локального `proxy.config.json` (шаблон `proxy.config.example.json`).
 - **Безопасность:** `Pod Security: restricted` (`UID/GID 10002`, `readOnlyRootFilesystem: true`, `emptyDir` для `/tmp`, `strategy: Recreate`).
 
 ## Сборка, загрузка и деплой в Minikube
