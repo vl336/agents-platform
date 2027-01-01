@@ -11,12 +11,12 @@ namespace ControlPlane.Orchestration;
 
 public sealed record ReconcileSummary(
     int ReconciledRuns,
-    int CleanedOrphanPods);
+    int CleanedOrphanSandboxes);
 
 /// <summary>
-/// Reconciles active <see cref="TaskRun"/> records in PostgreSQL against actual Kubernetes Pods
-/// in <c>agent-sandboxes</c> so crashed, OOMKilled, evicted, missing, or timed-out pods never
-/// leave tasks stuck in <see cref="AgentTaskStatus.Running"/> or <see cref="AgentTaskStatus.WaitingForUser"/>.
+/// Reconciles active <see cref="TaskRun"/> records in PostgreSQL against actual managed sandboxes
+/// via <see cref="ISandboxOrchestrator"/> so crashed, OOMKilled, evicted, missing, or timed-out
+/// sandboxes never leave tasks stuck in <see cref="AgentTaskStatus.Running"/> or <see cref="AgentTaskStatus.WaitingForUser"/>.
 /// </summary>
 public sealed class SandboxReconciler(
     IUnitOfWorkFactory<IControlPlaneUnitOfWork> unitOfWorkFactory,
@@ -46,26 +46,26 @@ public sealed class SandboxReconciler(
     {
         var now = _timeProvider.GetUtcNow();
 
-        // Read active runs BEFORE listing pods so a newly created pod + run committed concurrently
+        // Read active runs BEFORE listing sandboxes so a newly created sandbox + run committed concurrently
         // is never falsely flagged as POD_MISSING.
         var activeRuns = await _unitOfWorkFactory.ExecuteReadOnlyAsync(
             uow => uow.TaskRuns.GetAllActiveAsync(cancellationToken),
             cancellationToken).ConfigureAwait(false);
 
-        var pods = await _orchestrator.ListManagedPodsAsync(cancellationToken).ConfigureAwait(false);
-        var podsByRunId = pods
-            .Where(p => p.RunId.HasValue)
-            .GroupBy(p => p.RunId!.Value)
+        var sandboxes = await _orchestrator.ListManagedSandboxesAsync(cancellationToken).ConfigureAwait(false);
+        var sandboxesByRunId = sandboxes
+            .Where(s => s.RunId.HasValue)
+            .GroupBy(s => s.RunId!.Value)
             .ToDictionary(g => g.Key, g => g.First());
 
         var activeRunIds = new HashSet<Guid>(activeRuns.Select(r => r.Id));
         var reconciledRuns = 0;
-        var runsToCleanup = new List<(Guid RunId, string? PodName)>();
+        var runsToCleanup = new List<(Guid RunId, string? SandboxId)>();
 
         foreach (var run in activeRuns)
         {
-            podsByRunId.TryGetValue(run.Id, out var pod);
-            var action = EvaluateRun(run, pod, now);
+            sandboxesByRunId.TryGetValue(run.Id, out var sandbox);
+            var action = EvaluateRun(run, sandbox, now);
             if (action is null)
             {
                 continue;
@@ -79,7 +79,7 @@ public sealed class SandboxReconciler(
             }
 
             reconciledRuns++;
-            runsToCleanup.Add((run.Id, pod?.PodName ?? run.PodName));
+            runsToCleanup.Add((run.Id, sandbox?.SandboxId ?? run.PodName));
             _cancellingObservedAt.TryRemove(run.Id, out _);
 
             _connectionRegistry?.CloseRun(run.Id, abortActiveConnection: true);
@@ -93,32 +93,32 @@ public sealed class SandboxReconciler(
                 action.ErrorMessage);
         }
 
-        foreach (var (runId, podName) in runsToCleanup)
+        foreach (var (runId, sandboxId) in runsToCleanup)
         {
-            await TryCleanupRunAsync(runId, podName, cancellationToken).ConfigureAwait(false);
+            await TryCleanupRunAsync(runId, sandboxId, cancellationToken).ConfigureAwait(false);
         }
 
-        // Clean up leftover pods in the cluster whose run is already terminal or missing from DB
-        // (respecting OrphanPodGracePeriod so brand-new pods still committing in DB are never killed).
+        // Clean up leftover sandboxes whose run is already terminal or missing from DB
+        // (respecting OrphanPodGracePeriod so brand-new sandboxes still committing in DB are never killed).
         var cleanedOrphans = 0;
-        foreach (var pod in pods)
+        foreach (var sandbox in sandboxes)
         {
-            if (pod.IsDeleting || !pod.RunId.HasValue || activeRunIds.Contains(pod.RunId.Value))
+            if (sandbox.IsDeleting || !sandbox.RunId.HasValue || activeRunIds.Contains(sandbox.RunId.Value))
             {
                 continue;
             }
 
-            if (pod.CreatedAt.HasValue && now - pod.CreatedAt.Value < _options.OrphanPodGracePeriod)
+            if (sandbox.CreatedAt.HasValue && now - sandbox.CreatedAt.Value < _options.OrphanPodGracePeriod)
             {
                 continue;
             }
 
             _logger.LogInformation(
-                "Cleaning up orphan/terminal sandbox Pod '{PodName}' for run {RunId}",
-                pod.PodName,
-                pod.RunId.Value);
+                "Cleaning up orphan/terminal sandbox '{SandboxId}' for run {RunId}",
+                sandbox.SandboxId,
+                sandbox.RunId.Value);
 
-            if (await TryCleanupRunAsync(pod.RunId.Value, pod.PodName, cancellationToken).ConfigureAwait(false))
+            if (await TryCleanupRunAsync(sandbox.RunId.Value, sandbox.SandboxId, cancellationToken).ConfigureAwait(false))
             {
                 cleanedOrphans++;
             }
@@ -179,25 +179,25 @@ public sealed class SandboxReconciler(
             cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<bool> TryCleanupRunAsync(Guid runId, string? podName, CancellationToken cancellationToken)
+    private async Task<bool> TryCleanupRunAsync(Guid runId, string? sandboxId, CancellationToken cancellationToken)
     {
         try
         {
-            await _orchestrator.CleanupRunAsync(runId, podName, cancellationToken).ConfigureAwait(false);
+            await _orchestrator.CleanupRunAsync(runId, sandboxId, cancellationToken).ConfigureAwait(false);
             return true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogError(ex, "Failed to clean up sandbox run {RunId} (pod '{PodName}').", runId, podName);
+            _logger.LogError(ex, "Failed to clean up sandbox run {RunId} (sandbox '{SandboxId}').", runId, sandboxId);
             return false;
         }
     }
 
-    private ReconcileAction? EvaluateRun(TaskRun run, SandboxPodObservedState? pod, DateTimeOffset now)
+    private ReconcileAction? EvaluateRun(TaskRun run, SandboxObservedState? sandbox, DateTimeOffset now)
     {
         var isCancelling = run.Status == RunStatus.Cancelling;
 
-        if (pod is null)
+        if (sandbox is null)
         {
             if (isCancelling)
             {
@@ -205,7 +205,7 @@ public sealed class SandboxReconciler(
                     RunStatus.Cancelled,
                     RunOutcome.Cancelled,
                     "CANCELLED",
-                    "Sandbox pod terminated while cancelling.");
+                    "Sandbox terminated while cancelling.");
             }
 
             if (!string.IsNullOrWhiteSpace(run.PodName))
@@ -219,7 +219,7 @@ public sealed class SandboxReconciler(
                     RunStatus.Failed,
                     RunOutcome.Failed,
                     "POD_MISSING",
-                    $"Sandbox pod '{run.PodName}' disappeared from cluster while run was '{run.Status}'.");
+                    $"Sandbox '{run.PodName}' disappeared while run was '{run.Status}'.");
             }
 
             if (now - run.StartedAt > _options.PodStartupTimeout)
@@ -228,13 +228,13 @@ public sealed class SandboxReconciler(
                     RunStatus.TimedOut,
                     RunOutcome.TimedOut,
                     "POD_STARTUP_TIMEOUT",
-                    $"Sandbox pod was not created within {_options.PodStartupTimeout.TotalSeconds:0}s.");
+                    $"Sandbox was not created within {_options.PodStartupTimeout.TotalSeconds:0}s.");
             }
 
             return null;
         }
 
-        if (string.Equals(pod.Phase, "Failed", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(sandbox.Phase, "Failed", StringComparison.OrdinalIgnoreCase))
         {
             if (isCancelling)
             {
@@ -242,19 +242,19 @@ public sealed class SandboxReconciler(
                     RunStatus.Cancelled,
                     RunOutcome.Cancelled,
                     "CANCELLED",
-                    $"Sandbox pod '{pod.PodName}' exited during cancellation.");
+                    $"Sandbox '{sandbox.SandboxId}' exited during cancellation.");
             }
 
-            var reason = string.IsNullOrWhiteSpace(pod.TerminationReason) ? "POD_FAILED" : pod.TerminationReason;
-            var exitInfo = pod.ExitCode.HasValue ? $" (exit code {pod.ExitCode.Value})" : string.Empty;
+            var reason = string.IsNullOrWhiteSpace(sandbox.TerminationReason) ? "POD_FAILED" : sandbox.TerminationReason;
+            var exitInfo = sandbox.ExitCode.HasValue ? $" (exit code {sandbox.ExitCode.Value})" : string.Empty;
             return new ReconcileAction(
                 RunStatus.Failed,
                 RunOutcome.Failed,
                 reason,
-                $"Sandbox pod '{pod.PodName}' failed: {reason}{exitInfo}.");
+                $"Sandbox '{sandbox.SandboxId}' failed: {reason}{exitInfo}.");
         }
 
-        if (string.Equals(pod.Phase, "Succeeded", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(sandbox.Phase, "Succeeded", StringComparison.OrdinalIgnoreCase))
         {
             if (isCancelling)
             {
@@ -262,24 +262,24 @@ public sealed class SandboxReconciler(
                     RunStatus.Cancelled,
                     RunOutcome.Cancelled,
                     "CANCELLED",
-                    $"Sandbox pod '{pod.PodName}' exited cleanly during cancellation.");
+                    $"Sandbox '{sandbox.SandboxId}' exited cleanly during cancellation.");
             }
 
             return new ReconcileAction(
                 RunStatus.Failed,
                 RunOutcome.Failed,
                 "POD_EXITED_WITHOUT_COMPLETION",
-                $"Sandbox pod '{pod.PodName}' exited with Succeeded without reporting a terminal completion event.");
+                $"Sandbox '{sandbox.SandboxId}' exited with Succeeded without reporting a terminal completion event.");
         }
 
-        if (!string.IsNullOrWhiteSpace(pod.WaitingReason) && FatalWaitingReasons.Contains(pod.WaitingReason))
+        if (!string.IsNullOrWhiteSpace(sandbox.WaitingReason) && FatalWaitingReasons.Contains(sandbox.WaitingReason))
         {
-            var detail = string.IsNullOrWhiteSpace(pod.WaitingMessage) ? string.Empty : $": {pod.WaitingMessage}";
+            var detail = string.IsNullOrWhiteSpace(sandbox.WaitingMessage) ? string.Empty : $": {sandbox.WaitingMessage}";
             return new ReconcileAction(
                 RunStatus.Failed,
                 RunOutcome.Failed,
-                pod.WaitingReason,
-                $"Sandbox pod '{pod.PodName}' cannot start ({pod.WaitingReason}){detail}");
+                sandbox.WaitingReason,
+                $"Sandbox '{sandbox.SandboxId}' cannot start ({sandbox.WaitingReason}){detail}");
         }
 
         if (isCancelling)
@@ -291,7 +291,7 @@ public sealed class SandboxReconciler(
                     RunStatus.Cancelled,
                     RunOutcome.Cancelled,
                     "CANCEL_GRACE_EXPIRED",
-                    $"Sandbox pod '{pod.PodName}' did not terminate within {_options.CancelGracePeriod.TotalSeconds:0}s cancellation grace period.");
+                    $"Sandbox '{sandbox.SandboxId}' did not terminate within {_options.CancelGracePeriod.TotalSeconds:0}s cancellation grace period.");
             }
         }
 
@@ -303,19 +303,19 @@ public sealed class SandboxReconciler(
                     RunStatus.TimedOut,
                     RunOutcome.TimedOut,
                     "HEARTBEAT_TIMEOUT",
-                    $"No heartbeat received from pod '{pod.PodName}' for more than {_options.ZombieTimeout.TotalSeconds:0}s.");
+                    $"No heartbeat received from sandbox '{sandbox.SandboxId}' for more than {_options.ZombieTimeout.TotalSeconds:0}s.");
             }
         }
         else if (now - run.StartedAt > _options.PodStartupTimeout)
         {
-            var waitingDetail = string.IsNullOrWhiteSpace(pod.WaitingReason)
+            var waitingDetail = string.IsNullOrWhiteSpace(sandbox.WaitingReason)
                 ? string.Empty
-                : $" (waiting: {pod.WaitingReason})";
+                : $" (waiting: {sandbox.WaitingReason})";
             return new ReconcileAction(
                 RunStatus.TimedOut,
                 RunOutcome.TimedOut,
                 "POD_STARTUP_TIMEOUT",
-                $"Pod '{pod.PodName}' did not become ready within {_options.PodStartupTimeout.TotalSeconds:0}s{waitingDetail}.");
+                $"Sandbox '{sandbox.SandboxId}' did not become ready within {_options.PodStartupTimeout.TotalSeconds:0}s{waitingDetail}.");
         }
 
         return null;

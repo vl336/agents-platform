@@ -40,7 +40,7 @@ public sealed class GitHubSandboxTokenTests
         var request = new StartSandboxRequest(
             TaskId: taskId,
             RunId: runId,
-            ExistingPvcName: null,
+            ExistingVolumeId: null,
             ProxyHost: ProxyOptions.DefaultHost,
             ProxyPort: 10801,
             HarnessType: HarnessType.Agy,

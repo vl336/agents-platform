@@ -30,9 +30,9 @@ public sealed class KubernetesSandboxOrchestrator(
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var pvcName = string.IsNullOrWhiteSpace(request.ExistingPvcName)
+        var pvcName = string.IsNullOrWhiteSpace(request.ExistingVolumeId)
             ? SandboxResourceNames.PvcName(request.TaskId)
-            : request.ExistingPvcName.Trim();
+            : request.ExistingVolumeId.Trim();
         var podName = SandboxResourceNames.PodName(request.RunId);
         var secretName = SandboxResourceNames.SecretName(request.RunId);
 
@@ -60,7 +60,7 @@ public sealed class KubernetesSandboxOrchestrator(
                 _options.Namespace,
                 pvcName);
 
-            return new StartedSandbox(pvcName, podName, secretName);
+            return new StartedSandbox(SandboxId: podName, VolumeId: pvcName, SecretName: secretName);
         }
         catch
         {
@@ -83,12 +83,12 @@ public sealed class KubernetesSandboxOrchestrator(
 
     public async Task CleanupRunAsync(
         Guid runId,
-        string? podName = null,
+        string? sandboxId = null,
         CancellationToken cancellationToken = default)
     {
-        var effectivePodName = string.IsNullOrWhiteSpace(podName)
+        var effectivePodName = string.IsNullOrWhiteSpace(sandboxId)
             ? SandboxResourceNames.PodName(runId)
-            : podName.Trim();
+            : sandboxId.Trim();
         var secretName = SandboxResourceNames.SecretName(runId);
 
         List<Exception>? errors = null;
@@ -122,7 +122,7 @@ public sealed class KubernetesSandboxOrchestrator(
         }
     }
 
-    public async Task<IReadOnlyList<SandboxPodObservedState>> ListManagedPodsAsync(
+    public async Task<IReadOnlyList<SandboxObservedState>> ListManagedSandboxesAsync(
         CancellationToken cancellationToken = default)
     {
         var podList = await _kubernetes.CoreV1.ListNamespacedPodAsync(
@@ -130,7 +130,7 @@ public sealed class KubernetesSandboxOrchestrator(
             labelSelector: SandboxResourceNames.ManagedPodsLabelSelector,
             cancellationToken: cancellationToken).ConfigureAwait(false);
 
-        var result = new List<SandboxPodObservedState>(podList.Items.Count);
+        var result = new List<SandboxObservedState>(podList.Items.Count);
         foreach (var pod in podList.Items)
         {
             result.Add(MapPodState(pod));
@@ -295,7 +295,7 @@ public sealed class KubernetesSandboxOrchestrator(
         pod.Spec?.Volumes?.Any(v =>
             string.Equals(v.PersistentVolumeClaim?.ClaimName, pvcName, StringComparison.Ordinal)) == true;
 
-    internal static SandboxPodObservedState MapPodState(V1Pod pod)
+    internal static SandboxObservedState MapPodState(V1Pod pod)
     {
         var labels = pod.Metadata?.Labels;
         Guid? runId = labels is not null &&
@@ -340,11 +340,11 @@ public sealed class KubernetesSandboxOrchestrator(
             ? new DateTimeOffset(DateTime.SpecifyKind(ts, DateTimeKind.Utc))
             : null;
 
-        return new SandboxPodObservedState(
-            PodName: pod.Metadata?.Name ?? string.Empty,
+        return new SandboxObservedState(
+            SandboxId: pod.Metadata?.Name ?? string.Empty,
             RunId: runId,
             TaskId: taskId,
-            PvcName: pvcName,
+            VolumeId: pvcName,
             Phase: pod.Status?.Phase ?? "Unknown",
             TerminationReason: terminationReason,
             ExitCode: exitCode,
