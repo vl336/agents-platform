@@ -395,7 +395,6 @@ public sealed class AgyHarnessExecutionIntegrationTests(PostgresContainerFixture
             builder.Services.AddSingleton<IRunnerCommandDispatcher>(sp => sp.GetRequiredService<RunnerConnectionRegistry>());
             builder.Services.AddSingleton<RunnerEventProcessor>();
             builder.Services.AddSingleton<ITaskMessagingService, TaskMessagingService>();
-            builder.Services.AddSingleton<GitHubSandboxTokenProvider>();
             builder.Services.AddSingleton<ISandboxService, SandboxService>();
             builder.Services.AddSingleton<TaskDispatcher>();
 

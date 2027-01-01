@@ -45,7 +45,6 @@ public class TaskDispatcherTests
         Assert.Equal(task.Id, sandbox.LastStartRequest!.AgentTaskId);
         Assert.Equal(run.Id, sandbox.LastStartRequest.TaskRunId);
         Assert.Equal(task.VolumeId, sandbox.LastStartRequest.VolumeId);
-        Assert.Equal(task.RepositoryUrl, sandbox.LastStartRequest.RepositoryUrl);
         Assert.Equal(run.HarnessType, sandbox.LastStartRequest.HarnessType);
         Assert.Equal(0, sandbox.StopCalls);
         Assert.Empty(uow.TaskRunRepo.MarkedFailed);

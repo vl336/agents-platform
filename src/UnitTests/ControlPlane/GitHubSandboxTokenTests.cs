@@ -1,6 +1,4 @@
 using ControlPlane.Orchestration;
-using ControlPlane.Services;
-using Microsoft.Extensions.Options;
 using PodRunner.Harness;
 using Shared.Protocol;
 
@@ -8,28 +6,6 @@ namespace UnitTests.ControlPlane;
 
 public sealed class GitHubSandboxTokenTests
 {
-    [Fact]
-    public void SandboxTokenProvider_ResolvesLeastPrivilegeRepoScopedTokenOnly()
-    {
-        var options = new GitHubSandboxTokenOptions
-        {
-            AllowedRepositories = ["vl336/agents-platform", "vl336/fallback-repo"],
-            RepositorySandboxTokens = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["vl336/agents-platform"] = "ghp_repo_specific_token"
-            },
-            DefaultSandboxToken = "ghp_allowed_fallback"
-        };
-
-        var provider = new GitHubSandboxTokenProvider(Options.Create(options));
-
-        Assert.Equal("ghp_repo_specific_token", provider.ResolveTokenForRepository("https://github.com/vl336/agents-platform.git"));
-        Assert.Equal("ghp_repo_specific_token", provider.ResolveTokenForRepository("https://github.com/VL336/AGENTS-PLATFORM"));
-        Assert.Equal("ghp_allowed_fallback", provider.ResolveTokenForRepository("https://github.com/vl336/fallback-repo.git"));
-        Assert.Null(provider.ResolveTokenForRepository("https://github.com/other/unlisted-repo.git"));
-        Assert.Null(provider.ResolveTokenForRepository("https://gitlab.com/vl336/agents-platform.git"));
-    }
-
     [Fact]
     public void KubernetesSandboxSpecBuilder_InjectsGhTokenViaSecret_OnlyWhenProvided()
     {

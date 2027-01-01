@@ -1,6 +1,7 @@
 using ControlPlane.Data.UnitOfWork;
 using ControlPlane.Orchestration;
 using ControlPlane.RunnerChannel;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Shared.Protocol;
@@ -11,7 +12,6 @@ public sealed record SandboxStartRequest(
     Guid AgentTaskId,
     Guid TaskRunId,
     string? VolumeId,
-    string RepositoryUrl,
     HarnessType HarnessType);
 
 public sealed record SandboxSession(
@@ -52,7 +52,7 @@ internal sealed class SandboxService(
     IRunnerTokenService tokenService,
     RunnerConnectionRegistry connectionRegistry,
     IOptions<ProxyOptions> proxyOptionsAccessor,
-    GitHubSandboxTokenProvider gitHubTokenProvider,
+    IConfiguration configuration,
     ILogger<SandboxService> logger) : ISandboxService
 {
     private readonly ProxyOptions _proxyOptions = proxyOptionsAccessor.Value;
@@ -74,7 +74,8 @@ internal sealed class SandboxService(
             .ConfigureAwait(false);
 
         var authToken = tokenService.IssueToken(request.TaskRunId, request.AgentTaskId, expectedSandboxId);
-        var scopedGitHubToken = gitHubTokenProvider.ResolveTokenForRepository(request.RepositoryUrl);
+        var rawGitHubToken = configuration["GITHUB_SANDBOX_TOKEN"];
+        var gitHubToken = string.IsNullOrWhiteSpace(rawGitHubToken) ? null : rawGitHubToken.Trim();
 
         var started = await sandboxOrchestrator.StartSandboxAsync(
             new SandboxLaunchSpec(
@@ -85,7 +86,7 @@ internal sealed class SandboxService(
                 ProxyPort: _proxyOptions.Port,
                 HarnessType: request.HarnessType,
                 AuthToken: authToken,
-                GitHubToken: scopedGitHubToken),
+                GitHubToken: gitHubToken),
             cancellationToken).ConfigureAwait(false);
 
         if (!string.Equals(started.VolumeId, expectedVolumeId, StringComparison.Ordinal) ||
@@ -95,7 +96,7 @@ internal sealed class SandboxService(
                 .ConfigureAwait(false);
         }
 
-        var hasGitHubToken = !string.IsNullOrWhiteSpace(scopedGitHubToken);
+        var hasGitHubToken = gitHubToken is not null;
 
         logger.LogDebug(
             "Started sandbox '{SandboxId}' on volume '{VolumeId}' for task {AgentTaskId} run {TaskRunId} (hasGhToken={HasGhToken})",
