@@ -262,7 +262,7 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
             StartedSandbox? started = null;
             try
             {
-                started = await orchestrator.StartSandboxAsync(new StartSandboxRequest(
+                started = await orchestrator.StartSandboxAsync(new SandboxLaunchSpec(
                     TaskId: taskId,
                     RunId: runId,
                     ExistingVolumeId: null,
@@ -364,7 +364,7 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
     {
         public List<Guid> CleanedRunIds { get; } = [];
 
-        public Task<StartedSandbox> StartSandboxAsync(StartSandboxRequest request, CancellationToken cancellationToken = default) =>
+        public Task<StartedSandbox> StartSandboxAsync(SandboxLaunchSpec spec, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
         public Task CleanupRunAsync(Guid runId, string? sandboxId = null, CancellationToken cancellationToken = default)

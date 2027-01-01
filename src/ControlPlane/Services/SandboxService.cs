@@ -77,7 +77,7 @@ internal sealed class SandboxService(
         var scopedGitHubToken = gitHubTokenProvider.ResolveTokenForRepository(request.RepositoryUrl);
 
         var started = await sandboxOrchestrator.StartSandboxAsync(
-            new StartSandboxRequest(
+            new SandboxLaunchSpec(
                 TaskId: request.AgentTaskId,
                 RunId: request.TaskRunId,
                 ExistingVolumeId: expectedVolumeId,

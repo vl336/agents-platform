@@ -37,7 +37,7 @@ public sealed class GitHubSandboxTokenTests
         var taskId = Guid.NewGuid();
         var runId = Guid.NewGuid();
 
-        var request = new StartSandboxRequest(
+        var spec = new SandboxLaunchSpec(
             TaskId: taskId,
             RunId: runId,
             ExistingVolumeId: null,
@@ -53,12 +53,12 @@ public sealed class GitHubSandboxTokenTests
             runId,
             "runner-jwt",
             options,
-            request.GitHubToken);
+            spec.GitHubToken);
         var pod = KubernetesSandboxSpecBuilder.BuildPod(
             "agent-run-gh",
             "agent-pvc-gh",
             "agent-secret-gh",
-            request,
+            spec,
             options);
 
         Assert.Equal("ghp_scoped_pat", secret.StringData[ProtocolConstants.GitHubTokenEnvironmentVariable]);
@@ -69,7 +69,7 @@ public sealed class GitHubSandboxTokenTests
         Assert.Equal(ProtocolConstants.GitHubTokenEnvironmentVariable, ghEnv.ValueFrom.SecretKeyRef.Key);
         Assert.True(ghEnv.ValueFrom.SecretKeyRef.Optional);
 
-        var requestWithoutToken = request with { GitHubToken = null };
+        var specWithoutToken = spec with { GitHubToken = null };
         var secretWithoutToken = KubernetesSandboxSpecBuilder.BuildRunSecret(
             "agent-secret-nogh",
             taskId,
@@ -80,7 +80,7 @@ public sealed class GitHubSandboxTokenTests
             "agent-run-nogh",
             "agent-pvc-gh",
             "agent-secret-nogh",
-            requestWithoutToken,
+            specWithoutToken,
             options);
 
         Assert.False(secretWithoutToken.StringData.ContainsKey(ProtocolConstants.GitHubTokenEnvironmentVariable));

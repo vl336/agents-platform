@@ -27,7 +27,7 @@ public sealed class KubernetesSandboxSpecBuilderTests
             MaxRunDurationSeconds = 1800
         };
 
-        var request = new StartSandboxRequest(
+        var request = new SandboxLaunchSpec(
             TaskId: taskId,
             RunId: runId,
             ExistingVolumeId: null,
@@ -89,7 +89,7 @@ public sealed class KubernetesSandboxSpecBuilderTests
             SandboxResourceNames.PodName(runId),
             SandboxResourceNames.PvcName(taskId),
             SandboxResourceNames.SecretName(runId),
-            new StartSandboxRequest(taskId, runId, null, ProxyOptions.DefaultHost, 10801, HarnessType.Agy, "tok"),
+            new SandboxLaunchSpec(taskId, runId, null, ProxyOptions.DefaultHost, 10801, HarnessType.Agy, "tok"),
             options);
         Assert.Equal("agents-platform/pod-runner-agy:v1", agyPod.Spec.Containers[0].Image);
 
@@ -97,7 +97,7 @@ public sealed class KubernetesSandboxSpecBuilderTests
             SandboxResourceNames.PodName(runId),
             SandboxResourceNames.PvcName(taskId),
             SandboxResourceNames.SecretName(runId),
-            new StartSandboxRequest(taskId, runId, null, ProxyOptions.DefaultHost, 10801, (HarnessType)999, "tok"),
+            new SandboxLaunchSpec(taskId, runId, null, ProxyOptions.DefaultHost, 10801, (HarnessType)999, "tok"),
             options));
     }
 
@@ -112,7 +112,7 @@ public sealed class KubernetesSandboxSpecBuilderTests
             SandboxResourceNames.PodName(runId),
             SandboxResourceNames.PvcName(taskId),
             SandboxResourceNames.SecretName(runId),
-            new StartSandboxRequest(taskId, runId, null, ProxyOptions.DefaultHost, port, HarnessType.Mock, "tok"),
+            new SandboxLaunchSpec(taskId, runId, null, ProxyOptions.DefaultHost, port, HarnessType.Mock, "tok"),
             new SandboxOrchestrationOptions()));
     }
 
@@ -132,7 +132,7 @@ public sealed class KubernetesSandboxSpecBuilderTests
             SandboxResourceNames.PodName(runId),
             SandboxResourceNames.PvcName(taskId),
             SandboxResourceNames.SecretName(runId),
-            new StartSandboxRequest(taskId, runId, null, proxyHost, 10801, HarnessType.Mock, "tok"),
+            new SandboxLaunchSpec(taskId, runId, null, proxyHost, 10801, HarnessType.Mock, "tok"),
             new SandboxOrchestrationOptions()));
     }
 
@@ -145,7 +145,7 @@ public sealed class KubernetesSandboxSpecBuilderTests
             SandboxResourceNames.PodName(runId),
             SandboxResourceNames.PvcName(taskId),
             SandboxResourceNames.SecretName(runId),
-            new StartSandboxRequest(taskId, runId, null, "::1", 10801, HarnessType.Mock, "tok"),
+            new SandboxLaunchSpec(taskId, runId, null, "::1", 10801, HarnessType.Mock, "tok"),
             new SandboxOrchestrationOptions());
 
         Assert.Contains(pod.Spec.Containers[0].Env, e => e.Name == "PROXY_URL" && e.Value == "http://[::1]:10801");
@@ -160,7 +160,7 @@ public sealed class KubernetesSandboxSpecBuilderTests
             SandboxResourceNames.PodName(runId),
             SandboxResourceNames.PvcName(taskId),
             SandboxResourceNames.SecretName(runId),
-            new StartSandboxRequest(taskId, runId, null, ProxyOptions.DefaultHost, 10801, HarnessType.Mock, "tok"),
+            new SandboxLaunchSpec(taskId, runId, null, ProxyOptions.DefaultHost, 10801, HarnessType.Mock, "tok"),
             new SandboxOrchestrationOptions { RunnerUid = 0 }));
     }
 

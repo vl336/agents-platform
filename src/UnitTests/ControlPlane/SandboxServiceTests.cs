@@ -36,10 +36,10 @@ public class SandboxServiceTests
         Assert.Equal(expectedVolumeId, session.VolumeId);
         Assert.Equal($"tok:{request.TaskRunId}:{request.AgentTaskId}:{expectedSandboxId}", session.AuthToken);
 
-        Assert.NotNull(orchestrator.LastStartRequest);
-        Assert.Equal(expectedVolumeId, orchestrator.LastStartRequest!.ExistingVolumeId);
-        Assert.Equal("proxy.local", orchestrator.LastStartRequest.ProxyHost);
-        Assert.Equal(1080, orchestrator.LastStartRequest.ProxyPort);
+        Assert.NotNull(orchestrator.LastLaunchSpec);
+        Assert.Equal(expectedVolumeId, orchestrator.LastLaunchSpec!.ExistingVolumeId);
+        Assert.Equal("proxy.local", orchestrator.LastLaunchSpec.ProxyHost);
+        Assert.Equal(1080, orchestrator.LastLaunchSpec.ProxyPort);
     }
 
     [Fact]
@@ -54,7 +54,7 @@ public class SandboxServiceTests
 
         await service.StartAsync(request);
 
-        Assert.Equal("agent-pvc-existing", orchestrator.LastStartRequest!.ExistingVolumeId);
+        Assert.Equal("agent-pvc-existing", orchestrator.LastLaunchSpec!.ExistingVolumeId);
         Assert.Equal("agent-pvc-existing", Assert.Single(uow.AgentTaskRepo.VolumeUpdates).VolumeId);
     }
 
@@ -103,7 +103,7 @@ public class SandboxServiceTests
         var session = await service.StartAsync(request);
 
         Assert.True(session.HasGitHubToken);
-        Assert.Equal("ghp_super_secret_token", orchestrator.LastStartRequest!.GitHubToken);
+        Assert.Equal("ghp_super_secret_token", orchestrator.LastLaunchSpec!.GitHubToken);
 
         var rendered = session.ToString();
         Assert.Contains("AuthToken = [REDACTED]", rendered, StringComparison.Ordinal);
@@ -181,25 +181,25 @@ public class SandboxServiceTests
 
     private sealed class RecordingOrchestrator(List<string> events) : ISandboxOrchestrator
     {
-        public StartSandboxRequest? LastStartRequest { get; private set; }
+        public SandboxLaunchSpec? LastLaunchSpec { get; private set; }
         public StartedSandbox? OverrideStarted { get; set; }
         public List<(Guid RunId, string? SandboxId)> CleanupCalls { get; } = [];
 
-        public Task<StartedSandbox> StartSandboxAsync(StartSandboxRequest request, CancellationToken cancellationToken = default)
+        public Task<StartedSandbox> StartSandboxAsync(SandboxLaunchSpec spec, CancellationToken cancellationToken = default)
         {
             events.Add("start-orchestrator");
-            LastStartRequest = request;
+            LastLaunchSpec = spec;
 
             if (OverrideStarted is not null)
             {
                 return Task.FromResult(OverrideStarted);
             }
 
-            var volumeId = string.IsNullOrWhiteSpace(request.ExistingVolumeId)
-                ? SandboxResourceNames.PvcName(request.TaskId)
-                : request.ExistingVolumeId.Trim();
-            var sandboxId = SandboxResourceNames.PodName(request.RunId);
-            return Task.FromResult(new StartedSandbox(SandboxId: sandboxId, VolumeId: volumeId, SecretName: SandboxResourceNames.SecretName(request.RunId)));
+            var volumeId = string.IsNullOrWhiteSpace(spec.ExistingVolumeId)
+                ? SandboxResourceNames.PvcName(spec.TaskId)
+                : spec.ExistingVolumeId.Trim();
+            var sandboxId = SandboxResourceNames.PodName(spec.RunId);
+            return Task.FromResult(new StartedSandbox(SandboxId: sandboxId, VolumeId: volumeId, SecretName: SandboxResourceNames.SecretName(spec.RunId)));
         }
 
         public Task CleanupRunAsync(Guid runId, string? sandboxId = null, CancellationToken cancellationToken = default)

@@ -103,7 +103,7 @@ public sealed class SandboxOrchestrationOptions
     public string? KubeContext { get; set; }
 }
 
-public sealed record StartSandboxRequest(
+public sealed record SandboxLaunchSpec(
     Guid TaskId,
     Guid RunId,
     string? ExistingVolumeId,
@@ -114,7 +114,7 @@ public sealed record StartSandboxRequest(
     string? GitHubToken = null)
 {
     public override string ToString() =>
-        $"StartSandboxRequest {{ TaskId = {TaskId}, RunId = {RunId}, ExistingVolumeId = {ExistingVolumeId}, ProxyHost = {ProxyHost}, ProxyPort = {ProxyPort}, HarnessType = {HarnessType}, AuthToken = [REDACTED], HasGitHubToken = {!string.IsNullOrWhiteSpace(GitHubToken)} }}";
+        $"SandboxLaunchSpec {{ TaskId = {TaskId}, RunId = {RunId}, ExistingVolumeId = {ExistingVolumeId}, ProxyHost = {ProxyHost}, ProxyPort = {ProxyPort}, HarnessType = {HarnessType}, AuthToken = [REDACTED], HasGitHubToken = {!string.IsNullOrWhiteSpace(GitHubToken)} }}";
 }
 
 public sealed record StartedSandbox(
@@ -138,7 +138,7 @@ public sealed record SandboxObservedState(
 public interface ISandboxOrchestrator
 {
     Task<StartedSandbox> StartSandboxAsync(
-        StartSandboxRequest request,
+        SandboxLaunchSpec spec,
         CancellationToken cancellationToken = default);
 
     Task CleanupRunAsync(

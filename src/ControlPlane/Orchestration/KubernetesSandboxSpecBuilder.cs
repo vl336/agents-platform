@@ -126,23 +126,23 @@ public static class KubernetesSandboxSpecBuilder
         string podName,
         string pvcName,
         string secretName,
-        StartSandboxRequest request,
+        SandboxLaunchSpec spec,
         SandboxOrchestrationOptions options)
     {
-        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(spec);
         ArgumentNullException.ThrowIfNull(options);
         SandboxResourceNames.ValidateDnsLabel(podName, nameof(podName));
         SandboxResourceNames.ValidateDnsLabel(pvcName, nameof(pvcName));
         SandboxResourceNames.ValidateDnsLabel(secretName, nameof(secretName));
 
-        if (!ProxyOptions.IsValidHost(request.ProxyHost))
+        if (!ProxyOptions.IsValidHost(spec.ProxyHost))
         {
-            throw new ArgumentException("ProxyHost must be a valid hostname or IP address.", nameof(request));
+            throw new ArgumentException("ProxyHost must be a valid hostname or IP address.", nameof(spec));
         }
 
-        if (request.ProxyPort is < 1 or > 65535)
+        if (spec.ProxyPort is < 1 or > 65535)
         {
-            throw new ArgumentOutOfRangeException(nameof(request), "ProxyPort must be between 1 and 65535.");
+            throw new ArgumentOutOfRangeException(nameof(spec), "ProxyPort must be between 1 and 65535.");
         }
 
         if (options.RunnerUid <= 0 || options.RunnerGid <= 0)
@@ -155,13 +155,13 @@ public static class KubernetesSandboxSpecBuilder
             throw new ArgumentOutOfRangeException(nameof(options), "MaxRunDurationSeconds must be > 0.");
         }
 
-        var image = ResolveImage(request.HarnessType, options);
-        var proxyUrl = ProxyOptions.FormatProxyUrl(request.ProxyHost, request.ProxyPort);
+        var image = ResolveImage(spec.HarnessType, options);
+        var proxyUrl = ProxyOptions.FormatProxyUrl(spec.ProxyHost, spec.ProxyPort);
 
         var envVars = new List<V1EnvVar>
         {
             new() { Name = "CONTROL_PLANE_URL", Value = options.ControlPlaneUrl },
-            new() { Name = "RUNNER_RUN_ID", Value = request.RunId.ToString("D") },
+            new() { Name = "RUNNER_RUN_ID", Value = spec.RunId.ToString("D") },
             new() { Name = "PROXY_URL", Value = proxyUrl },
             new() { Name = "WORKSPACE_DIR", Value = "/workspace" },
             new() { Name = "HOME", Value = "/home/agent" },
@@ -188,7 +188,7 @@ public static class KubernetesSandboxSpecBuilder
             }
         };
 
-        if (!string.IsNullOrWhiteSpace(request.GitHubToken))
+        if (!string.IsNullOrWhiteSpace(spec.GitHubToken))
         {
             envVars.Add(new V1EnvVar
             {
@@ -312,8 +312,8 @@ public static class KubernetesSandboxSpecBuilder
                     [SandboxResourceNames.ManagedByLabel] = SandboxResourceNames.ManagedByValue,
                     [SandboxResourceNames.PartOfLabel] = SandboxResourceNames.PartOfValue,
                     [SandboxResourceNames.ComponentLabel] = SandboxResourceNames.ComponentValue,
-                    [SandboxResourceNames.TaskIdLabel] = request.TaskId.ToString("D"),
-                    [SandboxResourceNames.RunIdLabel] = request.RunId.ToString("D"),
+                    [SandboxResourceNames.TaskIdLabel] = spec.TaskId.ToString("D"),
+                    [SandboxResourceNames.RunIdLabel] = spec.RunId.ToString("D"),
                     [SandboxResourceNames.PvcNameLabel] = pvcName
                 }
             },

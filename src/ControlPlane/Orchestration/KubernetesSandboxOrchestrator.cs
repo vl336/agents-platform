@@ -25,30 +25,30 @@ public sealed class KubernetesSandboxOrchestrator(
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     public async Task<StartedSandbox> StartSandboxAsync(
-        StartSandboxRequest request,
+        SandboxLaunchSpec spec,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(spec);
 
-        var pvcName = string.IsNullOrWhiteSpace(request.ExistingVolumeId)
-            ? SandboxResourceNames.PvcName(request.TaskId)
-            : request.ExistingVolumeId.Trim();
-        var podName = SandboxResourceNames.PodName(request.RunId);
-        var secretName = SandboxResourceNames.SecretName(request.RunId);
+        var pvcName = string.IsNullOrWhiteSpace(spec.ExistingVolumeId)
+            ? SandboxResourceNames.PvcName(spec.TaskId)
+            : spec.ExistingVolumeId.Trim();
+        var podName = SandboxResourceNames.PodName(spec.RunId);
+        var secretName = SandboxResourceNames.SecretName(spec.RunId);
 
-        await EnsurePvcExistsAsync(pvcName, request.TaskId, cancellationToken).ConfigureAwait(false);
+        await EnsurePvcExistsAsync(pvcName, spec.TaskId, cancellationToken).ConfigureAwait(false);
         await WaitForPvcReleaseAsync(pvcName, cancellationToken).ConfigureAwait(false);
         await CreateRunSecretAsync(
             secretName,
-            request.TaskId,
-            request.RunId,
-            request.AuthToken,
-            request.GitHubToken,
+            spec.TaskId,
+            spec.RunId,
+            spec.AuthToken,
+            spec.GitHubToken,
             cancellationToken).ConfigureAwait(false);
 
         try
         {
-            var pod = KubernetesSandboxSpecBuilder.BuildPod(podName, pvcName, secretName, request, _options);
+            var pod = KubernetesSandboxSpecBuilder.BuildPod(podName, pvcName, secretName, spec, _options);
             await _kubernetes.CoreV1.CreateNamespacedPodAsync(
                 pod,
                 _options.Namespace,
