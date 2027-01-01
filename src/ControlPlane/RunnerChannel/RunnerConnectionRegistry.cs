@@ -158,10 +158,6 @@ public sealed class RunnerConnectionRegistry(
         }
     }
 
-    /// <summary>
-    /// Marks the run as closed/terminal, clears buffered commands (including any AuthCodeCommand),
-    /// and optionally aborts an active connection.
-    /// </summary>
     public void CloseRun(Guid runId, bool abortActiveConnection = false)
     {
         var state = _runs.GetOrAdd(runId, _ => new RunConnectionState());
