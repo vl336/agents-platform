@@ -7,6 +7,24 @@ namespace ControlPlane.RunnerChannel;
 
 public interface IRunnerCommandDispatcher
 {
+    string? RegisterConnection(Guid runId, string connectionId, Action abortCallback);
+
+    void UnregisterConnection(Guid runId, string connectionId);
+
+    void MarkCancelRequested(Guid runId);
+
+    bool IsCancelRequested(Guid runId);
+
+    bool HasSentStartTask(Guid runId);
+
+    void AcknowledgeCommand(Guid runId, Guid commandId);
+
+    /// <summary>
+    /// Marks the run as closed/terminal, clears buffered commands (including any AuthCodeCommand),
+    /// and optionally aborts an active connection.
+    /// </summary>
+    void CloseRun(Guid runId, bool abortActiveConnection = false);
+
     /// <summary>
     /// Enqueues a command for the given <paramref name="runId"/> and attempts immediate delivery.
     /// Returns <c>false</c> if the run has already been closed/marked terminal so callers can

@@ -35,8 +35,7 @@ public static class RunnerChannelExtensions
             builder.Configuration.GetSection(TaskDispatcherOptions.SectionName));
 
         builder.Services.AddRunnerAuthentication();
-        builder.Services.AddSingleton<RunnerConnectionRegistry>();
-        builder.Services.AddSingleton<IRunnerCommandDispatcher>(sp => sp.GetRequiredService<RunnerConnectionRegistry>());
+        builder.Services.AddSingleton<IRunnerCommandDispatcher, RunnerConnectionRegistry>();
         builder.Services.AddSingleton<RunnerEventProcessor>();
         builder.Services.AddSingleton<ITaskMessagingService, TaskMessagingService>();
         builder.Services.AddSingleton<ISandboxService, SandboxService>();

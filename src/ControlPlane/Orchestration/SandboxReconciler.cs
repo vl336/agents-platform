@@ -24,7 +24,7 @@ public sealed class SandboxReconciler(
     IOptions<SandboxOrchestrationOptions> optionsAccessor,
     ILogger<SandboxReconciler> logger,
     TimeProvider? timeProvider = null,
-    RunnerConnectionRegistry? connectionRegistry = null)
+    IRunnerCommandDispatcher? connectionRegistry = null)
 {
     private static readonly HashSet<string> FatalWaitingReasons = new(
         ["InvalidImageName", "CreateContainerConfigError", "ErrImageNeverPull"],
@@ -39,7 +39,7 @@ public sealed class SandboxReconciler(
     private readonly ILogger<SandboxReconciler> _logger =
         logger ?? throw new ArgumentNullException(nameof(logger));
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
-    private readonly RunnerConnectionRegistry? _connectionRegistry = connectionRegistry;
+    private readonly IRunnerCommandDispatcher? _connectionRegistry = connectionRegistry;
     private readonly ConcurrentDictionary<Guid, DateTimeOffset> _cancellingObservedAt = new();
 
     public async Task<ReconcileSummary> ReconcileOnceAsync(CancellationToken cancellationToken = default)

@@ -37,7 +37,7 @@ public interface ITaskMessagingService
 
 public sealed class TaskMessagingService(
     IUnitOfWorkFactory<IControlPlaneUnitOfWork> unitOfWorkFactory,
-    RunnerConnectionRegistry connectionRegistry,
+    IRunnerCommandDispatcher connectionRegistry,
     ILogger<TaskMessagingService> logger,
     TimeProvider? timeProvider = null) : ITaskMessagingService
 {

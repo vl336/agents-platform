@@ -50,7 +50,7 @@ internal sealed class SandboxService(
     IUnitOfWorkFactory<IControlPlaneUnitOfWork> unitOfWorkFactory,
     ISandboxOrchestrator sandboxOrchestrator,
     IRunnerTokenService tokenService,
-    RunnerConnectionRegistry connectionRegistry,
+    IRunnerCommandDispatcher connectionRegistry,
     IOptions<ProxyOptions> proxyOptionsAccessor,
     IConfiguration configuration,
     ILogger<SandboxService> logger) : ISandboxService

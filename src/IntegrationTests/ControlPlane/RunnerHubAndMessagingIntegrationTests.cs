@@ -475,8 +475,7 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
             }
 
             builder.Services.AddRunnerAuthentication();
-            builder.Services.AddSingleton<RunnerConnectionRegistry>();
-            builder.Services.AddSingleton<IRunnerCommandDispatcher>(sp => sp.GetRequiredService<RunnerConnectionRegistry>());
+            builder.Services.AddSingleton<IRunnerCommandDispatcher, RunnerConnectionRegistry>();
             builder.Services.AddSingleton<RunnerEventProcessor>();
             builder.Services.AddSingleton<ITaskMessagingService, TaskMessagingService>();
             builder.Services.AddSingleton<ISandboxService, SandboxService>();
