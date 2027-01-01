@@ -52,11 +52,11 @@ const showPing = computed(() => activeRun !== null && activeRun.status !== 'canc
 
 const metaLine = computed(() => {
   if (!details) return ''
-  const pod = activeRun?.podName ?? latestRun?.podName ?? 'под не запущен'
+  const sandbox = activeRun?.sandboxId ?? latestRun?.sandboxId ?? 'сандбокс не запущен'
   const statusLabel = activeRun
     ? formatRunStatusLabel(activeRun.status)
     : formatTaskStatusLabel(details.status)
-  return `${shortId(details.id)} • ${pod} • ${details.branchName} • ${statusLabel}`
+  return `${shortId(details.id)} • ${sandbox} • ${details.branchName} • ${statusLabel}`
 })
 
 const chatTabClass = computed(() =>

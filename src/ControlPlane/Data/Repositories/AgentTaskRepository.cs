@@ -9,15 +9,15 @@ public class AgentTaskRepository(ControlPlaneDbContext dbContext) : IAgentTaskRe
 {
     // Select the oldest Pending task that:
     //  1. Has no active (non-terminal) TaskRun for the same TaskId.
-    //  2. If PvcName is set, is not in excludedPvcs and has no active TaskRun for the same PvcName.
+    //  2. If VolumeId is set, is not in excludedVolumes and has no active TaskRun for the same VolumeId.
     // Uses FOR UPDATE OF t SKIP LOCKED so concurrent workers never block on or double-claim rows.
     private const string ClaimCandidateSql = """
         SELECT t.*
         FROM "AgentTasks" AS t
         WHERE t."Status" = 'Pending'
           AND (
-              t."PvcName" IS NULL
-              OR NOT (t."PvcName" = ANY(@excludedPvcs))
+              t."VolumeId" IS NULL
+              OR NOT (t."VolumeId" = ANY(@excludedVolumes))
           )
           AND NOT EXISTS (
               SELECT 1
@@ -26,11 +26,11 @@ public class AgentTaskRepository(ControlPlaneDbContext dbContext) : IAgentTaskRe
                 AND r."Status" NOT IN ('Completed', 'Failed', 'Cancelled', 'TimedOut')
           )
           AND (
-              t."PvcName" IS NULL
+              t."VolumeId" IS NULL
               OR NOT EXISTS (
                   SELECT 1
                   FROM "TaskRuns" AS r
-                  WHERE r."PvcName" = t."PvcName"
+                  WHERE r."VolumeId" = t."VolumeId"
                     AND r."Status" NOT IN ('Completed', 'Failed', 'Cancelled', 'TimedOut')
               )
           )
@@ -88,37 +88,37 @@ public class AgentTaskRepository(ControlPlaneDbContext dbContext) : IAgentTaskRe
                 t.RepositoryUrl,
                 t.BranchName,
                 t.HarnessType,
-                t.PvcName,
+                t.VolumeId,
                 t.CreatedAt,
                 t.UpdatedAt))
             .ToListAsync(cancellationToken);
     }
 
     public Task<AgentTask?> TryLockNextClaimableAsync(
-        IReadOnlyCollection<string> excludedPvcs,
+        IReadOnlyCollection<string> excludedVolumes,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(excludedPvcs);
+        ArgumentNullException.ThrowIfNull(excludedVolumes);
 
-        var excludedPvcsParam = new NpgsqlParameter("excludedPvcs", NpgsqlDbType.Array | NpgsqlDbType.Text)
+        var excludedVolumesParam = new NpgsqlParameter("excludedVolumes", NpgsqlDbType.Array | NpgsqlDbType.Text)
         {
-            Value = excludedPvcs.Count == 0 ? Array.Empty<string>() : excludedPvcs.ToArray()
+            Value = excludedVolumes.Count == 0 ? Array.Empty<string>() : excludedVolumes.ToArray()
         };
 
         return dbContext.AgentTasks
-            .FromSqlRaw(ClaimCandidateSql, excludedPvcsParam)
+            .FromSqlRaw(ClaimCandidateSql, excludedVolumesParam)
             .FirstOrDefaultAsync(cancellationToken);
     }
 
-    public Task<int> UpdatePvcNameAsync(
+    public Task<int> UpdateVolumeIdAsync(
         Guid id,
-        string pvcName,
+        string volumeId,
         DateTimeOffset updatedAt,
         CancellationToken cancellationToken = default) =>
         dbContext.AgentTasks
             .Where(t => t.Id == id)
             .ExecuteUpdateAsync(
-                s => s.SetProperty(t => t.PvcName, pvcName)
+                s => s.SetProperty(t => t.VolumeId, volumeId)
                       .SetProperty(t => t.UpdatedAt, updatedAt),
                 cancellationToken);
 

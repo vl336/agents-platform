@@ -10,7 +10,7 @@ public sealed record AgentTaskSummary(
     string RepositoryUrl,
     string BranchName,
     HarnessType HarnessType,
-    string? PvcName,
+    string? VolumeId,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt);
 
@@ -32,12 +32,12 @@ public interface IAgentTaskRepository
         CancellationToken cancellationToken = default);
 
     Task<AgentTask?> TryLockNextClaimableAsync(
-        IReadOnlyCollection<string> excludedPvcs,
+        IReadOnlyCollection<string> excludedVolumes,
         CancellationToken cancellationToken = default);
 
-    Task<int> UpdatePvcNameAsync(
+    Task<int> UpdateVolumeIdAsync(
         Guid id,
-        string pvcName,
+        string volumeId,
         DateTimeOffset updatedAt,
         CancellationToken cancellationToken = default);
 

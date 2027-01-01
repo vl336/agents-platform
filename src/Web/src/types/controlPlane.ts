@@ -42,15 +42,15 @@ export interface TaskListItem {
   repositoryUrl: string
   branchName: string
   harnessType: HarnessType
-  pvcName: string | null
+  volumeId: string | null
   createdAt: string
   updatedAt: string
 }
 
 export interface TaskRunItem {
   id: string
-  podName: string | null
-  pvcName: string | null
+  sandboxId: string | null
+  volumeId: string | null
   harnessType: HarnessType
   status: RunStatus
   outcome: RunOutcome | null
@@ -81,7 +81,7 @@ export interface TaskDetails {
   repositoryUrl: string
   branchName: string
   harnessType: HarnessType
-  pvcName: string | null
+  volumeId: string | null
   createdAt: string
   updatedAt: string
   runs: readonly TaskRunItem[]
@@ -104,7 +104,7 @@ export interface CreateTaskResponse {
   repositoryUrl: string
   branchName: string
   harnessType: HarnessType
-  pvcName: string | null
+  volumeId: string | null
   createdAt: string
 }
 

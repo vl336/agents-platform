@@ -79,7 +79,7 @@ public sealed class SandboxReconciler(
             }
 
             reconciledRuns++;
-            runsToCleanup.Add((run.Id, sandbox?.SandboxId ?? run.PodName));
+            runsToCleanup.Add((run.Id, sandbox?.SandboxId ?? run.SandboxId));
             _cancellingObservedAt.TryRemove(run.Id, out _);
 
             _connectionRegistry?.CloseRun(run.Id, abortActiveConnection: true);
@@ -208,7 +208,7 @@ public sealed class SandboxReconciler(
                     "Sandbox terminated while cancelling.");
             }
 
-            if (!string.IsNullOrWhiteSpace(run.PodName))
+            if (!string.IsNullOrWhiteSpace(run.SandboxId))
             {
                 if (now - run.StartedAt < _options.MissingPodGracePeriod)
                 {
@@ -219,7 +219,7 @@ public sealed class SandboxReconciler(
                     RunStatus.Failed,
                     RunOutcome.Failed,
                     "POD_MISSING",
-                    $"Sandbox '{run.PodName}' disappeared while run was '{run.Status}'.");
+                    $"Sandbox '{run.SandboxId}' disappeared while run was '{run.Status}'.");
             }
 
             if (now - run.StartedAt > _options.PodStartupTimeout)

@@ -1,11 +1,18 @@
-using ControlPlane.Data.Entities;
 using ControlPlane.Data.UnitOfWork;
 using ControlPlane.Orchestration;
 using ControlPlane.RunnerChannel;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Shared.Protocol;
 
 namespace ControlPlane.Services;
+
+public sealed record SandboxStartRequest(
+    Guid TaskId,
+    Guid RunId,
+    string? VolumeId,
+    string RepositoryUrl,
+    HarnessType HarnessType);
 
 public sealed record SandboxSession(
     Guid TaskId,
@@ -22,13 +29,12 @@ public sealed record SandboxSession(
 public interface ISandboxService
 {
     /// <summary>
-    /// Starts a sandbox attached to the task's persistent volume for the given run,
-    /// persisting sandbox/volume binding before launch, issuing credentials, and starting
-    /// the underlying sandbox runtime.
+    /// Starts a sandbox attached to the specified persistent volume (or creates a new volume
+    /// when <see cref="SandboxStartRequest.VolumeId"/> is not provided), persisting sandbox/volume
+    /// binding before launch, issuing credentials, and starting the underlying sandbox runtime.
     /// </summary>
     Task<SandboxSession> StartAsync(
-        AgentTask task,
-        TaskRun run,
+        SandboxStartRequest request,
         CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -52,41 +58,32 @@ internal sealed class SandboxService(
     private readonly ProxyOptions _proxyOptions = proxyOptionsAccessor.Value;
 
     public async Task<SandboxSession> StartAsync(
-        AgentTask task,
-        TaskRun run,
+        SandboxStartRequest request,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(task);
-        ArgumentNullException.ThrowIfNull(run);
+        ArgumentNullException.ThrowIfNull(request);
 
-        if (run.TaskId != task.Id)
-        {
-            throw new ArgumentException(
-                $"TaskRun '{run.Id}' belongs to task '{run.TaskId}', expected '{task.Id}'.",
-                nameof(run));
-        }
-
-        var expectedSandboxId = SandboxResourceNames.PodName(run.Id);
-        var expectedVolumeId = string.IsNullOrWhiteSpace(task.PvcName)
-            ? SandboxResourceNames.PvcName(task.Id)
-            : task.PvcName.Trim();
+        var expectedSandboxId = SandboxResourceNames.PodName(request.RunId);
+        var expectedVolumeId = string.IsNullOrWhiteSpace(request.VolumeId)
+            ? SandboxResourceNames.PvcName(request.TaskId)
+            : request.VolumeId.Trim();
 
         // Persist deterministic SandboxId & VolumeId BEFORE starting the sandbox so fast-starting
         // instances never race ahead of DB persistence on PodReadyEvent or RunCompletedEvent cleanup.
-        await PersistSandboxBindingAsync(task.Id, run.Id, expectedSandboxId, expectedVolumeId, cancellationToken)
+        await PersistSandboxBindingAsync(request.TaskId, request.RunId, expectedSandboxId, expectedVolumeId, cancellationToken)
             .ConfigureAwait(false);
 
-        var authToken = tokenService.IssueToken(run.Id, task.Id, expectedSandboxId);
-        var scopedGitHubToken = gitHubTokenProvider.ResolveTokenForRepository(task.RepositoryUrl);
+        var authToken = tokenService.IssueToken(request.RunId, request.TaskId, expectedSandboxId);
+        var scopedGitHubToken = gitHubTokenProvider.ResolveTokenForRepository(request.RepositoryUrl);
 
         var started = await sandboxOrchestrator.StartSandboxAsync(
             new StartSandboxRequest(
-                TaskId: task.Id,
-                RunId: run.Id,
+                TaskId: request.TaskId,
+                RunId: request.RunId,
                 ExistingVolumeId: expectedVolumeId,
                 ProxyHost: _proxyOptions.Host,
                 ProxyPort: _proxyOptions.Port,
-                HarnessType: run.HarnessType,
+                HarnessType: request.HarnessType,
                 AuthToken: authToken,
                 GitHubToken: scopedGitHubToken),
             cancellationToken).ConfigureAwait(false);
@@ -94,7 +91,7 @@ internal sealed class SandboxService(
         if (!string.Equals(started.VolumeId, expectedVolumeId, StringComparison.Ordinal) ||
             !string.Equals(started.SandboxId, expectedSandboxId, StringComparison.Ordinal))
         {
-            await PersistSandboxBindingAsync(task.Id, run.Id, started.SandboxId, started.VolumeId, CancellationToken.None)
+            await PersistSandboxBindingAsync(request.TaskId, request.RunId, started.SandboxId, started.VolumeId, CancellationToken.None)
                 .ConfigureAwait(false);
         }
 
@@ -104,13 +101,13 @@ internal sealed class SandboxService(
             "Started sandbox '{SandboxId}' on volume '{VolumeId}' for task {TaskId} run {RunId} (hasGhToken={HasGhToken})",
             started.SandboxId,
             started.VolumeId,
-            task.Id,
-            run.Id,
+            request.TaskId,
+            request.RunId,
             hasGitHubToken);
 
         return new SandboxSession(
-            task.Id,
-            run.Id,
+            request.TaskId,
+            request.RunId,
             started.SandboxId,
             started.VolumeId,
             authToken,
@@ -140,11 +137,11 @@ internal sealed class SandboxService(
                 var now = DateTimeOffset.UtcNow;
 
                 await uow.AgentTasks
-                    .UpdatePvcNameAsync(taskId, volumeId, now, cancellationToken)
+                    .UpdateVolumeIdAsync(taskId, volumeId, now, cancellationToken)
                     .ConfigureAwait(false);
 
                 await uow.TaskRuns
-                    .UpdateSandboxNamesAsync(runId, sandboxId, volumeId, cancellationToken)
+                    .UpdateSandboxBindingAsync(runId, sandboxId, volumeId, cancellationToken)
                     .ConfigureAwait(false);
             },
             cancellationToken).ConfigureAwait(false);

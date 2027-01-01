@@ -187,7 +187,7 @@ public sealed class RunnerEventProcessor(
                 if (evt is RunCompletedEvent)
                 {
                     markTerminal = true;
-                    podNameToCleanup = run.PodName;
+                    podNameToCleanup = run.SandboxId;
                 }
 
                 return new EventAck(evt.EventId, evt.Sequence, Accepted: true, Duplicate: false, LastCommittedSequence: run.LastSequence);

@@ -52,7 +52,7 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
                     Status = AgentTaskStatus.Pending,
                     RepositoryUrl = "https://example.invalid/repo.git",
                     BranchName = $"ershov/task-{i}",
-                    PvcName = $"pvc-task-{i}",
+                    VolumeId = $"pvc-task-{i}",
                     HarnessType = HarnessType.Mock,
                     CreatedAt = DateTimeOffset.UtcNow.AddSeconds(i),
                     UpdatedAt = DateTimeOffset.UtcNow.AddSeconds(i)
@@ -113,7 +113,7 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
                     Status = AgentTaskStatus.Pending,
                     RepositoryUrl = "https://example.invalid/repo.git",
                     BranchName = "main",
-                    PvcName = sharedPvc,
+                    VolumeId = sharedPvc,
                     HarnessType = HarnessType.Mock,
                     CreatedAt = DateTimeOffset.UtcNow.AddSeconds(i),
                     UpdatedAt = DateTimeOffset.UtcNow.AddSeconds(i)
@@ -131,7 +131,7 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
                     Status = AgentTaskStatus.Pending,
                     RepositoryUrl = "https://example.invalid/repo.git",
                     BranchName = "main",
-                    PvcName = $"pvc-independent-{i}",
+                    VolumeId = $"pvc-independent-{i}",
                     HarnessType = HarnessType.Mock,
                     CreatedAt = DateTimeOffset.UtcNow.AddSeconds(10 + i),
                     UpdatedAt = DateTimeOffset.UtcNow.AddSeconds(10 + i)
@@ -160,8 +160,8 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
         startGate.SetResult();
         await Task.WhenAll(workers);
 
-        var sharedClaims = claimed.Where(c => c.Task.PvcName == sharedPvc).ToArray();
-        var independentClaims = claimed.Where(c => c.Task.PvcName != sharedPvc).ToArray();
+        var sharedClaims = claimed.Where(c => c.Task.VolumeId == sharedPvc).ToArray();
+        var independentClaims = claimed.Where(c => c.Task.VolumeId != sharedPvc).ToArray();
 
         Assert.Single(sharedClaims);
         Assert.Equal(2, independentClaims.Length);
@@ -179,7 +179,7 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
 
         var nextClaim = await queue.TryClaimNextTaskAsync("worker-followup");
         Assert.NotNull(nextClaim);
-        Assert.Equal(sharedPvc, nextClaim!.Task.PvcName);
+        Assert.Equal(sharedPvc, nextClaim!.Task.VolumeId);
         Assert.NotEqual(sharedClaims[0].Task.Id, nextClaim.Task.Id);
     }
 
@@ -205,7 +205,7 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
                     Prompt = "busy",
                     RepositoryUrl = "https://example.invalid/repo.git",
                     BranchName = "main",
-                    PvcName = busyPvc,
+                    VolumeId = busyPvc,
                     HarnessType = HarnessType.Mock,
                     CreatedAt = DateTimeOffset.UtcNow.AddSeconds(i)
                 });
@@ -218,7 +218,7 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
                 Prompt = "free",
                 RepositoryUrl = "https://example.invalid/repo.git",
                 BranchName = "main",
-                PvcName = freePvc,
+                VolumeId = freePvc,
                 HarnessType = HarnessType.Mock,
                 CreatedAt = DateTimeOffset.UtcNow.AddSeconds(100)
             });
@@ -231,10 +231,10 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
         var second = await queue.TryClaimNextTaskAsync("worker-2");
 
         Assert.NotNull(first);
-        Assert.Equal(busyPvc, first!.Task.PvcName);
+        Assert.Equal(busyPvc, first!.Task.VolumeId);
 
         Assert.NotNull(second);
-        Assert.Equal(freePvc, second!.Task.PvcName);
+        Assert.Equal(freePvc, second!.Task.VolumeId);
     }
 
     [Fact]
@@ -255,7 +255,7 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
                     Prompt = "p",
                     RepositoryUrl = "https://example.invalid/repo.git",
                     BranchName = "main",
-                    PvcName = null,
+                    VolumeId = null,
                     HarnessType = HarnessType.Mock,
                     CreatedAt = DateTimeOffset.UtcNow.AddSeconds(i)
                 });

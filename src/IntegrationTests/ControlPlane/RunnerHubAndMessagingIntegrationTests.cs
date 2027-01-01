@@ -129,12 +129,12 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
         await using var verifyDb = await host.DbFactory.CreateDbContextAsync(cts.Token);
         var task = await verifyDb.AgentTasks.SingleAsync(t => t.Id == taskId, cts.Token);
         Assert.Equal(AgentTaskStatus.Completed, task.Status);
-        Assert.Equal(expectedPvcName, task.PvcName);
+        Assert.Equal(expectedPvcName, task.VolumeId);
 
         var runs = await verifyDb.TaskRuns.Where(r => r.TaskId == taskId).OrderBy(r => r.StartedAt).ToListAsync(cts.Token);
         Assert.Equal(2, runs.Count);
         Assert.All(runs, r => Assert.Equal(RunStatus.Completed, r.Status));
-        Assert.All(runs, r => Assert.Equal(expectedPvcName, r.PvcName));
+        Assert.All(runs, r => Assert.Equal(expectedPvcName, r.VolumeId));
 
         var messages = await verifyDb.TaskMessages.Where(m => m.TaskId == taskId).ToListAsync(cts.Token);
         Assert.Contains(messages, m => m.Kind == TaskMessageKind.UserMessage && m.Content == "Live message while running");

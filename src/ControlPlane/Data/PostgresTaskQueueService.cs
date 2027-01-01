@@ -32,7 +32,7 @@ public sealed class PostgresTaskQueueService(
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workerId);
 
-        var excludedPvcs = new List<string>();
+        var excludedVolumes = new List<string>();
 
         for (var attempt = 0; attempt < MaxCandidateAttempts; attempt++)
         {
@@ -42,7 +42,7 @@ public sealed class PostgresTaskQueueService(
                     async uow =>
                     {
                         var task = await uow.AgentTasks
-                            .TryLockNextClaimableAsync(excludedPvcs, cancellationToken)
+                            .TryLockNextClaimableAsync(excludedVolumes, cancellationToken)
                             .ConfigureAwait(false);
 
                         if (task is null)
@@ -50,27 +50,27 @@ public sealed class PostgresTaskQueueService(
                             return ClaimAttemptResult.NoneAvailable;
                         }
 
-                        // Acquire a 64-bit transaction-scoped advisory lock keyed by PvcName (when present)
-                        // so two concurrent workers claiming two different tasks sharing the same PVC
+                        // Acquire a 64-bit transaction-scoped advisory lock keyed by VolumeId (when present)
+                        // so two concurrent workers claiming two different tasks sharing the same volume
                         // cannot both pass the NOT EXISTS check before either commits its TaskRun.
-                        if (!string.IsNullOrWhiteSpace(task.PvcName))
+                        if (!string.IsNullOrWhiteSpace(task.VolumeId))
                         {
                             var acquired = await uow
-                                .TryAcquireAdvisoryTransactionLockAsync($"pvc:{task.PvcName}", cancellationToken)
+                                .TryAcquireAdvisoryTransactionLockAsync($"volume:{task.VolumeId}", cancellationToken)
                                 .ConfigureAwait(false);
 
                             if (!acquired)
                             {
-                                return ClaimAttemptResult.SkipPvc(task.PvcName);
+                                return ClaimAttemptResult.SkipVolume(task.VolumeId);
                             }
 
-                            var pvcBusy = await uow.TaskRuns
-                                .HasActiveByPvcNameAsync(task.PvcName, cancellationToken)
+                            var volumeBusy = await uow.TaskRuns
+                                .HasActiveByVolumeIdAsync(task.VolumeId, cancellationToken)
                                 .ConfigureAwait(false);
 
-                            if (pvcBusy)
+                            if (volumeBusy)
                             {
-                                return ClaimAttemptResult.SkipPvc(task.PvcName);
+                                return ClaimAttemptResult.SkipVolume(task.VolumeId);
                             }
                         }
 
@@ -83,7 +83,7 @@ public sealed class PostgresTaskQueueService(
                         {
                             Id = Guid.NewGuid(),
                             TaskId = task.Id,
-                            PvcName = task.PvcName,
+                            VolumeId = task.VolumeId,
                             HarnessType = task.HarnessType,
                             Status = RunStatus.Starting,
                             ClaimedBy = workerId,
@@ -100,9 +100,9 @@ public sealed class PostgresTaskQueueService(
                     return outcome.ClaimedRun;
                 }
 
-                if (outcome.ExcludedPvc is not null)
+                if (outcome.ExcludedVolume is not null)
                 {
-                    excludedPvcs.Add(outcome.ExcludedPvc);
+                    excludedVolumes.Add(outcome.ExcludedVolume);
                     continue;
                 }
 
@@ -120,12 +120,12 @@ public sealed class PostgresTaskQueueService(
     private static bool IsActiveRunUniqueViolation(DbUpdateException ex) =>
         ex.InnerException is PostgresException pg &&
         pg.SqlState == PostgresErrorCodes.UniqueViolation &&
-        pg.ConstraintName is "IX_TaskRuns_ActivePvcName" or "IX_TaskRuns_ActiveTaskId";
+        pg.ConstraintName is "IX_TaskRuns_ActiveVolumeId" or "IX_TaskRuns_ActiveTaskId";
 
-    private readonly record struct ClaimAttemptResult(ClaimedTaskRun? ClaimedRun, string? ExcludedPvc)
+    private readonly record struct ClaimAttemptResult(ClaimedTaskRun? ClaimedRun, string? ExcludedVolume)
     {
         public static ClaimAttemptResult NoneAvailable => default;
         public static ClaimAttemptResult Claimed(ClaimedTaskRun run) => new(run, null);
-        public static ClaimAttemptResult SkipPvc(string pvcName) => new(null, pvcName);
+        public static ClaimAttemptResult SkipVolume(string volumeId) => new(null, volumeId);
     }
 }
