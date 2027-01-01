@@ -391,7 +391,9 @@ public sealed class AgyHarnessExecutionIntegrationTests(PostgresContainerFixture
             builder.Services.Configure<TaskDispatcherOptions>(o => o.Enabled = false);
 
             builder.Services.AddRunnerAuthentication();
-            builder.Services.AddSingleton<IRunnerCommandDispatcher, RunnerConnectionRegistry>();
+            builder.Services.AddSingleton<RunnerConnectionRegistry>();
+            builder.Services.AddSingleton<IRunnerConnectionRegistry>(sp => sp.GetRequiredService<RunnerConnectionRegistry>());
+            builder.Services.AddSingleton<IRunnerCommandDispatcher>(sp => sp.GetRequiredService<RunnerConnectionRegistry>());
             builder.Services.AddSingleton<RunnerEventProcessor>();
             builder.Services.AddSingleton<ITaskMessagingService, TaskMessagingService>();
             builder.Services.AddSingleton<ISandboxService, SandboxService>();

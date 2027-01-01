@@ -287,7 +287,9 @@ public sealed class ControlPlaneApiIntegrationTests(PostgresContainerFixture pos
         builder.Services.AddSingleton<ISandboxOrchestrator, LocalMockSandboxOrchestrator>();
         builder.Services.Configure<RunnerAuthOptions>(o => o.SigningKey = "integration-test-cp-api-signing-key-32-bytes!!");
         builder.Services.AddRunnerAuthentication();
-        builder.Services.AddSingleton<IRunnerCommandDispatcher, RunnerConnectionRegistry>();
+        builder.Services.AddSingleton<RunnerConnectionRegistry>();
+        builder.Services.AddSingleton<IRunnerConnectionRegistry>(sp => sp.GetRequiredService<RunnerConnectionRegistry>());
+        builder.Services.AddSingleton<IRunnerCommandDispatcher>(sp => sp.GetRequiredService<RunnerConnectionRegistry>());
         builder.Services.AddSingleton<RunnerEventProcessor>();
         builder.Services.AddSingleton<ITaskMessagingService, TaskMessagingService>();
         builder.Services.AddSignalR(o => o.MaximumReceiveMessageSize = ProtocolConstants.MaxMessageSizeBytes)

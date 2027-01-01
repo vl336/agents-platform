@@ -5,19 +5,26 @@ using Shared.Protocol;
 
 namespace ControlPlane.RunnerChannel;
 
-public interface IRunnerCommandDispatcher
+public interface IRunnerConnectionRegistry
 {
     string? RegisterConnection(Guid runId, string connectionId, Action abortCallback);
 
     void UnregisterConnection(Guid runId, string connectionId);
 
+    void AcknowledgeCommand(Guid runId, Guid commandId);
+
+    Task ReplayPendingCommandsAsync(
+        Guid runId,
+        CancellationToken cancellationToken = default);
+}
+
+public interface IRunnerCommandDispatcher
+{
     void MarkCancelRequested(Guid runId);
 
     bool IsCancelRequested(Guid runId);
 
     bool HasSentStartTask(Guid runId);
-
-    void AcknowledgeCommand(Guid runId, Guid commandId);
 
     /// <summary>
     /// Marks the run as closed/terminal, clears buffered commands (including any AuthCodeCommand),
@@ -34,10 +41,6 @@ public interface IRunnerCommandDispatcher
         Guid runId,
         IControlPlaneCommand command,
         CancellationToken cancellationToken = default);
-
-    Task ReplayPendingCommandsAsync(
-        Guid runId,
-        CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -47,7 +50,7 @@ public interface IRunnerCommandDispatcher
 public sealed class RunnerConnectionRegistry(
     IHubContext<RunnerHub, IRunnerClient> hubContext,
     ILogger<RunnerConnectionRegistry> logger,
-    TimeProvider? timeProvider = null) : IRunnerCommandDispatcher
+    TimeProvider? timeProvider = null) : IRunnerConnectionRegistry, IRunnerCommandDispatcher
 {
     private readonly ConcurrentDictionary<Guid, RunConnectionState> _runs = new();
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
