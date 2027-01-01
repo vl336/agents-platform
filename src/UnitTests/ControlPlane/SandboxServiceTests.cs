@@ -107,6 +107,22 @@ public class SandboxServiceTests
         Assert.DoesNotContain("ghp_super_secret_token", rendered, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task StartAsync_WhenGitHubTokenIsEmptyOrWhitespace_OmitsToken(string gitHubToken)
+    {
+        var events = new List<string>();
+        var uow = new RecordingUnitOfWork(events);
+        var orchestrator = new RecordingOrchestrator(events);
+        var service = CreateService(uow, orchestrator, new FakeRunnerTokenService(), gitHubToken: gitHubToken);
+
+        var session = await service.StartAsync(CreateStartRequest(volumeId: null));
+
+        Assert.False(session.HasGitHubToken);
+        Assert.Null(orchestrator.LastLaunchSpec!.GitHubToken);
+    }
+
     [Fact]
     public async Task StopAsync_ClosesRunnerConnectionAndCleansUpRunInOrchestrator()
     {

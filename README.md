@@ -210,6 +210,7 @@ kubectl --context agents-platform delete pod net-test dns-test -n agent-sandboxe
 Для клонирования приватных репозиториев и работы `gh` CLI внутри пода `ControlPlane` может передавать один общий токен через per-run Kubernetes `Secret` как `GH_TOKEN`:
 
 - Задайте переменную окружения или ключ конфигурации `GITHUB_SANDBOX_TOKEN` (в Kubernetes пробрасывается из секрета `platform-control-secrets`, ключ `GITHUB_SANDBOX_TOKEN`, опционально).
+- Если значение задано, токен передаётся как `GH_TOKEN` во все песочницы независимо от `RepositoryUrl` — используйте токен с минимально необходимыми правами.
 - Если значение не задано или пустое, `GH_TOKEN` в песочницу не пробрасывается.
 
 Токен не записывается в `.git/config` на PVC — `PodRunner` подключает эфемерный `!gh auth git-credential` для `github.com` и маскирует значение в логах.
