@@ -11,7 +11,6 @@ public interface ITaskRunRepository
     Task<TaskRun?> GetActiveByTaskIdAsync(Guid taskId, CancellationToken cancellationToken = default);
     Task<TaskRun?> GetActiveByTaskIdForUpdateAsync(Guid taskId, CancellationToken cancellationToken = default);
     Task<TaskRun?> GetActiveByVolumeIdAsync(string volumeId, CancellationToken cancellationToken = default);
-    Task<bool> HasActiveByVolumeIdAsync(string volumeId, CancellationToken cancellationToken = default);
     Task<Guid?> GetIdByTaskIdAndStatusAsync(Guid taskId, RunStatus status, CancellationToken cancellationToken = default);
     Task<List<TaskRun>> GetAllActiveAsync(CancellationToken cancellationToken = default);
     Task<List<TaskRun>> GetByTaskIdAsync(Guid taskId, CancellationToken cancellationToken = default);
@@ -60,11 +59,6 @@ public class TaskRunRepository(ControlPlaneDbContext dbContext) : ITaskRunReposi
 
     public Task<TaskRun?> GetActiveByVolumeIdAsync(string volumeId, CancellationToken cancellationToken = default) =>
         dbContext.TaskRuns.FirstOrDefaultAsync(
-            r => r.VolumeId == volumeId && !TerminalStatuses.Contains(r.Status),
-            cancellationToken);
-
-    public Task<bool> HasActiveByVolumeIdAsync(string volumeId, CancellationToken cancellationToken = default) =>
-        dbContext.TaskRuns.AnyAsync(
             r => r.VolumeId == volumeId && !TerminalStatuses.Contains(r.Status),
             cancellationToken);
 

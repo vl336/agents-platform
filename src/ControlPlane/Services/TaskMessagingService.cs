@@ -244,7 +244,6 @@ public sealed class TaskMessagingService(
             return false;
         }
 
-        connectionRegistry.MarkCancelRequested(activeRunId.Value);
         var command = new CancelTaskCommand(
             CommandId: Guid.NewGuid(),
             RunId: activeRunId.Value,

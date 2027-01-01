@@ -252,7 +252,6 @@ public class TaskDispatcherTests
 
         public Task<int> SaveChangesAsync(CancellationToken cancellationToken = default) => Task.FromResult(0);
         public Task<T> ExecuteInTransactionAsync<T>(Func<Task<T>> operation, CancellationToken cancellationToken = default) => operation();
-        public Task<bool> TryAcquireAdvisoryTransactionLockAsync(string lockKey, CancellationToken cancellationToken = default) => Task.FromResult(true);
     }
 
     private sealed class RecordingAgentTaskRepository : IAgentTaskRepository
@@ -307,7 +306,6 @@ public class TaskDispatcherTests
         public Task<TaskRun?> GetActiveByTaskIdAsync(Guid taskId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<TaskRun?> GetActiveByTaskIdForUpdateAsync(Guid taskId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<TaskRun?> GetActiveByVolumeIdAsync(string volumeId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
-        public Task<bool> HasActiveByVolumeIdAsync(string volumeId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<Guid?> GetIdByTaskIdAndStatusAsync(Guid taskId, RunStatus status, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<List<TaskRun>> GetAllActiveAsync(CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<List<TaskRun>> GetByTaskIdAsync(Guid taskId, CancellationToken cancellationToken = default) => throw new NotImplementedException();

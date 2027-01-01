@@ -115,12 +115,12 @@ public sealed class RunnerEventProcessor(
                     .ConfigureAwait(false);
                 if (isDuplicate)
                 {
-                    // If a duplicate PodReadyEvent arrives while still in Starting and StartTaskCommand
-                    // was not issued (e.g. lost before send or after ControlPlane restart), re-issue it.
+                    // If a duplicate PodReadyEvent arrives while still in Starting (e.g. lost EventAck,
+                    // lost StartTaskCommand, or ControlPlane restart), re-issue StartTaskCommand;
+                    // deterministic CommandId = run.Id guarantees safe deduplication on PodRunner.
                     if (evt is PodReadyEvent &&
                         run.Status == RunStatus.Starting &&
-                        task is not null &&
-                        !connectionRegistry.HasSentStartTask(run.Id))
+                        task is not null)
                     {
                         startTaskToSend = BuildStartTaskCommand(run, task, now);
                     }
@@ -179,7 +179,7 @@ public sealed class RunnerEventProcessor(
                     uow.TaskMessages.Add(message);
                 }
 
-                if (evt is PodReadyEvent && task is not null && !connectionRegistry.HasSentStartTask(run.Id))
+                if (evt is PodReadyEvent && task is not null)
                 {
                     startTaskToSend = BuildStartTaskCommand(run, task, now);
                 }
@@ -242,7 +242,7 @@ public sealed class RunnerEventProcessor(
 
         var now = _timeProvider.GetUtcNow();
 
-        var (lastCommittedSequence, isCancellingInDb) = await unitOfWorkFactory.ExecuteAsync(
+        var (lastCommittedSequence, cancelRequested) = await unitOfWorkFactory.ExecuteAsync(
             async uow =>
             {
                 var run = await uow.TaskRuns.GetByIdAsync(claims.RunId, cancellationToken).ConfigureAwait(false);
@@ -251,7 +251,7 @@ public sealed class RunnerEventProcessor(
                     return (0L, false);
                 }
 
-                var cancelling = run.Status == RunStatus.Cancelling;
+                var cancelling = run.Status is RunStatus.Cancelling or RunStatus.Cancelled;
                 if (!run.Status.IsTerminal())
                 {
                     run.LastHeartbeatAt = now;
@@ -260,8 +260,6 @@ public sealed class RunnerEventProcessor(
                 return (run.LastSequence, cancelling);
             },
             cancellationToken).ConfigureAwait(false);
-
-        var cancelRequested = connectionRegistry.IsCancelRequested(claims.RunId) || isCancellingInDb;
 
         return new HeartbeatAck(
             ServerTime: now,
