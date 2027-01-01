@@ -156,6 +156,7 @@ public static class TaskEndpoints
             task.BranchName,
             task.HarnessType,
             task.VolumeId,
+            task.HarnessSessionId,
             task.CreatedAt,
             task.UpdatedAt,
             Runs = runs,

@@ -41,6 +41,10 @@ public interface IRunnerChannelClient : IAsyncDisposable
         DateTimeOffset? expiresAt = null,
         CancellationToken cancellationToken = default);
 
+    Task SendHarnessSessionAsync(
+        string sessionId,
+        CancellationToken cancellationToken = default);
+
     Task SendCompletedAsync(
         RunOutcome outcome,
         string? summary = null,

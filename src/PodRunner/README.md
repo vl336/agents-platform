@@ -9,7 +9,7 @@
 - **Бинарник:** `/app/PodRunner.dll` (read-only для пользователя `agent`, владелец `root:root`).
 - **Рабочая директория (PVC mount):** `/workspace` (`WORKSPACE_DIR=/workspace`, права `0775`, настроено `git config --system safe.directory /workspace` для PVC с `fsGroup`).
 - **Безопасность:** `DOTNET_EnableDiagnostics=0` (без IPC-сокета в `/tmp`).
-- **Для Kubernetes (`readOnlyRootFilesystem: true`):** монтируйте `emptyDir` на `/tmp` и `/home/agent` (для конфигов/кэша `git`/`gh`/харнесса), а PVC — на `/workspace`.
+- **Для Kubernetes (`readOnlyRootFilesystem: true`):** монтируйте `emptyDir` на `/tmp`, а per-task PVC — с `subPath: workspace` на `/workspace` и `subPath: home` на `/home/agent` (для сохранения состояния харнесса, OAuth-сессии и кэша между перезапусками пода).
 - **Для производных образов (`Dockerfile.agy` и др.):** перед установкой системных пакетов переключитесь на `USER 0`, а в конце обязательно верните `USER 10001:10001`.
 
 ## Сборка и загрузка в Minikube

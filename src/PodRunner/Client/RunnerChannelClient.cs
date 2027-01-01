@@ -294,6 +294,27 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
         return Task.CompletedTask;
     }
 
+    public Task SendHarnessSessionAsync(
+        string sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+
+        var normalized = sessionId.Trim();
+        EnqueueEventLocked(
+            seq => new HarnessSessionUpdatedEvent(
+                EventId: Guid.NewGuid(),
+                RunId: _options.RunId,
+                Sequence: seq,
+                Timestamp: _timeProvider.GetUtcNow(),
+                SessionId: normalized),
+            ackTcs: null);
+
+        SignalFlush();
+        return Task.CompletedTask;
+    }
+
     public async Task SendCompletedAsync(
         RunOutcome outcome,
         string? summary = null,
@@ -951,6 +972,7 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
         RunLogEvent e => e with { Sequence = sequence },
         AgentMessageEvent e => e with { Sequence = sequence },
         AuthRequiredEvent e => e with { Sequence = sequence },
+        HarnessSessionUpdatedEvent e => e with { Sequence = sequence },
         RunCompletedEvent e => e with { Sequence = sequence },
         _ => throw new NotSupportedException($"Unsupported runner event type: {evt.GetType().Name}")
     };
@@ -990,6 +1012,7 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
         RunLogEvent e => _connection.InvokeAsync<EventAck>(nameof(IControlPlaneHub.ReportLogAsync), e, ct),
         AgentMessageEvent e => _connection.InvokeAsync<EventAck>(nameof(IControlPlaneHub.ReportAgentMessageAsync), e, ct),
         AuthRequiredEvent e => _connection.InvokeAsync<EventAck>(nameof(IControlPlaneHub.RequestAuthAsync), e, ct),
+        HarnessSessionUpdatedEvent e => _connection.InvokeAsync<EventAck>(nameof(IControlPlaneHub.ReportHarnessSessionAsync), e, ct),
         RunCompletedEvent e => _connection.InvokeAsync<EventAck>(nameof(IControlPlaneHub.ReportCompletedAsync), e, ct),
         _ => throw new NotSupportedException($"Unsupported runner event type: {evt.GetType().Name}")
     };

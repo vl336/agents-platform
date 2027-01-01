@@ -133,4 +133,9 @@ public sealed class RunnerHarnessEventSink(IRunnerChannelClient channelClient) :
         bool isFinal = false,
         CancellationToken cancellationToken = default) =>
         _channelClient.SendAgentMessageAsync(messageId, content, isFinal, cancellationToken);
+
+    public Task ReportSessionIdAsync(
+        string sessionId,
+        CancellationToken cancellationToken = default) =>
+        _channelClient.SendHarnessSessionAsync(sessionId, cancellationToken);
 }

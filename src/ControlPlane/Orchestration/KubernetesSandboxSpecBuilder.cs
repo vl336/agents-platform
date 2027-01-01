@@ -231,9 +231,9 @@ public static class KubernetesSandboxSpecBuilder
 
         var volumeMounts = new List<V1VolumeMount>
         {
-            new() { Name = "workspace", MountPath = "/workspace" },
-            new() { Name = "tmp", MountPath = "/tmp" },
-            new() { Name = "home", MountPath = "/home/agent" }
+            new() { Name = "workspace", MountPath = "/workspace", SubPath = "workspace" },
+            new() { Name = "workspace", MountPath = "/home/agent", SubPath = "home" },
+            new() { Name = "tmp", MountPath = "/tmp" }
         };
 
         var volumes = new List<V1Volume>
@@ -252,14 +252,6 @@ public static class KubernetesSandboxSpecBuilder
                 EmptyDir = new V1EmptyDirVolumeSource
                 {
                     SizeLimit = new ResourceQuantity(options.TmpSizeLimit)
-                }
-            },
-            new()
-            {
-                Name = "home",
-                EmptyDir = new V1EmptyDirVolumeSource
-                {
-                    SizeLimit = new ResourceQuantity(options.HomeSizeLimit)
                 }
             }
         };

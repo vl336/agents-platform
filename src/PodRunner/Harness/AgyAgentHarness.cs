@@ -38,6 +38,9 @@ public sealed partial class AgyAgentHarness(
     [GeneratedRegex(@"^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$", RegexOptions.Compiled)]
     private static partial Regex ValidModelRegex();
 
+    [GeneratedRegex(@"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,255}$", RegexOptions.Compiled)]
+    private static partial Regex ValidSessionIdRegex();
+
     private readonly IAgyAuthAdapter _authAdapter = authAdapter ?? throw new ArgumentNullException(nameof(authAdapter));
     private readonly ILogger<AgyAgentHarness> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     private readonly AgyHarnessOptions _options = options ?? new AgyHarnessOptions();
@@ -83,7 +86,7 @@ public sealed partial class AgyAgentHarness(
         }
 
         // 2. Build non-interactive streaming agy command.
-        var arguments = BuildArguments(context.Command.Options);
+        var arguments = BuildArguments(context.Command.Options, context.Command.ResumeSessionId);
         var env = new Dictionary<string, string>(context.ProxyEnvironment, StringComparer.Ordinal)
         {
             ["HOME"] = homeDirectory,
@@ -267,7 +270,9 @@ public sealed partial class AgyAgentHarness(
             Summary: string.IsNullOrWhiteSpace(lastFinalSummary) ? "Agy task completed." : lastFinalSummary);
     }
 
-    internal static IReadOnlyList<string> BuildArguments(IReadOnlyDictionary<string, string>? options)
+    internal static IReadOnlyList<string> BuildArguments(
+        IReadOnlyDictionary<string, string>? options,
+        string? resumeSessionId = null)
     {
         var args = new List<string>
         {
@@ -276,6 +281,13 @@ public sealed partial class AgyAgentHarness(
             "--dangerously-skip-permissions",
             "--no-server"
         };
+
+        if (!string.IsNullOrWhiteSpace(resumeSessionId) &&
+            ValidSessionIdRegex().IsMatch(resumeSessionId.Trim()))
+        {
+            args.Add("--resume");
+            args.Add(resumeSessionId.Trim());
+        }
 
         if (options is null)
         {
@@ -438,6 +450,9 @@ public sealed partial class AgyAgentHarness(
         var currentMessageId = Guid.NewGuid();
         var currentTurnText = new StringBuilder();
         var sawDeltaInTurn = false;
+        var reportedSessionId = string.IsNullOrWhiteSpace(context.Command.ResumeSessionId)
+            ? null
+            : context.Command.ResumeSessionId.Trim();
 
         while (await process.StandardOutput.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
         {
@@ -445,6 +460,14 @@ public sealed partial class AgyAgentHarness(
             if (evt is null)
             {
                 continue;
+            }
+
+            if (!string.IsNullOrWhiteSpace(evt.SessionId) &&
+                ValidSessionIdRegex().IsMatch(evt.SessionId) &&
+                !string.Equals(evt.SessionId, reportedSessionId, StringComparison.Ordinal))
+            {
+                reportedSessionId = evt.SessionId;
+                await context.Events.ReportSessionIdAsync(evt.SessionId, cancellationToken).ConfigureAwait(false);
             }
 
             switch (evt.Kind)

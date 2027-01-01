@@ -18,7 +18,8 @@ public sealed record AgyStreamEvent(
     bool IsError = false,
     string? ErrorMessage = null,
     bool IsDelta = false,
-    string? ToolProgress = null);
+    string? ToolProgress = null,
+    string? SessionId = null);
 
 /// <summary>
 /// Formats NDJSON user turns and parses NDJSON output events for
@@ -111,6 +112,8 @@ public static class AgyStreamJsonParser
             isError = true;
         }
 
+        var sessionId = ExtractSessionId(payload) ?? (isNestedResult ? ExtractSessionId(root) : null);
+
         var text = GetString(payload, "response")
                    ?? ExtractText(payload)
                    ?? (isNestedResult ? ExtractText(root) : null);
@@ -120,13 +123,15 @@ public static class AgyStreamJsonParser
                 AgyStreamEventKind.TurnResult,
                 Text: text,
                 IsError: true,
-                ErrorMessage: errorText ?? text ?? "agy reported an error result.");
+                ErrorMessage: errorText ?? text ?? "agy reported an error result.",
+                SessionId: sessionId);
         }
 
         return new AgyStreamEvent(
             AgyStreamEventKind.TurnResult,
             Text: text,
-            IsError: false);
+            IsError: false,
+            SessionId: sessionId);
     }
 
     private static AgyStreamEvent ParseError(JsonElement root, string rawLine)
@@ -181,8 +186,22 @@ public static class AgyStreamJsonParser
                    ?? GetString(root, "status")
                    ?? GetString(root, "subtype")
                    ?? type;
+        var sessionId = ExtractSessionId(root);
 
-        return new AgyStreamEvent(AgyStreamEventKind.ProgressLog, Text: $"[{type}] {text}");
+        return new AgyStreamEvent(
+            AgyStreamEventKind.ProgressLog,
+            Text: $"[{type}] {text}",
+            SessionId: sessionId);
+    }
+
+    private static string? ExtractSessionId(JsonElement obj)
+    {
+        var raw = GetString(obj, "conversation_id")
+                  ?? GetString(obj, "conversationId")
+                  ?? GetString(obj, "session_id")
+                  ?? GetString(obj, "sessionId");
+
+        return string.IsNullOrWhiteSpace(raw) ? null : raw.Trim();
     }
 
     private static string? ExtractText(JsonElement root)

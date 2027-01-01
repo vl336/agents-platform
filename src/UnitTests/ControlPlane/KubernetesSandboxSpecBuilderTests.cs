@@ -74,8 +74,11 @@ public sealed class KubernetesSandboxSpecBuilderTests
         Assert.Contains(container.Env, e => e.Name == "TMPDIR" && e.Value == "/tmp");
         Assert.Contains(container.Env, e => e.Name == "PROXY_URL" && e.Value == "http://sing-box.proxy-system.svc.cluster.local:10801");
 
-        Assert.Contains(container.VolumeMounts, m => m.Name == "workspace" && m.MountPath == "/workspace");
+        Assert.Contains(container.VolumeMounts, m => m.Name == "workspace" && m.MountPath == "/workspace" && m.SubPath == "workspace");
+        Assert.Contains(container.VolumeMounts, m => m.Name == "workspace" && m.MountPath == "/home/agent" && m.SubPath == "home");
+        Assert.Contains(container.VolumeMounts, m => m.Name == "tmp" && m.MountPath == "/tmp");
         Assert.Contains(pod.Spec.Volumes, v => v.Name == "workspace" && v.PersistentVolumeClaim.ClaimName == pvcName);
+        Assert.DoesNotContain(pod.Spec.Volumes, v => v.Name == "home");
     }
 
     [Fact]
@@ -92,6 +95,15 @@ public sealed class KubernetesSandboxSpecBuilderTests
             new SandboxLaunchSpec(taskId, runId, null, ProxyOptions.DefaultHost, 10801, HarnessType.Agy, "tok"),
             options);
         Assert.Equal("agents-platform/pod-runner-agy:v1", agyPod.Spec.Containers[0].Image);
+        Assert.DoesNotContain(agyPod.Spec.Containers[0].Env, e => e.Name == "KEEP_SESSION_OPEN");
+
+        var keepAlivePod = KubernetesSandboxSpecBuilder.BuildPod(
+            SandboxResourceNames.PodName(runId),
+            SandboxResourceNames.PvcName(taskId),
+            SandboxResourceNames.SecretName(runId),
+            new SandboxLaunchSpec(taskId, runId, null, ProxyOptions.DefaultHost, 10801, HarnessType.Agy, "tok"),
+            new SandboxOrchestrationOptions { KeepPodsAlive = true });
+        Assert.Contains(keepAlivePod.Spec.Containers[0].Env, e => e.Name == "KEEP_SESSION_OPEN" && e.Value == "true");
 
         Assert.Throws<ArgumentOutOfRangeException>(() => KubernetesSandboxSpecBuilder.BuildPod(
             SandboxResourceNames.PodName(runId),

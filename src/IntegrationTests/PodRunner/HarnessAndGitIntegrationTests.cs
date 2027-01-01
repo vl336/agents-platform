@@ -815,6 +815,7 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
             public Task<EventAck> ReportLogAsync(RunLogEvent evt) => Accept(evt);
             public Task<EventAck> ReportAgentMessageAsync(AgentMessageEvent evt) => Accept(evt);
             public Task<EventAck> RequestAuthAsync(AuthRequiredEvent evt) => Accept(evt);
+            public Task<EventAck> ReportHarnessSessionAsync(HarnessSessionUpdatedEvent evt) => Accept(evt);
 
             public Task<EventAck> ReportCompletedAsync(RunCompletedEvent evt)
             {

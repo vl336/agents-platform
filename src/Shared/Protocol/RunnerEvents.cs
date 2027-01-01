@@ -63,6 +63,13 @@ public sealed record AuthRequiredEvent(
     string? Instructions = null,
     DateTimeOffset? ExpiresAt = null) : IRunnerEvent;
 
+public sealed record HarnessSessionUpdatedEvent(
+    Guid EventId,
+    Guid RunId,
+    long Sequence,
+    DateTimeOffset Timestamp,
+    string SessionId) : IRunnerEvent;
+
 public sealed record RunCompletedEvent(
     Guid EventId,
     Guid RunId,
