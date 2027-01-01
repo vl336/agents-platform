@@ -5,6 +5,7 @@ using ControlPlane.Orchestration;
 using ControlPlane.RunnerChannel;
 using ControlPlane.Services;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
@@ -35,11 +36,13 @@ public class SandboxServiceTests
         Assert.Equal(expectedSandboxId, session.SandboxId);
         Assert.Equal(expectedVolumeId, session.VolumeId);
         Assert.Equal($"tok:{request.TaskRunId}:{request.AgentTaskId}:{expectedSandboxId}", session.AuthToken);
+        Assert.False(session.HasGitHubToken);
 
         Assert.NotNull(orchestrator.LastLaunchSpec);
         Assert.Equal(expectedVolumeId, orchestrator.LastLaunchSpec!.ExistingVolumeId);
         Assert.Equal("proxy.local", orchestrator.LastLaunchSpec.ProxyHost);
         Assert.Equal(1080, orchestrator.LastLaunchSpec.ProxyPort);
+        Assert.Null(orchestrator.LastLaunchSpec.GitHubToken);
     }
 
     [Fact]
@@ -84,21 +87,14 @@ public class SandboxServiceTests
     }
 
     [Fact]
-    public async Task StartAsync_ForwardsScopedGitHubToken_AndRedactsSecretsInSessionToString()
+    public async Task StartAsync_ForwardsConfiguredGitHubToken_AndRedactsSecretsInSessionToString()
     {
         var events = new List<string>();
         var uow = new RecordingUnitOfWork(events);
         var orchestrator = new RecordingOrchestrator(events);
-        var gitHubOptions = new GitHubSandboxTokenOptions
-        {
-            RepositorySandboxTokens = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["org/repo"] = "ghp_super_secret_token"
-            }
-        };
-        var service = CreateService(uow, orchestrator, new FakeRunnerTokenService(), gitHubOptions: gitHubOptions);
+        var service = CreateService(uow, orchestrator, new FakeRunnerTokenService(), gitHubToken: "  ghp_super_secret_token  ");
 
-        var request = CreateStartRequest(volumeId: null, repositoryUrl: "https://github.com/org/repo.git");
+        var request = CreateStartRequest(volumeId: null);
 
         var session = await service.StartAsync(request);
 
@@ -144,8 +140,19 @@ public class SandboxServiceTests
         ISandboxOrchestrator orchestrator,
         IRunnerTokenService tokenService,
         RunnerConnectionRegistry? connectionRegistry = null,
-        GitHubSandboxTokenOptions? gitHubOptions = null) =>
-        new(
+        string? gitHubToken = null)
+    {
+        var configValues = new Dictionary<string, string?>();
+        if (gitHubToken is not null)
+        {
+            configValues["GITHUB_SANDBOX_TOKEN"] = gitHubToken;
+        }
+
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(configValues)
+            .Build();
+
+        return new SandboxService(
             new FakeUnitOfWorkFactory(uow),
             orchestrator,
             tokenService,
@@ -153,18 +160,15 @@ public class SandboxServiceTests
                 new NullHubContext(),
                 NullLogger<RunnerConnectionRegistry>.Instance),
             Options.Create(new ProxyOptions { Host = "proxy.local", Port = 1080 }),
-            new GitHubSandboxTokenProvider(
-                Options.Create(gitHubOptions ?? new GitHubSandboxTokenOptions())),
+            configuration,
             NullLogger<SandboxService>.Instance);
+    }
 
-    private static SandboxStartRequest CreateStartRequest(
-        string? volumeId,
-        string repositoryUrl = "https://example.invalid/repo.git") =>
+    private static SandboxStartRequest CreateStartRequest(string? volumeId) =>
         new(
             AgentTaskId: Guid.NewGuid(),
             TaskRunId: Guid.NewGuid(),
             VolumeId: volumeId,
-            RepositoryUrl: repositoryUrl,
             HarnessType: HarnessType.Mock);
 
     private sealed class NullHubContext : IHubContext<RunnerHub, IRunnerClient>

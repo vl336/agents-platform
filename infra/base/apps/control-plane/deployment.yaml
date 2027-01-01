@@ -123,8 +123,6 @@ spec:
                   name: platform-control-secrets
                   key: GITHUB_SANDBOX_TOKEN
                   optional: true
-            - name: Integrations__GitHub__AllowedRepositories__0
-              value: "vl336/arte"
             - name: Database__AutoMigrate
               value: "false"
             - name: Sandbox__Mode

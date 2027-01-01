@@ -45,7 +45,6 @@ public sealed class TaskDispatcher(
                     AgentTaskId: task.Id,
                     TaskRunId: run.Id,
                     VolumeId: task.VolumeId,
-                    RepositoryUrl: task.RepositoryUrl,
                     HarnessType: run.HarnessType),
                 cancellationToken).ConfigureAwait(false);
 
