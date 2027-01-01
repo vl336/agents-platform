@@ -13,7 +13,7 @@ namespace ControlPlane.RunnerChannel;
 /// </summary>
 [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme)]
 public sealed class RunnerHub(
-    RunnerConnectionRegistry connectionRegistry,
+    IRunnerCommandDispatcher connectionRegistry,
     RunnerEventProcessor eventProcessor,
     ILogger<RunnerHub> logger) : Hub<IRunnerClient>, IControlPlaneHub
 {

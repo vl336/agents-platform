@@ -17,7 +17,7 @@ namespace ControlPlane.RunnerChannel;
 /// </summary>
 public sealed class RunnerEventProcessor(
     IUnitOfWorkFactory<IControlPlaneUnitOfWork> unitOfWorkFactory,
-    RunnerConnectionRegistry connectionRegistry,
+    IRunnerCommandDispatcher connectionRegistry,
     ISandboxOrchestrator sandboxOrchestrator,
     IOptions<ProxyOptions> proxyOptionsAccessor,
     ILogger<RunnerEventProcessor> logger,

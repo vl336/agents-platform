@@ -155,7 +155,7 @@ public class SandboxServiceTests
         RecordingUnitOfWork uow,
         ISandboxOrchestrator orchestrator,
         IRunnerTokenService tokenService,
-        RunnerConnectionRegistry? connectionRegistry = null,
+        IRunnerCommandDispatcher? connectionRegistry = null,
         string? gitHubToken = null)
     {
         var configValues = new Dictionary<string, string?>();
