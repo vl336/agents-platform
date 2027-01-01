@@ -40,7 +40,14 @@ public sealed class TaskDispatcher(
 
         try
         {
-            var session = await sandboxService.StartAsync(task, run, cancellationToken).ConfigureAwait(false);
+            var session = await sandboxService.StartAsync(
+                new SandboxStartRequest(
+                    AgentTaskId: task.Id,
+                    TaskRunId: run.Id,
+                    VolumeId: task.VolumeId,
+                    RepositoryUrl: task.RepositoryUrl,
+                    HarnessType: run.HarnessType),
+                cancellationToken).ConfigureAwait(false);
 
             logger.LogInformation(
                 "Dispatched task {TaskId} run {RunId} -> sandbox '{SandboxId}' on volume '{VolumeId}' (hasGhToken={HasGhToken})",

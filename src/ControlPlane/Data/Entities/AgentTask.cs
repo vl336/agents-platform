@@ -10,7 +10,7 @@ public class AgentTask
     public AgentTaskStatus Status { get; set; } = AgentTaskStatus.Pending;
     public required string RepositoryUrl { get; set; }
     public required string BranchName { get; set; }
-    public string? PvcName { get; set; }
+    public string? VolumeId { get; set; }
     public HarnessType HarnessType { get; set; } = HarnessType.Mock;
     public string? OptionsJson { get; set; }
     public DateTimeOffset CreatedAt { get; set; }

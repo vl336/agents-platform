@@ -85,7 +85,7 @@ public static class TaskEndpoints
             task.RepositoryUrl,
             task.BranchName,
             task.HarnessType,
-            task.PvcName,
+            task.VolumeId,
             task.CreatedAt
         });
     }
@@ -117,8 +117,8 @@ public static class TaskEndpoints
         var runs = runEntities.Select(r => new
         {
             r.Id,
-            r.PodName,
-            r.PvcName,
+            r.SandboxId,
+            r.VolumeId,
             r.HarnessType,
             r.Status,
             r.Outcome,
@@ -156,7 +156,7 @@ public static class TaskEndpoints
             task.RepositoryUrl,
             task.BranchName,
             task.HarnessType,
-            task.PvcName,
+            task.VolumeId,
             task.CreatedAt,
             task.UpdatedAt,
             Runs = runs,

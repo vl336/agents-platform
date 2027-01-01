@@ -9,21 +9,21 @@ public class TaskRunConfiguration : IEntityTypeConfiguration<TaskRun>
     public const string ActiveRunSqlFilter =
         "\"Status\" NOT IN ('Completed', 'Failed', 'Cancelled', 'TimedOut')";
 
-    public const string ActivePvcSqlFilter =
-        "\"PvcName\" IS NOT NULL AND \"Status\" NOT IN ('Completed', 'Failed', 'Cancelled', 'TimedOut')";
+    public const string ActiveVolumeSqlFilter =
+        "\"VolumeId\" IS NOT NULL AND \"Status\" NOT IN ('Completed', 'Failed', 'Cancelled', 'TimedOut')";
 
     public void Configure(EntityTypeBuilder<TaskRun> builder)
     {
         builder.ToTable(t => t.HasCheckConstraint(
-            "CK_TaskRuns_PvcName_NotBlank",
-            "\"PvcName\" IS NULL OR btrim(\"PvcName\") <> ''"));
+            "CK_TaskRuns_VolumeId_NotBlank",
+            "\"VolumeId\" IS NULL OR btrim(\"VolumeId\") <> ''"));
 
         builder.HasKey(r => r.Id);
 
-        builder.Property(r => r.PodName)
+        builder.Property(r => r.SandboxId)
             .HasMaxLength(253);
 
-        builder.Property(r => r.PvcName)
+        builder.Property(r => r.VolumeId)
             .HasMaxLength(253);
 
         builder.Property(r => r.HarnessType)
@@ -56,15 +56,15 @@ public class TaskRunConfiguration : IEntityTypeConfiguration<TaskRun>
 
         builder.HasIndex(r => new { r.TaskId, r.StartedAt }, "IX_TaskRuns_TaskId_StartedAt");
         builder.HasIndex(r => r.Status);
-        builder.HasIndex(r => r.PodName);
+        builder.HasIndex(r => r.SandboxId);
 
-        // Enforce at the database level: at most one active run per Task and per PVC.
+        // Enforce at the database level: at most one active run per Task and per Volume.
         builder.HasIndex(r => r.TaskId, "IX_TaskRuns_ActiveTaskId")
             .IsUnique()
             .HasFilter(ActiveRunSqlFilter);
 
-        builder.HasIndex(r => r.PvcName, "IX_TaskRuns_ActivePvcName")
+        builder.HasIndex(r => r.VolumeId, "IX_TaskRuns_ActiveVolumeId")
             .IsUnique()
-            .HasFilter(ActivePvcSqlFilter);
+            .HasFilter(ActiveVolumeSqlFilter);
     }
 }

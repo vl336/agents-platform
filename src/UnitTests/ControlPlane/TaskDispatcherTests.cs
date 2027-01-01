@@ -41,8 +41,12 @@ public class TaskDispatcherTests
 
         Assert.Equal(expectedSession, result);
         Assert.Equal(1, sandbox.StartCalls);
-        Assert.Equal(task.Id, sandbox.LastStartedTask?.Id);
-        Assert.Equal(run.Id, sandbox.LastStartedRun?.Id);
+        Assert.NotNull(sandbox.LastStartRequest);
+        Assert.Equal(task.Id, sandbox.LastStartRequest!.AgentTaskId);
+        Assert.Equal(run.Id, sandbox.LastStartRequest.TaskRunId);
+        Assert.Equal(task.VolumeId, sandbox.LastStartRequest.VolumeId);
+        Assert.Equal(task.RepositoryUrl, sandbox.LastStartRequest.RepositoryUrl);
+        Assert.Equal(run.HarnessType, sandbox.LastStartRequest.HarnessType);
         Assert.Equal(0, sandbox.StopCalls);
         Assert.Empty(uow.TaskRunRepo.MarkedFailed);
     }
@@ -164,6 +168,7 @@ public class TaskDispatcherTests
             Status = AgentTaskStatus.Running,
             RepositoryUrl = "https://github.com/org/repo.git",
             BranchName = "main",
+            VolumeId = "vol-existing",
             HarnessType = HarnessType.Mock
         };
         var run = new TaskRun
@@ -189,28 +194,26 @@ public class TaskDispatcherTests
         public Exception? StopException { get; set; }
         public int StartCalls { get; private set; }
         public int StopCalls { get; private set; }
-        public AgentTask? LastStartedTask { get; private set; }
-        public TaskRun? LastStartedRun { get; private set; }
+        public SandboxStartRequest? LastStartRequest { get; private set; }
         public Guid? LastStoppedRunId { get; private set; }
 
-        public Task<SandboxSession> StartAsync(AgentTask task, TaskRun run, CancellationToken cancellationToken = default)
+        public Task<SandboxSession> StartAsync(SandboxStartRequest request, CancellationToken cancellationToken = default)
         {
             StartCalls++;
-            LastStartedTask = task;
-            LastStartedRun = run;
+            LastStartRequest = request;
 
             if (StartException is not null)
             {
                 return Task.FromException<SandboxSession>(StartException);
             }
 
-            return Task.FromResult(SessionToReturn ?? new SandboxSession(task.Id, run.Id, $"sbx-{run.Id:N}", $"vol-{task.Id:N}", "tok"));
+            return Task.FromResult(SessionToReturn ?? new SandboxSession(request.AgentTaskId, request.TaskRunId, $"sbx-{request.TaskRunId:N}", request.VolumeId ?? $"vol-{request.AgentTaskId:N}", "tok"));
         }
 
-        public Task StopAsync(Guid runId, CancellationToken cancellationToken = default)
+        public Task StopAsync(Guid taskRunId, CancellationToken cancellationToken = default)
         {
             StopCalls++;
-            LastStoppedRunId = runId;
+            LastStoppedRunId = taskRunId;
 
             if (StopException is not null)
             {
@@ -273,8 +276,8 @@ public class TaskDispatcherTests
         public Task<AgentTask?> GetByIdForUpdateAsync(Guid id, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<List<AgentTask>> GetByStatusAsync(AgentTaskStatus status, int take = 50, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<List<AgentTaskSummary>> GetRecentSummariesAsync(int take = 50, CancellationToken cancellationToken = default) => throw new NotImplementedException();
-        public Task<AgentTask?> TryLockNextClaimableAsync(IReadOnlyCollection<string> excludedPvcs, CancellationToken cancellationToken = default) => throw new NotImplementedException();
-        public Task<int> UpdatePvcNameAsync(Guid id, string pvcName, DateTimeOffset updatedAt, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<AgentTask?> TryLockNextClaimableAsync(IReadOnlyCollection<string> excludedVolumes, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<int> UpdateVolumeIdAsync(Guid id, string volumeId, DateTimeOffset updatedAt, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public void Add(AgentTask task) => throw new NotImplementedException();
         public void Update(AgentTask task) => throw new NotImplementedException();
     }
@@ -304,13 +307,13 @@ public class TaskDispatcherTests
         public Task<TaskRun?> GetByIdForUpdateAsync(Guid id, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<TaskRun?> GetActiveByTaskIdAsync(Guid taskId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<TaskRun?> GetActiveByTaskIdForUpdateAsync(Guid taskId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
-        public Task<TaskRun?> GetActiveByPvcNameAsync(string pvcName, CancellationToken cancellationToken = default) => throw new NotImplementedException();
-        public Task<bool> HasActiveByPvcNameAsync(string pvcName, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<TaskRun?> GetActiveByVolumeIdAsync(string volumeId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<bool> HasActiveByVolumeIdAsync(string volumeId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<Guid?> GetIdByTaskIdAndStatusAsync(Guid taskId, RunStatus status, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<List<TaskRun>> GetAllActiveAsync(CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<List<TaskRun>> GetByTaskIdAsync(Guid taskId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<List<TaskRun>> GetRecentByTaskIdAsync(Guid taskId, int take = 50, CancellationToken cancellationToken = default) => throw new NotImplementedException();
-        public Task<int> UpdateSandboxNamesAsync(Guid id, string podName, string pvcName, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<int> UpdateSandboxBindingAsync(Guid id, string sandboxId, string volumeId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<int> TryMarkTerminalIfActiveAsync(Guid id, RunStatus targetStatus, RunOutcome outcome, string errorCode, string errorMessage, DateTimeOffset completedAt, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public void Add(TaskRun run) => throw new NotImplementedException();
         public void Update(TaskRun run) => throw new NotImplementedException();

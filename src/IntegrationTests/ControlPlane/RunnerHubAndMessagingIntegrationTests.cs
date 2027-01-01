@@ -58,12 +58,12 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
         // 2. Dispatch Run #1 -> creates PVC + Pod1 + Runner Token.
         var run1 = await host.Dispatcher.DispatchOnceAsync(cts.Token);
         Assert.NotNull(run1);
-        Assert.Equal(taskId, run1!.TaskId);
+        Assert.Equal(taskId, run1!.AgentTaskId);
         Assert.Equal("custom-proxy.proxy-system.svc.cluster.local", host.Orchestrator.LastStartRequest?.ProxyHost);
         Assert.Equal(10842, host.Orchestrator.LastStartRequest?.ProxyPort);
 
         // 3. Connect real PodRunner RunnerChannelClient for Run #1.
-        await using (var runner1 = CreateRunnerClient(host.BaseUri, run1.RunId, run1.SandboxId, run1.AuthToken))
+        await using (var runner1 = CreateRunnerClient(host.BaseUri, run1.TaskRunId, run1.SandboxId, run1.AuthToken))
         {
             await runner1.ConnectAndReportReadyAsync(cts.Token);
 
@@ -82,7 +82,7 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
             var liveRoute = await host.Messaging.SendUserMessageAsync(taskId, "Live message while running", cts.Token);
             Assert.True(liveRoute.DeliveredLive);
             Assert.False(liveRoute.RequeuedForNewPod);
-            Assert.Equal(run1.RunId, liveRoute.ActiveRunId);
+            Assert.Equal(run1.TaskRunId, liveRoute.ActiveRunId);
 
             var liveCmd = await runner1.Commands.ReadAsync(cts.Token);
             var userMsgCmd = Assert.IsType<UserMessageCommand>(liveCmd);
@@ -105,12 +105,12 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
 
         var run2 = await host.Dispatcher.DispatchOnceAsync(cts.Token);
         Assert.NotNull(run2);
-        Assert.Equal(taskId, run2!.TaskId);
-        Assert.NotEqual(run1.RunId, run2.RunId);
+        Assert.Equal(taskId, run2!.AgentTaskId);
+        Assert.NotEqual(run1.TaskRunId, run2.TaskRunId);
         Assert.NotEqual(run1.SandboxId, run2.SandboxId);
         Assert.Equal(run1.VolumeId, run2.VolumeId); // Same volume reused!
 
-        await using (var runner2 = CreateRunnerClient(host.BaseUri, run2.RunId, run2.SandboxId, run2.AuthToken))
+        await using (var runner2 = CreateRunnerClient(host.BaseUri, run2.TaskRunId, run2.SandboxId, run2.AuthToken))
         {
             await runner2.ConnectAndReportReadyAsync(cts.Token);
 
@@ -129,12 +129,12 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
         await using var verifyDb = await host.DbFactory.CreateDbContextAsync(cts.Token);
         var task = await verifyDb.AgentTasks.SingleAsync(t => t.Id == taskId, cts.Token);
         Assert.Equal(AgentTaskStatus.Completed, task.Status);
-        Assert.Equal(expectedPvcName, task.PvcName);
+        Assert.Equal(expectedPvcName, task.VolumeId);
 
         var runs = await verifyDb.TaskRuns.Where(r => r.TaskId == taskId).OrderBy(r => r.StartedAt).ToListAsync(cts.Token);
         Assert.Equal(2, runs.Count);
         Assert.All(runs, r => Assert.Equal(RunStatus.Completed, r.Status));
-        Assert.All(runs, r => Assert.Equal(expectedPvcName, r.PvcName));
+        Assert.All(runs, r => Assert.Equal(expectedPvcName, r.VolumeId));
 
         var messages = await verifyDb.TaskMessages.Where(m => m.TaskId == taskId).ToListAsync(cts.Token);
         Assert.Contains(messages, m => m.Kind == TaskMessageKind.UserMessage && m.Content == "Live message while running");
@@ -172,7 +172,7 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
         Assert.NotNull(dispatched);
 
         // 1. Connecting with invalid, wrong-key, expired, or missing tokens must fail with HTTP 401.
-        await using (var badClient = CreateRunnerClient(host.BaseUri, dispatched!.RunId, dispatched.SandboxId, "invalid.jwt.token"))
+        await using (var badClient = CreateRunnerClient(host.BaseUri, dispatched!.TaskRunId, dispatched.SandboxId, "invalid.jwt.token"))
         {
             var ex = await Assert.ThrowsAsync<HttpRequestException>(() => badClient.ConnectAndReportReadyAsync(cts.Token));
             Assert.Equal(HttpStatusCode.Unauthorized, ex.StatusCode);
@@ -184,8 +184,8 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
                 SigningKey = "completely-different-signing-key-at-least-32-bytes!"
             }),
             NullLogger<RunnerTokenService>.Instance);
-        var wrongKeyToken = wrongKeyService.IssueToken(dispatched.RunId, taskId, dispatched.SandboxId);
-        await using (var wrongKeyClient = CreateRunnerClient(host.BaseUri, dispatched.RunId, dispatched.SandboxId, wrongKeyToken))
+        var wrongKeyToken = wrongKeyService.IssueToken(dispatched.TaskRunId, taskId, dispatched.SandboxId);
+        await using (var wrongKeyClient = CreateRunnerClient(host.BaseUri, dispatched.TaskRunId, dispatched.SandboxId, wrongKeyToken))
         {
             var ex = await Assert.ThrowsAsync<HttpRequestException>(() => wrongKeyClient.ConnectAndReportReadyAsync(cts.Token));
             Assert.Equal(HttpStatusCode.Unauthorized, ex.StatusCode);
@@ -199,8 +199,8 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
             }),
             NullLogger<RunnerTokenService>.Instance,
             timeProvider: new FixedTimeProvider(DateTimeOffset.UtcNow.AddMinutes(-10)));
-        var expiredToken = expiredService.IssueToken(dispatched.RunId, taskId, dispatched.SandboxId);
-        await using (var expiredClient = CreateRunnerClient(host.BaseUri, dispatched.RunId, dispatched.SandboxId, expiredToken))
+        var expiredToken = expiredService.IssueToken(dispatched.TaskRunId, taskId, dispatched.SandboxId);
+        await using (var expiredClient = CreateRunnerClient(host.BaseUri, dispatched.TaskRunId, dispatched.SandboxId, expiredToken))
         {
             var ex = await Assert.ThrowsAsync<HttpRequestException>(() => expiredClient.ConnectAndReportReadyAsync(cts.Token));
             Assert.Equal(HttpStatusCode.Unauthorized, ex.StatusCode);
@@ -213,14 +213,14 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
         }
 
         // 1b. Connecting with a valid JWT but mismatched pod (PodName) or tid (TaskId) must be rejected on the hub with Unauthorized.
-        await using (var wrongPodClient = CreateRunnerClient(host.BaseUri, dispatched.RunId, "spoofed-pod-name", dispatched.AuthToken))
+        await using (var wrongPodClient = CreateRunnerClient(host.BaseUri, dispatched.TaskRunId, "spoofed-pod-name", dispatched.AuthToken))
         {
             var ex = await Assert.ThrowsAsync<RunnerProtocolException>(() => wrongPodClient.ConnectAndReportReadyAsync(cts.Token));
             Assert.Equal(EventRejectCode.Unauthorized, ex.RejectCode);
         }
 
-        var wrongTaskIdToken = host.TokenService.IssueToken(dispatched.RunId, Guid.NewGuid(), dispatched.SandboxId);
-        await using (var wrongTaskIdClient = CreateRunnerClient(host.BaseUri, dispatched.RunId, dispatched.SandboxId, wrongTaskIdToken))
+        var wrongTaskIdToken = host.TokenService.IssueToken(dispatched.TaskRunId, Guid.NewGuid(), dispatched.SandboxId);
+        await using (var wrongTaskIdClient = CreateRunnerClient(host.BaseUri, dispatched.TaskRunId, dispatched.SandboxId, wrongTaskIdToken))
         {
             var ex = await Assert.ThrowsAsync<RunnerProtocolException>(() => wrongTaskIdClient.ConnectAndReportReadyAsync(cts.Token));
             Assert.Equal(EventRejectCode.Unauthorized, ex.RejectCode);
@@ -240,7 +240,7 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
         Assert.Equal(EventRejectCode.Unauthorized, wrongRunAck.RejectCode);
 
         var readyEventId = Guid.NewGuid();
-        var readyEvt = new PodReadyEvent(readyEventId, dispatched.RunId, 1, DateTimeOffset.UtcNow, dispatched.SandboxId, "1.0", ProtocolConstants.ProtocolVersion);
+        var readyEvt = new PodReadyEvent(readyEventId, dispatched.TaskRunId, 1, DateTimeOffset.UtcNow, dispatched.SandboxId, "1.0", ProtocolConstants.ProtocolVersion);
 
         var ack1 = await host.EventProcessor.ProcessEventAsync(claims!, readyEvt, cts.Token);
         Assert.True(ack1.Accepted);
@@ -255,7 +255,7 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
         // SequenceGap (seq=3 when last=1).
         var gapAck = await host.EventProcessor.ProcessEventAsync(
             claims!,
-            new RunLogEvent(Guid.NewGuid(), dispatched.RunId, 3, DateTimeOffset.UtcNow, RunLogLevel.Info, RunLogSource.Runner, "gap"),
+            new RunLogEvent(Guid.NewGuid(), dispatched.TaskRunId, 3, DateTimeOffset.UtcNow, RunLogLevel.Info, RunLogSource.Runner, "gap"),
             cts.Token);
         Assert.False(gapAck.Accepted);
         Assert.Equal(EventRejectCode.SequenceGap, gapAck.RejectCode);
@@ -264,7 +264,7 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
         // SequenceConflict (seq=1 with new EventId).
         var conflictAck = await host.EventProcessor.ProcessEventAsync(
             claims!,
-            new RunLogEvent(Guid.NewGuid(), dispatched.RunId, 1, DateTimeOffset.UtcNow, RunLogLevel.Info, RunLogSource.Runner, "conflict"),
+            new RunLogEvent(Guid.NewGuid(), dispatched.TaskRunId, 1, DateTimeOffset.UtcNow, RunLogLevel.Info, RunLogSource.Runner, "conflict"),
             cts.Token);
         Assert.False(conflictAck.Accepted);
         Assert.Equal(EventRejectCode.SequenceConflict, conflictAck.RejectCode);
@@ -272,7 +272,7 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
         // PayloadTooLarge (> 16 KiB log chunk).
         var hugeLogAck = await host.EventProcessor.ProcessEventAsync(
             claims!,
-            new RunLogEvent(Guid.NewGuid(), dispatched.RunId, 2, DateTimeOffset.UtcNow, RunLogLevel.Info, RunLogSource.Runner, new string('x', ProtocolConstants.MaxLogChunkBytes + 1)),
+            new RunLogEvent(Guid.NewGuid(), dispatched.TaskRunId, 2, DateTimeOffset.UtcNow, RunLogLevel.Info, RunLogSource.Runner, new string('x', ProtocolConstants.MaxLogChunkBytes + 1)),
             cts.Token);
         Assert.False(hugeLogAck.Accepted);
         Assert.Equal(EventRejectCode.PayloadTooLarge, hugeLogAck.RejectCode);
@@ -280,7 +280,7 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
         // ProtocolVersionMismatch.
         var badVerAck = await host.EventProcessor.ProcessEventAsync(
             claims!,
-            new PodReadyEvent(Guid.NewGuid(), dispatched.RunId, 2, DateTimeOffset.UtcNow, dispatched.SandboxId, "2.0", "2.0"),
+            new PodReadyEvent(Guid.NewGuid(), dispatched.TaskRunId, 2, DateTimeOffset.UtcNow, dispatched.SandboxId, "2.0", "2.0"),
             cts.Token);
         Assert.False(badVerAck.Accepted);
         Assert.Equal(EventRejectCode.ProtocolVersionMismatch, badVerAck.RejectCode);
@@ -288,13 +288,13 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
         // InvalidTransition (terminal status via RunStatusChangedEvent).
         var badTransAck = await host.EventProcessor.ProcessEventAsync(
             claims!,
-            new RunStatusChangedEvent(Guid.NewGuid(), dispatched.RunId, 2, DateTimeOffset.UtcNow, RunStatus.Completed),
+            new RunStatusChangedEvent(Guid.NewGuid(), dispatched.TaskRunId, 2, DateTimeOffset.UtcNow, RunStatus.Completed),
             cts.Token);
         Assert.False(badTransAck.Accepted);
         Assert.Equal(EventRejectCode.InvalidTransition, badTransAck.RejectCode);
 
         // Post-completion behavior without token revocation: duplicate EventId is still accepted, new events get RunAlreadyTerminal.
-        var completedEvt = new RunCompletedEvent(Guid.NewGuid(), dispatched.RunId, 2, DateTimeOffset.UtcNow, RunOutcome.Failed, ErrorCode: "TEST_FAIL");
+        var completedEvt = new RunCompletedEvent(Guid.NewGuid(), dispatched.TaskRunId, 2, DateTimeOffset.UtcNow, RunOutcome.Failed, ErrorCode: "TEST_FAIL");
         var completedAck = await host.EventProcessor.ProcessEventAsync(claims!, completedEvt, cts.Token);
         Assert.True(completedAck.Accepted);
 
@@ -304,7 +304,7 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
 
         var afterTerminalAck = await host.EventProcessor.ProcessEventAsync(
             claims!,
-            new RunLogEvent(Guid.NewGuid(), dispatched.RunId, 3, DateTimeOffset.UtcNow, RunLogLevel.Info, RunLogSource.Runner, "late log"),
+            new RunLogEvent(Guid.NewGuid(), dispatched.TaskRunId, 3, DateTimeOffset.UtcNow, RunLogLevel.Info, RunLogSource.Runner, "late log"),
             cts.Token);
         Assert.False(afterTerminalAck.Accepted);
         Assert.Equal(EventRejectCode.RunAlreadyTerminal, afterTerminalAck.RejectCode);
@@ -340,7 +340,7 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
         var run = await host.Dispatcher.DispatchOnceAsync(cts.Token);
         Assert.NotNull(run);
 
-        await using (var runner = CreateRunnerClient(host.BaseUri, run!.RunId, run.SandboxId, run.AuthToken))
+        await using (var runner = CreateRunnerClient(host.BaseUri, run!.TaskRunId, run.SandboxId, run.AuthToken))
         {
             await runner.ConnectAndReportReadyAsync(cts.Token);
             var start = Assert.IsType<StartTaskCommand>(await runner.Commands.ReadAsync(cts.Token));
@@ -360,7 +360,7 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
             {
                 await using var checkDb = await host.DbFactory.CreateDbContextAsync(cts.Token);
                 var currentStatus = await checkDb.TaskRuns
-                    .Where(r => r.Id == run.RunId)
+                    .Where(r => r.Id == run.TaskRunId)
                     .Select(r => r.Status)
                     .SingleAsync(cts.Token);
                 if (currentStatus == RunStatus.WaitingForAuth)

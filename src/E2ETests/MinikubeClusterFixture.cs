@@ -13,8 +13,8 @@ public sealed class MinikubeClusterCollection : ICollectionFixture<MinikubeClust
 
 public sealed record TaskRunOutcome(
     string Status,
-    string? PodName,
-    string? PvcName,
+    string? SandboxId,
+    string? VolumeId,
     string? ErrorCode,
     string? ErrorMessage);
 
@@ -237,8 +237,8 @@ public sealed class MinikubeClusterFixture : IAsyncLifetime
                 {
                     return new TaskRunOutcome(
                         status,
-                        run.TryGetProperty("podName", out var p) ? p.GetString() : null,
-                        run.TryGetProperty("pvcName", out var c) ? c.GetString() : null,
+                        run.TryGetProperty("sandboxId", out var p) ? p.GetString() : null,
+                        run.TryGetProperty("volumeId", out var c) ? c.GetString() : null,
                         run.TryGetProperty("errorCode", out var ec) ? ec.GetString() : null,
                         run.TryGetProperty("errorMessage", out var em) ? em.GetString() : null);
                 }

@@ -83,14 +83,14 @@ public sealed class RunnerEventProcessor(
         }
 
         StartTaskCommand? startTaskToSend = null;
-        string? podNameToCleanup = null;
+        string? sandboxIdToCleanup = null;
         var markTerminal = false;
 
         var ack = await unitOfWorkFactory.ExecuteAsync(
             async uow =>
             {
                 startTaskToSend = null;
-                podNameToCleanup = null;
+                sandboxIdToCleanup = null;
                 markTerminal = false;
 
                 // Consistent lock order across the entire codebase: AgentTasks FOR UPDATE -> TaskRuns FOR UPDATE.
@@ -187,7 +187,7 @@ public sealed class RunnerEventProcessor(
                 if (evt is RunCompletedEvent)
                 {
                     markTerminal = true;
-                    podNameToCleanup = run.PodName;
+                    sandboxIdToCleanup = run.SandboxId;
                 }
 
                 return new EventAck(evt.EventId, evt.Sequence, Accepted: true, Duplicate: false, LastCommittedSequence: run.LastSequence);
@@ -207,7 +207,7 @@ public sealed class RunnerEventProcessor(
 
                 try
                 {
-                    await sandboxOrchestrator.CleanupRunAsync(claims.RunId, podNameToCleanup, CancellationToken.None).ConfigureAwait(false);
+                    await sandboxOrchestrator.CleanupRunAsync(claims.RunId, sandboxIdToCleanup, CancellationToken.None).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {

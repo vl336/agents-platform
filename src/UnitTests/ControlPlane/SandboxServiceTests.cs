@@ -15,7 +15,7 @@ namespace UnitTests.ControlPlane;
 public class SandboxServiceTests
 {
     [Fact]
-    public async Task StartAsync_PersistsSandboxNamesBeforeStartingOrchestrator_AndIssuesToken()
+    public async Task StartAsync_PersistsBindingBeforeStartingOrchestrator_AndIssuesToken()
     {
         var events = new List<string>();
         var uow = new RecordingUnitOfWork(events);
@@ -23,77 +23,64 @@ public class SandboxServiceTests
         var tokenService = new FakeRunnerTokenService();
         var service = CreateService(uow, orchestrator, tokenService);
 
-        var (task, run) = CreateTaskAndRun(existingPvcName: null);
-        var expectedPvc = SandboxResourceNames.PvcName(task.Id);
-        var expectedPod = SandboxResourceNames.PodName(run.Id);
+        var request = CreateStartRequest(volumeId: null);
+        var expectedVolumeId = SandboxResourceNames.PvcName(request.AgentTaskId);
+        var expectedSandboxId = SandboxResourceNames.PodName(request.TaskRunId);
 
-        var session = await service.StartAsync(task, run);
+        var session = await service.StartAsync(request);
 
-        Assert.Equal(["persist-pvc", "persist-run", "start-orchestrator"], events);
-        Assert.Equal(task.Id, session.TaskId);
-        Assert.Equal(run.Id, session.RunId);
-        Assert.Equal(expectedPod, session.SandboxId);
-        Assert.Equal(expectedPvc, session.VolumeId);
-        Assert.Equal($"tok:{run.Id}:{task.Id}:{expectedPod}", session.AuthToken);
+        Assert.Equal(["persist-volume", "persist-run", "start-orchestrator"], events);
+        Assert.Equal(request.AgentTaskId, session.AgentTaskId);
+        Assert.Equal(request.TaskRunId, session.TaskRunId);
+        Assert.Equal(expectedSandboxId, session.SandboxId);
+        Assert.Equal(expectedVolumeId, session.VolumeId);
+        Assert.Equal($"tok:{request.TaskRunId}:{request.AgentTaskId}:{expectedSandboxId}", session.AuthToken);
 
         Assert.NotNull(orchestrator.LastStartRequest);
-        Assert.Equal(expectedPvc, orchestrator.LastStartRequest!.ExistingVolumeId);
+        Assert.Equal(expectedVolumeId, orchestrator.LastStartRequest!.ExistingVolumeId);
         Assert.Equal("proxy.local", orchestrator.LastStartRequest.ProxyHost);
         Assert.Equal(1080, orchestrator.LastStartRequest.ProxyPort);
     }
 
     [Fact]
-    public async Task StartAsync_ReusesExistingTaskPvcName()
+    public async Task StartAsync_ReusesProvidedVolumeId()
     {
         var events = new List<string>();
         var uow = new RecordingUnitOfWork(events);
         var orchestrator = new RecordingOrchestrator(events);
         var service = CreateService(uow, orchestrator, new FakeRunnerTokenService());
 
-        var (task, run) = CreateTaskAndRun(existingPvcName: "  agent-pvc-existing  ");
+        var request = CreateStartRequest(volumeId: "  agent-pvc-existing  ");
 
-        await service.StartAsync(task, run);
+        await service.StartAsync(request);
 
         Assert.Equal("agent-pvc-existing", orchestrator.LastStartRequest!.ExistingVolumeId);
-        Assert.Equal("agent-pvc-existing", Assert.Single(uow.AgentTaskRepo.PvcUpdates).PvcName);
+        Assert.Equal("agent-pvc-existing", Assert.Single(uow.AgentTaskRepo.VolumeUpdates).VolumeId);
     }
 
     [Fact]
-    public async Task StartAsync_WhenOrchestratorReturnsDifferentNames_UpdatesPersistedNames()
+    public async Task StartAsync_WhenOrchestratorReturnsDifferentIds_UpdatesPersistedBinding()
     {
         var events = new List<string>();
         var uow = new RecordingUnitOfWork(events);
         var orchestrator = new RecordingOrchestrator(events)
         {
-            OverrideStarted = new StartedSandbox(SandboxId: "custom-pod", VolumeId: "custom-pvc", SecretName: "custom-secret")
+            OverrideStarted = new StartedSandbox(SandboxId: "custom-sandbox", VolumeId: "custom-volume", SecretName: "custom-secret")
         };
         var service = CreateService(uow, orchestrator, new FakeRunnerTokenService());
 
-        var (task, run) = CreateTaskAndRun(existingPvcName: null);
+        var request = CreateStartRequest(volumeId: null);
 
-        var session = await service.StartAsync(task, run);
+        var session = await service.StartAsync(request);
 
-        Assert.Equal("custom-pod", session.SandboxId);
-        Assert.Equal("custom-pvc", session.VolumeId);
-        Assert.Equal(2, uow.AgentTaskRepo.PvcUpdates.Count);
-        Assert.Equal("custom-pvc", uow.AgentTaskRepo.PvcUpdates[^1].PvcName);
-        Assert.Equal(2, uow.TaskRunRepo.SandboxNameUpdates.Count);
-        Assert.Equal(("custom-pod", "custom-pvc"), (uow.TaskRunRepo.SandboxNameUpdates[^1].PodName, uow.TaskRunRepo.SandboxNameUpdates[^1].PvcName));
-    }
-
-    [Fact]
-    public async Task StartAsync_WhenRunBelongsToDifferentTask_ThrowsArgumentException()
-    {
-        var events = new List<string>();
-        var uow = new RecordingUnitOfWork(events);
-        var orchestrator = new RecordingOrchestrator(events);
-        var service = CreateService(uow, orchestrator, new FakeRunnerTokenService());
-
-        var (task, run) = CreateTaskAndRun(existingPvcName: null);
-        run.TaskId = Guid.NewGuid();
-
-        await Assert.ThrowsAsync<ArgumentException>(() => service.StartAsync(task, run));
-        Assert.Empty(events);
+        Assert.Equal("custom-sandbox", session.SandboxId);
+        Assert.Equal("custom-volume", session.VolumeId);
+        Assert.Equal(2, uow.AgentTaskRepo.VolumeUpdates.Count);
+        Assert.Equal("custom-volume", uow.AgentTaskRepo.VolumeUpdates[^1].VolumeId);
+        Assert.Equal(2, uow.TaskRunRepo.SandboxBindingUpdates.Count);
+        Assert.Equal(
+            ("custom-sandbox", "custom-volume"),
+            (uow.TaskRunRepo.SandboxBindingUpdates[^1].SandboxId, uow.TaskRunRepo.SandboxBindingUpdates[^1].VolumeId));
     }
 
     [Fact]
@@ -111,9 +98,9 @@ public class SandboxServiceTests
         };
         var service = CreateService(uow, orchestrator, new FakeRunnerTokenService(), gitHubOptions: gitHubOptions);
 
-        var (task, run) = CreateTaskAndRun(existingPvcName: null, repositoryUrl: "https://github.com/org/repo.git");
+        var request = CreateStartRequest(volumeId: null, repositoryUrl: "https://github.com/org/repo.git");
 
-        var session = await service.StartAsync(task, run);
+        var session = await service.StartAsync(request);
 
         Assert.True(session.HasGitHubToken);
         Assert.Equal("ghp_super_secret_token", orchestrator.LastStartRequest!.GitHubToken);
@@ -170,31 +157,15 @@ public class SandboxServiceTests
                 Options.Create(gitHubOptions ?? new GitHubSandboxTokenOptions())),
             NullLogger<SandboxService>.Instance);
 
-    private static (AgentTask Task, TaskRun Run) CreateTaskAndRun(
-        string? existingPvcName,
-        string repositoryUrl = "https://example.invalid/repo.git")
-    {
-        var taskId = Guid.NewGuid();
-        var task = new AgentTask
-        {
-            Id = taskId,
-            Title = "Task",
-            Prompt = "Prompt",
-            Status = AgentTaskStatus.Running,
-            RepositoryUrl = repositoryUrl,
-            BranchName = "main",
-            PvcName = existingPvcName,
-            HarnessType = HarnessType.Mock
-        };
-        var run = new TaskRun
-        {
-            Id = Guid.NewGuid(),
-            TaskId = taskId,
-            HarnessType = HarnessType.Mock,
-            Status = RunStatus.Starting
-        };
-        return (task, run);
-    }
+    private static SandboxStartRequest CreateStartRequest(
+        string? volumeId,
+        string repositoryUrl = "https://example.invalid/repo.git") =>
+        new(
+            AgentTaskId: Guid.NewGuid(),
+            TaskRunId: Guid.NewGuid(),
+            VolumeId: volumeId,
+            RepositoryUrl: repositoryUrl,
+            HarnessType: HarnessType.Mock);
 
     private sealed class NullHubContext : IHubContext<RunnerHub, IRunnerClient>
     {
@@ -264,12 +235,12 @@ public class SandboxServiceTests
 
     private sealed class RecordingAgentTaskRepository(List<string> events) : IAgentTaskRepository
     {
-        public List<(Guid TaskId, string PvcName)> PvcUpdates { get; } = [];
+        public List<(Guid TaskId, string VolumeId)> VolumeUpdates { get; } = [];
 
-        public Task<int> UpdatePvcNameAsync(Guid id, string pvcName, DateTimeOffset updatedAt, CancellationToken cancellationToken = default)
+        public Task<int> UpdateVolumeIdAsync(Guid id, string volumeId, DateTimeOffset updatedAt, CancellationToken cancellationToken = default)
         {
-            events.Add("persist-pvc");
-            PvcUpdates.Add((id, pvcName));
+            events.Add("persist-volume");
+            VolumeUpdates.Add((id, volumeId));
             return Task.FromResult(1);
         }
 
@@ -278,7 +249,7 @@ public class SandboxServiceTests
         public Task<AgentTask?> GetByIdForUpdateAsync(Guid id, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<List<AgentTask>> GetByStatusAsync(AgentTaskStatus status, int take = 50, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<List<AgentTaskSummary>> GetRecentSummariesAsync(int take = 50, CancellationToken cancellationToken = default) => throw new NotImplementedException();
-        public Task<AgentTask?> TryLockNextClaimableAsync(IReadOnlyCollection<string> excludedPvcs, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<AgentTask?> TryLockNextClaimableAsync(IReadOnlyCollection<string> excludedVolumes, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<int> UpdateStatusIfInAsync(Guid id, IReadOnlyCollection<AgentTaskStatus> expectedStatuses, AgentTaskStatus newStatus, DateTimeOffset updatedAt, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public void Add(AgentTask task) => throw new NotImplementedException();
         public void Update(AgentTask task) => throw new NotImplementedException();
@@ -286,12 +257,12 @@ public class SandboxServiceTests
 
     private sealed class RecordingTaskRunRepository(List<string> events) : ITaskRunRepository
     {
-        public List<(Guid RunId, string PodName, string PvcName)> SandboxNameUpdates { get; } = [];
+        public List<(Guid RunId, string SandboxId, string VolumeId)> SandboxBindingUpdates { get; } = [];
 
-        public Task<int> UpdateSandboxNamesAsync(Guid id, string podName, string pvcName, CancellationToken cancellationToken = default)
+        public Task<int> UpdateSandboxBindingAsync(Guid id, string sandboxId, string volumeId, CancellationToken cancellationToken = default)
         {
             events.Add("persist-run");
-            SandboxNameUpdates.Add((id, podName, pvcName));
+            SandboxBindingUpdates.Add((id, sandboxId, volumeId));
             return Task.FromResult(1);
         }
 
@@ -299,8 +270,8 @@ public class SandboxServiceTests
         public Task<TaskRun?> GetByIdForUpdateAsync(Guid id, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<TaskRun?> GetActiveByTaskIdAsync(Guid taskId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<TaskRun?> GetActiveByTaskIdForUpdateAsync(Guid taskId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
-        public Task<TaskRun?> GetActiveByPvcNameAsync(string pvcName, CancellationToken cancellationToken = default) => throw new NotImplementedException();
-        public Task<bool> HasActiveByPvcNameAsync(string pvcName, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<TaskRun?> GetActiveByVolumeIdAsync(string volumeId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<bool> HasActiveByVolumeIdAsync(string volumeId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<Guid?> GetIdByTaskIdAndStatusAsync(Guid taskId, RunStatus status, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<List<TaskRun>> GetAllActiveAsync(CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<List<TaskRun>> GetByTaskIdAsync(Guid taskId, CancellationToken cancellationToken = default) => throw new NotImplementedException();

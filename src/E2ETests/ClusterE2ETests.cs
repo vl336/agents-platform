@@ -99,17 +99,17 @@ public sealed class ClusterE2ETests(MinikubeClusterFixture cluster)
 
         var run1 = await cluster.WaitForRunTerminalStateAsync(taskId, expectedRunCount: 1, timeout: TimeSpan.FromMinutes(2));
         Assert.True(run1.Status == "completed", $"Run 1 ended with '{run1.Status}': [{run1.ErrorCode}] {run1.ErrorMessage}");
-        Assert.False(string.IsNullOrWhiteSpace(run1.PvcName));
-        Assert.False(string.IsNullOrWhiteSpace(run1.PodName));
+        Assert.False(string.IsNullOrWhiteSpace(run1.VolumeId));
+        Assert.False(string.IsNullOrWhiteSpace(run1.SandboxId));
 
-        await cluster.WaitForPodDeletedAsync(run1.PodName!, TimeSpan.FromSeconds(60));
-        Assert.True(await cluster.PvcExistsAsync(run1.PvcName!));
+        await cluster.WaitForPodDeletedAsync(run1.SandboxId!, TimeSpan.FromSeconds(60));
+        Assert.True(await cluster.PvcExistsAsync(run1.VolumeId!));
 
         await cluster.SendFollowUpMessageAsync(taskId, "Run 2: continue on same workspace");
         var run2 = await cluster.WaitForRunTerminalStateAsync(taskId, expectedRunCount: 2, timeout: TimeSpan.FromMinutes(2));
         Assert.True(run2.Status == "completed", $"Run 2 ended with '{run2.Status}': [{run2.ErrorCode}] {run2.ErrorMessage}");
-        Assert.Equal(run1.PvcName, run2.PvcName);
-        Assert.NotEqual(run1.PodName, run2.PodName);
+        Assert.Equal(run1.VolumeId, run2.VolumeId);
+        Assert.NotEqual(run1.SandboxId, run2.SandboxId);
 
         var messagesText = await cluster.GetTaskMessagesTextAsync(taskId);
         Assert.Contains("e2e-marker.txt", messagesText, StringComparison.Ordinal);

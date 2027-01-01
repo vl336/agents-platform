@@ -9,8 +9,8 @@ public class AgentTaskConfiguration : IEntityTypeConfiguration<AgentTask>
     public void Configure(EntityTypeBuilder<AgentTask> builder)
     {
         builder.ToTable(t => t.HasCheckConstraint(
-            "CK_AgentTasks_PvcName_NotBlank",
-            "\"PvcName\" IS NULL OR btrim(\"PvcName\") <> ''"));
+            "CK_AgentTasks_VolumeId_NotBlank",
+            "\"VolumeId\" IS NULL OR btrim(\"VolumeId\") <> ''"));
 
         builder.HasKey(t => t.Id);
 
@@ -34,7 +34,7 @@ public class AgentTaskConfiguration : IEntityTypeConfiguration<AgentTask>
             .HasMaxLength(200)
             .IsRequired();
 
-        builder.Property(t => t.PvcName)
+        builder.Property(t => t.VolumeId)
             .HasMaxLength(253);
 
         builder.Property(t => t.HarnessType)
@@ -53,7 +53,7 @@ public class AgentTaskConfiguration : IEntityTypeConfiguration<AgentTask>
 
         builder.HasIndex(t => t.Status);
         builder.HasIndex(t => t.CreatedAt);
-        builder.HasIndex(t => t.PvcName);
+        builder.HasIndex(t => t.VolumeId);
         builder.HasIndex(t => new { t.CreatedAt, t.Id }, "IX_AgentTasks_PendingQueue")
             .HasFilter("\"Status\" = 'Pending'");
     }

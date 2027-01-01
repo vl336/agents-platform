@@ -56,8 +56,8 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
                 {
                     Id = oomRunId,
                     TaskId = oomTaskId,
-                    PodName = SandboxResourceNames.PodName(oomRunId),
-                    PvcName = "pvc-oom",
+                    SandboxId = SandboxResourceNames.PodName(oomRunId),
+                    VolumeId = "pvc-oom",
                     Status = RunStatus.Running,
                     StartedAt = now.AddMinutes(-2),
                     LastHeartbeatAt = now.AddSeconds(-10)
@@ -66,8 +66,8 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
                 {
                     Id = missingRunId,
                     TaskId = missingTaskId,
-                    PodName = SandboxResourceNames.PodName(missingRunId),
-                    PvcName = "pvc-missing",
+                    SandboxId = SandboxResourceNames.PodName(missingRunId),
+                    VolumeId = "pvc-missing",
                     Status = RunStatus.WaitingForAuth,
                     StartedAt = now.AddMinutes(-2),
                     LastHeartbeatAt = now.AddSeconds(-10)
@@ -76,8 +76,8 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
                 {
                     Id = zombieRunId,
                     TaskId = zombieTaskId,
-                    PodName = SandboxResourceNames.PodName(zombieRunId),
-                    PvcName = "pvc-zombie",
+                    SandboxId = SandboxResourceNames.PodName(zombieRunId),
+                    VolumeId = "pvc-zombie",
                     Status = RunStatus.Running,
                     StartedAt = now.AddMinutes(-5),
                     LastHeartbeatAt = now.AddMinutes(-3)
@@ -86,8 +86,8 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
                 {
                     Id = cancellingRunId,
                     TaskId = cancellingTaskId,
-                    PodName = SandboxResourceNames.PodName(cancellingRunId),
-                    PvcName = "pvc-cancelling",
+                    SandboxId = SandboxResourceNames.PodName(cancellingRunId),
+                    VolumeId = "pvc-cancelling",
                     Status = RunStatus.Cancelling,
                     StartedAt = now.AddMinutes(-2)
                 },
@@ -95,8 +95,8 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
                 {
                     Id = configErrRunId,
                     TaskId = configErrTaskId,
-                    PodName = SandboxResourceNames.PodName(configErrRunId),
-                    PvcName = "pvc-cfgerr",
+                    SandboxId = SandboxResourceNames.PodName(configErrRunId),
+                    VolumeId = "pvc-cfgerr",
                     Status = RunStatus.Starting,
                     StartedAt = now.AddSeconds(-20)
                 },
@@ -105,8 +105,8 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
                     // Freshly started run whose pod isn't listed yet -> must be spared by MissingPodGracePeriod.
                     Id = freshRunId,
                     TaskId = freshTaskId,
-                    PodName = SandboxResourceNames.PodName(freshRunId),
-                    PvcName = "pvc-fresh",
+                    SandboxId = SandboxResourceNames.PodName(freshRunId),
+                    VolumeId = "pvc-fresh",
                     Status = RunStatus.Starting,
                     StartedAt = now.AddSeconds(-5)
                 },
@@ -114,8 +114,8 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
                 {
                     Id = completedRunId,
                     TaskId = completedTaskId,
-                    PodName = SandboxResourceNames.PodName(completedRunId),
-                    PvcName = "pvc-done",
+                    SandboxId = SandboxResourceNames.PodName(completedRunId),
+                    VolumeId = "pvc-done",
                     Status = RunStatus.Completed,
                     Outcome = RunOutcome.Completed,
                     StartedAt = now.AddMinutes(-10),
@@ -349,7 +349,7 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
             Status = status,
             RepositoryUrl = "https://example.invalid/repo.git",
             BranchName = "main",
-            PvcName = pvcName,
+            VolumeId = pvcName,
             HarnessType = HarnessType.Mock
         };
 

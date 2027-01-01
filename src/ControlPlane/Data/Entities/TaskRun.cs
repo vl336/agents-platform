@@ -6,8 +6,8 @@ public class TaskRun
 {
     public Guid Id { get; set; }
     public Guid TaskId { get; set; }
-    public string? PodName { get; set; }
-    public string? PvcName { get; set; }
+    public string? SandboxId { get; set; }
+    public string? VolumeId { get; set; }
     public HarnessType HarnessType { get; set; } = HarnessType.Mock;
     public RunStatus Status { get; set; } = RunStatus.Starting;
     public RunOutcome? Outcome { get; set; }

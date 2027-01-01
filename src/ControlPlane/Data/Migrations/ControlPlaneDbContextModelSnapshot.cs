@@ -50,10 +50,6 @@ namespace ControlPlane.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
-                    b.Property<string>("PvcName")
-                        .HasMaxLength(253)
-                        .HasColumnType("character varying(253)");
-
                     b.Property<string>("RepositoryUrl")
                         .IsRequired()
                         .HasMaxLength(500)
@@ -74,20 +70,24 @@ namespace ControlPlane.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasDefaultValueSql("now()");
 
+                    b.Property<string>("VolumeId")
+                        .HasMaxLength(253)
+                        .HasColumnType("character varying(253)");
+
                     b.HasKey("Id");
 
                     b.HasIndex("CreatedAt");
 
-                    b.HasIndex("PvcName");
-
                     b.HasIndex("Status");
+
+                    b.HasIndex("VolumeId");
 
                     b.HasIndex(new[] { "CreatedAt", "Id" }, "IX_AgentTasks_PendingQueue")
                         .HasFilter("\"Status\" = 'Pending'");
 
                     b.ToTable("AgentTasks", t =>
                         {
-                            t.HasCheckConstraint("CK_AgentTasks_PvcName_NotBlank", "\"PvcName\" IS NULL OR btrim(\"PvcName\") <> ''");
+                            t.HasCheckConstraint("CK_AgentTasks_VolumeId_NotBlank", "\"VolumeId\" IS NULL OR btrim(\"VolumeId\") <> ''");
                         });
                 });
 
@@ -176,11 +176,7 @@ namespace ControlPlane.Data.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
-                    b.Property<string>("PodName")
-                        .HasMaxLength(253)
-                        .HasColumnType("character varying(253)");
-
-                    b.Property<string>("PvcName")
+                    b.Property<string>("SandboxId")
                         .HasMaxLength(253)
                         .HasColumnType("character varying(253)");
 
@@ -200,25 +196,29 @@ namespace ControlPlane.Data.Migrations
                     b.Property<Guid>("TaskId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("VolumeId")
+                        .HasMaxLength(253)
+                        .HasColumnType("character varying(253)");
+
                     b.HasKey("Id");
 
-                    b.HasIndex("PodName");
+                    b.HasIndex("SandboxId");
 
                     b.HasIndex("Status");
-
-                    b.HasIndex(new[] { "PvcName" }, "IX_TaskRuns_ActivePvcName")
-                        .IsUnique()
-                        .HasFilter("\"PvcName\" IS NOT NULL AND \"Status\" NOT IN ('Completed', 'Failed', 'Cancelled', 'TimedOut')");
 
                     b.HasIndex(new[] { "TaskId" }, "IX_TaskRuns_ActiveTaskId")
                         .IsUnique()
                         .HasFilter("\"Status\" NOT IN ('Completed', 'Failed', 'Cancelled', 'TimedOut')");
 
+                    b.HasIndex(new[] { "VolumeId" }, "IX_TaskRuns_ActiveVolumeId")
+                        .IsUnique()
+                        .HasFilter("\"VolumeId\" IS NOT NULL AND \"Status\" NOT IN ('Completed', 'Failed', 'Cancelled', 'TimedOut')");
+
                     b.HasIndex(new[] { "TaskId", "StartedAt" }, "IX_TaskRuns_TaskId_StartedAt");
 
                     b.ToTable("TaskRuns", t =>
                         {
-                            t.HasCheckConstraint("CK_TaskRuns_PvcName_NotBlank", "\"PvcName\" IS NULL OR btrim(\"PvcName\") <> ''");
+                            t.HasCheckConstraint("CK_TaskRuns_VolumeId_NotBlank", "\"VolumeId\" IS NULL OR btrim(\"VolumeId\") <> ''");
                         });
                 });
 

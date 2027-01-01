@@ -10,13 +10,13 @@ public interface ITaskRunRepository
     Task<TaskRun?> GetByIdForUpdateAsync(Guid id, CancellationToken cancellationToken = default);
     Task<TaskRun?> GetActiveByTaskIdAsync(Guid taskId, CancellationToken cancellationToken = default);
     Task<TaskRun?> GetActiveByTaskIdForUpdateAsync(Guid taskId, CancellationToken cancellationToken = default);
-    Task<TaskRun?> GetActiveByPvcNameAsync(string pvcName, CancellationToken cancellationToken = default);
-    Task<bool> HasActiveByPvcNameAsync(string pvcName, CancellationToken cancellationToken = default);
+    Task<TaskRun?> GetActiveByVolumeIdAsync(string volumeId, CancellationToken cancellationToken = default);
+    Task<bool> HasActiveByVolumeIdAsync(string volumeId, CancellationToken cancellationToken = default);
     Task<Guid?> GetIdByTaskIdAndStatusAsync(Guid taskId, RunStatus status, CancellationToken cancellationToken = default);
     Task<List<TaskRun>> GetAllActiveAsync(CancellationToken cancellationToken = default);
     Task<List<TaskRun>> GetByTaskIdAsync(Guid taskId, CancellationToken cancellationToken = default);
     Task<List<TaskRun>> GetRecentByTaskIdAsync(Guid taskId, int take = 50, CancellationToken cancellationToken = default);
-    Task<int> UpdateSandboxNamesAsync(Guid id, string podName, string pvcName, CancellationToken cancellationToken = default);
+    Task<int> UpdateSandboxBindingAsync(Guid id, string sandboxId, string volumeId, CancellationToken cancellationToken = default);
     Task<int> MarkFailedAsync(Guid id, string errorCode, string errorMessage, DateTimeOffset completedAt, CancellationToken cancellationToken = default);
     Task<int> TryMarkTerminalIfActiveAsync(
         Guid id,
@@ -58,14 +58,14 @@ public class TaskRunRepository(ControlPlaneDbContext dbContext) : ITaskRunReposi
                 """)
             .FirstOrDefaultAsync(cancellationToken);
 
-    public Task<TaskRun?> GetActiveByPvcNameAsync(string pvcName, CancellationToken cancellationToken = default) =>
+    public Task<TaskRun?> GetActiveByVolumeIdAsync(string volumeId, CancellationToken cancellationToken = default) =>
         dbContext.TaskRuns.FirstOrDefaultAsync(
-            r => r.PvcName == pvcName && !TerminalStatuses.Contains(r.Status),
+            r => r.VolumeId == volumeId && !TerminalStatuses.Contains(r.Status),
             cancellationToken);
 
-    public Task<bool> HasActiveByPvcNameAsync(string pvcName, CancellationToken cancellationToken = default) =>
+    public Task<bool> HasActiveByVolumeIdAsync(string volumeId, CancellationToken cancellationToken = default) =>
         dbContext.TaskRuns.AnyAsync(
-            r => r.PvcName == pvcName && !TerminalStatuses.Contains(r.Status),
+            r => r.VolumeId == volumeId && !TerminalStatuses.Contains(r.Status),
             cancellationToken);
 
     public Task<Guid?> GetIdByTaskIdAndStatusAsync(Guid taskId, RunStatus status, CancellationToken cancellationToken = default) =>
@@ -112,16 +112,16 @@ public class TaskRunRepository(ControlPlaneDbContext dbContext) : ITaskRunReposi
         return runs;
     }
 
-    public Task<int> UpdateSandboxNamesAsync(
+    public Task<int> UpdateSandboxBindingAsync(
         Guid id,
-        string podName,
-        string pvcName,
+        string sandboxId,
+        string volumeId,
         CancellationToken cancellationToken = default) =>
         dbContext.TaskRuns
             .Where(r => r.Id == id)
             .ExecuteUpdateAsync(
-                s => s.SetProperty(r => r.PodName, podName)
-                      .SetProperty(r => r.PvcName, pvcName),
+                s => s.SetProperty(r => r.SandboxId, sandboxId)
+                      .SetProperty(r => r.VolumeId, volumeId),
                 cancellationToken);
 
     public Task<int> MarkFailedAsync(
