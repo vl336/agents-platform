@@ -1,9 +1,9 @@
 import { readonly, shallowRef } from 'vue'
 import {
   ApiError,
+  cancelTask,
   createTask,
   sendTaskMessage,
-  stopTaskPod,
   submitAuthCode,
 } from '@/api/controlPlaneApi'
 import type {
@@ -88,13 +88,13 @@ export function useTaskActions() {
   ): Promise<{ outcome: SubmitOutcome; error: string | null }> {
     stoppingPod.value = true
     try {
-      await stopTaskPod(taskId)
+      await cancelTask(taskId)
       return { outcome: 'ok', error: null }
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 409) {
         return {
           outcome: 'stale',
-          error: 'Активного пода уже нет, состояние обновлено.',
+          error: 'Задача не найдена или уже завершена, состояние обновлено.',
         }
       }
       return {
