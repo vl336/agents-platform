@@ -71,12 +71,14 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
             var firstCmd = await runner1.Commands.ReadAsync(cts.Token);
             var start1 = Assert.IsType<StartTaskCommand>(firstCmd);
             Assert.Equal("Initial prompt", start1.Prompt);
+            Assert.Null(start1.ResumeSessionId);
             Assert.Equal("203.0.113.55", start1.ExpectedExitIp);
             Assert.Equal("203.0.113.0/24", start1.ExpectedExitCidr);
 
             await runner1.SendStatusChangedAsync(RunStatus.VerifyingProxy, "Checking proxy", cts.Token);
             await runner1.SendStatusChangedAsync(RunStatus.PreparingWorkspace, "Preparing git", cts.Token);
             await runner1.SendStatusChangedAsync(RunStatus.Running, "Running mock", cts.Token);
+            await runner1.SendHarnessSessionAsync("agy-conv-123", cts.Token);
 
             // 4. Scenario A: deliver a live user message while Pod1 is active.
             var liveRoute = await host.Messaging.SendUserMessageAsync(taskId, "Live message while running", cts.Token);
@@ -116,6 +118,7 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
 
             var start2 = Assert.IsType<StartTaskCommand>(await runner2.Commands.ReadAsync(cts.Token));
             Assert.Equal("Follow-up waking up new pod", start2.Prompt);
+            Assert.Equal("agy-conv-123", start2.ResumeSessionId);
 
             await runner2.SendStatusChangedAsync(RunStatus.VerifyingProxy, "Checking proxy", cts.Token);
             await runner2.SendStatusChangedAsync(RunStatus.PreparingWorkspace, "Preparing git", cts.Token);
@@ -130,6 +133,7 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
         var task = await verifyDb.AgentTasks.SingleAsync(t => t.Id == taskId, cts.Token);
         Assert.Equal(AgentTaskStatus.Completed, task.Status);
         Assert.Equal(expectedPvcName, task.VolumeId);
+        Assert.Equal("agy-conv-123", task.HarnessSessionId);
 
         var runs = await verifyDb.TaskRuns.Where(r => r.TaskId == taskId).OrderBy(r => r.StartedAt).ToListAsync(cts.Token);
         Assert.Equal(2, runs.Count);
@@ -293,8 +297,31 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
         Assert.False(badTransAck.Accepted);
         Assert.Equal(EventRejectCode.InvalidTransition, badTransAck.RejectCode);
 
+        // HarnessSessionUpdatedEvent validation (blank or >256 chars rejected) & idempotency.
+        var blankSessionAck = await host.EventProcessor.ProcessEventAsync(
+            claims!,
+            new HarnessSessionUpdatedEvent(Guid.NewGuid(), dispatched.TaskRunId, 2, DateTimeOffset.UtcNow, "   "),
+            cts.Token);
+        Assert.False(blankSessionAck.Accepted);
+
+        var longSessionAck = await host.EventProcessor.ProcessEventAsync(
+            claims!,
+            new HarnessSessionUpdatedEvent(Guid.NewGuid(), dispatched.TaskRunId, 2, DateTimeOffset.UtcNow, new string('s', 257)),
+            cts.Token);
+        Assert.False(longSessionAck.Accepted);
+
+        var sessionEvt = new HarnessSessionUpdatedEvent(Guid.NewGuid(), dispatched.TaskRunId, 2, DateTimeOffset.UtcNow, "conv-idempotent-1");
+        var sessionAck1 = await host.EventProcessor.ProcessEventAsync(claims!, sessionEvt, cts.Token);
+        Assert.True(sessionAck1.Accepted);
+        Assert.False(sessionAck1.Duplicate);
+        Assert.Equal(2, sessionAck1.LastCommittedSequence);
+
+        var sessionAckDup = await host.EventProcessor.ProcessEventAsync(claims!, sessionEvt, cts.Token);
+        Assert.True(sessionAckDup.Accepted);
+        Assert.True(sessionAckDup.Duplicate);
+
         // Post-completion behavior without token revocation: duplicate EventId is still accepted, new events get RunAlreadyTerminal.
-        var completedEvt = new RunCompletedEvent(Guid.NewGuid(), dispatched.TaskRunId, 2, DateTimeOffset.UtcNow, RunOutcome.Failed, ErrorCode: "TEST_FAIL");
+        var completedEvt = new RunCompletedEvent(Guid.NewGuid(), dispatched.TaskRunId, 3, DateTimeOffset.UtcNow, RunOutcome.Failed, ErrorCode: "TEST_FAIL");
         var completedAck = await host.EventProcessor.ProcessEventAsync(claims!, completedEvt, cts.Token);
         Assert.True(completedAck.Accepted);
 
@@ -304,7 +331,7 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
 
         var afterTerminalAck = await host.EventProcessor.ProcessEventAsync(
             claims!,
-            new RunLogEvent(Guid.NewGuid(), dispatched.TaskRunId, 3, DateTimeOffset.UtcNow, RunLogLevel.Info, RunLogSource.Runner, "late log"),
+            new RunLogEvent(Guid.NewGuid(), dispatched.TaskRunId, 4, DateTimeOffset.UtcNow, RunLogLevel.Info, RunLogSource.Runner, "late log"),
             cts.Token);
         Assert.False(afterTerminalAck.Accepted);
         Assert.Equal(EventRejectCode.RunAlreadyTerminal, afterTerminalAck.RejectCode);

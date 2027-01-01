@@ -36,6 +36,22 @@ public sealed class AgyAgentHarnessTests : IDisposable
         Assert.Equal(AgyStreamEventKind.TurnResult, agyResultOkEvt!.Kind);
         Assert.False(agyResultOkEvt.IsError);
         Assert.Equal("Done via event envelope", agyResultOkEvt.Text);
+        Assert.Equal("abc", agyResultOkEvt.SessionId);
+
+        var initEvt = AgyStreamJsonParser.ParseLine("""{"event":"init","session_id":"sess-42","message":"initialized"}""");
+        Assert.NotNull(initEvt);
+        Assert.Equal(AgyStreamEventKind.ProgressLog, initEvt!.Kind);
+        Assert.Equal("sess-42", initEvt.SessionId);
+
+        var assistantSessionEvt = AgyStreamJsonParser.ParseLine("""{"event":"assistant","conversation_id":"conv-early-7","message":{"content":"Working"}}""");
+        Assert.NotNull(assistantSessionEvt);
+        Assert.Equal(AgyStreamEventKind.AssistantText, assistantSessionEvt!.Kind);
+        Assert.Equal("conv-early-7", assistantSessionEvt.SessionId);
+
+        var unknownSessionEvt = AgyStreamJsonParser.ParseLine("""{"event":"session_started","conversationId":"conv-started-9"}""");
+        Assert.NotNull(unknownSessionEvt);
+        Assert.Equal(AgyStreamEventKind.Log, unknownSessionEvt!.Kind);
+        Assert.Equal("conv-started-9", unknownSessionEvt.SessionId);
 
         var agyResultErrEvt = AgyStreamJsonParser.ParseLine("""{"event":"result","result":{"conversation_id":"abc","status":"ERROR","response":"","error":"stream input error"}}""");
         Assert.NotNull(agyResultErrEvt);
@@ -110,7 +126,7 @@ public sealed class AgyAgentHarnessTests : IDisposable
             ["agy.model"] = "gemini-2.5-pro",
             ["agy.effort"] = "HIGH",
             ["agy.mode"] = "auto"
-        });
+        }, resumeSessionId: "conv-123_abc:1");
 
         Assert.DoesNotContain("--print", args);
         Assert.Contains("--output-format", args);
@@ -118,6 +134,8 @@ public sealed class AgyAgentHarnessTests : IDisposable
         Assert.Contains("stream-json", args);
         Assert.Contains("--dangerously-skip-permissions", args);
         Assert.Contains("--no-server", args);
+        Assert.Contains("--resume", args);
+        Assert.Contains("conv-123_abc:1", args);
         Assert.Contains("--model", args);
         Assert.Contains("gemini-2.5-pro", args);
         Assert.Contains("--effort", args);
@@ -130,8 +148,9 @@ public sealed class AgyAgentHarnessTests : IDisposable
             ["agy.model"] = "--injected-flag",
             ["agy.effort"] = "invalid",
             ["agy.mode"] = "evil"
-        });
+        }, resumeSessionId: "--injected-resume");
 
+        Assert.DoesNotContain("--resume", invalidArgs);
         Assert.DoesNotContain("--model", invalidArgs);
         Assert.DoesNotContain("--effort", invalidArgs);
         Assert.DoesNotContain("--mode", invalidArgs);
@@ -166,9 +185,57 @@ public sealed class AgyAgentHarnessTests : IDisposable
         Assert.Contains("Turn 2 complete", result.Summary, StringComparison.Ordinal);
         Assert.Contains(events.Logs, l => l.Text.Contains("[tool] write_file", StringComparison.Ordinal));
         Assert.True(events.AgentMessages.Count(m => m.IsFinal) >= 2);
+        Assert.Equal(["conv-test-1"], events.ReportedSessionIds);
         Assert.True(File.Exists(Path.Combine(workspace, "agy-turns.txt")));
         var lines = File.ReadAllLines(Path.Combine(workspace, "agy-turns.txt"));
         Assert.Equal(2, lines.Length);
+    }
+
+    [Fact]
+    public async Task RunAsync_WhenResumeSessionIdProvided_PassesResumeFlagAndSkipsDuplicateReport()
+    {
+        var fakeAgy = CreateFakeAgyExecutable("resume-echo");
+        var workspace = Directory.CreateDirectory(Path.Combine(_tempRoot, "ws-resume")).FullName;
+        var home = Directory.CreateDirectory(Path.Combine(_tempRoot, "home-resume")).FullName;
+
+        var userMessages = Channel.CreateUnbounded<UserMessageCommand>();
+        var events = new RecordingEventSink();
+
+        var harness = new AgyAgentHarness(
+            new AlwaysAuthenticatedAdapter(),
+            NullLogger<AgyAgentHarness>.Instance,
+            new AgyHarnessOptions { Executable = fakeAgy });
+
+        var result = await harness.RunAsync(
+            CreateContext(workspace, home, "Continue work", userMessages.Reader, events, resumeSessionId: "conv-existing-99"));
+
+        Assert.Equal(RunOutcome.Completed, result.Outcome);
+        Assert.Empty(events.ReportedSessionIds);
+        var recordedArgs = File.ReadAllText(Path.Combine(workspace, "agy-args.txt"));
+        Assert.Contains("--resume", recordedArgs, StringComparison.Ordinal);
+        Assert.Contains("conv-existing-99", recordedArgs, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RunAsync_WhenSessionIdChangesFromResumedValue_ReportsNewSessionId()
+    {
+        var fakeAgy = CreateFakeAgyExecutable("resume-echo");
+        var workspace = Directory.CreateDirectory(Path.Combine(_tempRoot, "ws-resume-change")).FullName;
+        var home = Directory.CreateDirectory(Path.Combine(_tempRoot, "home-resume-change")).FullName;
+
+        var userMessages = Channel.CreateUnbounded<UserMessageCommand>();
+        var events = new RecordingEventSink();
+
+        var harness = new AgyAgentHarness(
+            new AlwaysAuthenticatedAdapter(),
+            NullLogger<AgyAgentHarness>.Instance,
+            new AgyHarnessOptions { Executable = fakeAgy });
+
+        var result = await harness.RunAsync(
+            CreateContext(workspace, home, "Continue work", userMessages.Reader, events, resumeSessionId: "conv-old-1"));
+
+        Assert.Equal(RunOutcome.Completed, result.Outcome);
+        Assert.Equal(["conv-existing-99"], events.ReportedSessionIds);
     }
 
     [Fact]
@@ -241,7 +308,8 @@ public sealed class AgyAgentHarnessTests : IDisposable
         string home,
         string prompt,
         ChannelReader<UserMessageCommand> userMessages,
-        IHarnessEventSink events) =>
+        IHarnessEventSink events,
+        string? resumeSessionId = null) =>
         new(
             Command: new StartTaskCommand(
                 CommandId: Guid.NewGuid(),
@@ -251,7 +319,8 @@ public sealed class AgyAgentHarnessTests : IDisposable
                 BranchName: "ershov/test",
                 Prompt: prompt,
                 HarnessType: HarnessType.Agy,
-                IssuedAt: DateTimeOffset.UtcNow),
+                IssuedAt: DateTimeOffset.UtcNow,
+                ResumeSessionId: resumeSessionId),
             WorkspaceDirectory: workspace,
             ProxyEnvironment: new Dictionary<string, string>(),
             UserMessages: userMessages,
@@ -276,9 +345,16 @@ public sealed class AgyAgentHarnessTests : IDisposable
                       Add-Content -Path (Join-Path (Get-Location) 'agy-turns.txt') -Value "turn-$turn"
                       [Console]::Out.WriteLine('{"type":"tool_use","name":"write_file","status":"ok"}')
                       [Console]::Out.WriteLine(('{"type":"content_block_delta","delta":{"text":"Processed turn ' + $turn + '"}}'))
-                      [Console]::Out.WriteLine(('{"type":"result","result":"Turn ' + $turn + ' complete","is_error":false}'))
+                      [Console]::Out.WriteLine(('{"event":"result","result":{"conversation_id":"conv-test-1","status":"SUCCESS","response":"Turn ' + $turn + ' complete"}}'))
                       [Console]::Out.Flush()
                     }
+                    exit 0
+                    """,
+                "resume-echo" => """
+                    Set-Content -Path (Join-Path (Get-Location) 'agy-args.txt') -Value ($args -join ' ')
+                    $null = [Console]::In.ReadLine()
+                    [Console]::Out.WriteLine('{"event":"result","result":{"conversation_id":"conv-existing-99","status":"SUCCESS","response":"Resumed OK"}}')
+                    [Console]::Out.Flush()
                     exit 0
                     """,
                 "quota429" => """
@@ -321,8 +397,15 @@ public sealed class AgyAgentHarnessTests : IDisposable
                       echo "turn-$turn" >> "./agy-turns.txt"
                       printf '{"type":"tool_use","name":"write_file","status":"ok"}\n'
                       printf '{"type":"content_block_delta","delta":{"text":"Processed turn %s"}}\n' "$turn"
-                      printf '{"type":"result","result":"Turn %s complete","is_error":false}\n' "$turn"
+                      printf '{"event":"result","result":{"conversation_id":"conv-test-1","status":"SUCCESS","response":"Turn %s complete"}}\n' "$turn"
                     done
+                    exit 0
+                    """,
+                "resume-echo" => """
+                    #!/usr/bin/env sh
+                    printf '%s' "$*" > "./agy-args.txt"
+                    IFS= read -r _
+                    printf '{"event":"result","result":{"conversation_id":"conv-existing-99","status":"SUCCESS","response":"Resumed OK"}}\n'
                     exit 0
                     """,
                 "quota429" => """
@@ -371,6 +454,7 @@ public sealed class AgyAgentHarnessTests : IDisposable
     {
         public List<(RunLogLevel Level, string Text)> Logs { get; } = [];
         public List<(Guid MessageId, string Content, bool IsFinal)> AgentMessages { get; } = [];
+        public List<string> ReportedSessionIds { get; } = [];
 
         public Task LogAsync(RunLogLevel level, string text, CancellationToken cancellationToken = default)
         {
@@ -381,6 +465,12 @@ public sealed class AgyAgentHarnessTests : IDisposable
         public Task SendAgentMessageAsync(Guid messageId, string content, bool isFinal = false, CancellationToken cancellationToken = default)
         {
             AgentMessages.Add((messageId, content, isFinal));
+            return Task.CompletedTask;
+        }
+
+        public Task ReportSessionIdAsync(string sessionId, CancellationToken cancellationToken = default)
+        {
+            ReportedSessionIds.Add(sessionId);
             return Task.CompletedTask;
         }
     }

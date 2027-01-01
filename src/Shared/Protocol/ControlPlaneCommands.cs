@@ -24,7 +24,8 @@ public sealed record StartTaskCommand(
     DateTimeOffset IssuedAt,
     string? ExpectedExitIp = null,
     string? ExpectedExitCidr = null,
-    IReadOnlyDictionary<string, string>? Options = null) : IControlPlaneCommand;
+    IReadOnlyDictionary<string, string>? Options = null,
+    string? ResumeSessionId = null) : IControlPlaneCommand;
 
 public sealed record UserMessageCommand(
     Guid CommandId,

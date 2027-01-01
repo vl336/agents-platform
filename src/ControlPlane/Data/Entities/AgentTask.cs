@@ -11,6 +11,7 @@ public class AgentTask
     public required string RepositoryUrl { get; set; }
     public required string BranchName { get; set; }
     public string? VolumeId { get; set; }
+    public string? HarnessSessionId { get; set; }
     public HarnessType HarnessType { get; set; } = HarnessType.Mock;
     public string? OptionsJson { get; set; }
     public DateTimeOffset CreatedAt { get; set; }

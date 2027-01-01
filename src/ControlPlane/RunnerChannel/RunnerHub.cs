@@ -73,6 +73,9 @@ public sealed class RunnerHub(
     public Task<EventAck> RequestAuthAsync(AuthRequiredEvent evt) =>
         HandleEventAsync(evt);
 
+    public Task<EventAck> ReportHarnessSessionAsync(HarnessSessionUpdatedEvent evt) =>
+        HandleEventAsync(evt);
+
     public Task<EventAck> ReportCompletedAsync(RunCompletedEvent evt) =>
         HandleEventAsync(evt);
 

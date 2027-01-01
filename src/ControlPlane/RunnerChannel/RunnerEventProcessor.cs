@@ -299,7 +299,8 @@ public sealed class RunnerEventProcessor(
             IssuedAt: now,
             ExpectedExitIp: string.IsNullOrWhiteSpace(_proxyOptions.ExpectedExitIp) ? null : _proxyOptions.ExpectedExitIp.Trim(),
             ExpectedExitCidr: string.IsNullOrWhiteSpace(_proxyOptions.ExpectedExitCidr) ? null : _proxyOptions.ExpectedExitCidr.Trim(),
-            Options: options);
+            Options: options,
+            ResumeSessionId: task.HarnessSessionId);
     }
 
     private static EventAck? ApplyEventToEntities(
@@ -406,6 +407,40 @@ public sealed class RunnerEventProcessor(
                     Content = authReq.AuthUrl,
                     MetadataJson = JsonSerializer.Serialize(new { authReq.RequestId, authReq.Instructions, authReq.ExpiresAt }, MetadataJsonOptions),
                     CreatedAt = authReq.Timestamp
+                };
+                return null;
+
+            case HarnessSessionUpdatedEvent sessionEvt:
+                var normalizedSessionId = sessionEvt.SessionId?.Trim();
+                if (string.IsNullOrWhiteSpace(normalizedSessionId) || normalizedSessionId.Length > 256)
+                {
+                    return new EventAck(
+                        sessionEvt.EventId,
+                        sessionEvt.Sequence,
+                        Accepted: false,
+                        Duplicate: false,
+                        LastCommittedSequence: run.LastSequence,
+                        EventRejectCode.None,
+                        "HarnessSessionUpdatedEvent.SessionId must be a non-empty string up to 256 characters.");
+                }
+
+                if (task is not null)
+                {
+                    task.HarnessSessionId = normalizedSessionId;
+                    task.UpdatedAt = now;
+                }
+
+                message = new TaskMessage
+                {
+                    Id = Guid.NewGuid(),
+                    TaskId = run.TaskId,
+                    RunId = run.Id,
+                    Kind = TaskMessageKind.SystemEvent,
+                    Sequence = sessionEvt.Sequence,
+                    EventId = sessionEvt.EventId,
+                    Content = $"Harness session attached: {normalizedSessionId}",
+                    MetadataJson = JsonSerializer.Serialize(new { SessionId = normalizedSessionId }, MetadataJsonOptions),
+                    CreatedAt = sessionEvt.Timestamp
                 };
                 return null;
 

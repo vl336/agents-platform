@@ -8,9 +8,15 @@ public class AgentTaskConfiguration : IEntityTypeConfiguration<AgentTask>
 {
     public void Configure(EntityTypeBuilder<AgentTask> builder)
     {
-        builder.ToTable(t => t.HasCheckConstraint(
-            "CK_AgentTasks_VolumeId_NotBlank",
-            "\"VolumeId\" IS NULL OR btrim(\"VolumeId\") <> ''"));
+        builder.ToTable(t =>
+        {
+            t.HasCheckConstraint(
+                "CK_AgentTasks_VolumeId_NotBlank",
+                "\"VolumeId\" IS NULL OR btrim(\"VolumeId\") <> ''");
+            t.HasCheckConstraint(
+                "CK_AgentTasks_HarnessSessionId_NotBlank",
+                "\"HarnessSessionId\" IS NULL OR btrim(\"HarnessSessionId\") <> ''");
+        });
 
         builder.HasKey(t => t.Id);
 
@@ -36,6 +42,9 @@ public class AgentTaskConfiguration : IEntityTypeConfiguration<AgentTask>
 
         builder.Property(t => t.VolumeId)
             .HasMaxLength(253);
+
+        builder.Property(t => t.HarnessSessionId)
+            .HasMaxLength(256);
 
         builder.Property(t => t.HarnessType)
             .HasConversion<string>()

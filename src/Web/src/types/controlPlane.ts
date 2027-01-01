@@ -82,6 +82,7 @@ export interface TaskDetails {
   branchName: string
   harnessType: HarnessType
   volumeId: string | null
+  harnessSessionId: string | null
   createdAt: string
   updatedAt: string
   runs: readonly TaskRunItem[]

@@ -143,8 +143,8 @@ spec:
               value: "true"
             - name: Sandbox__MaxRunDurationSeconds
               value: "86400"
-            - name: Sandbox__HomeSizeLimit
-              value: "2Gi"
+            - name: Sandbox__PvcSize
+              value: "4Gi"
             - name: Sandbox__TmpSizeLimit
               value: "1Gi"
             - name: Sandbox__EphemeralStorageLimit

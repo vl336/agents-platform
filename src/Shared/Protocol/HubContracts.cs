@@ -21,6 +21,7 @@ public interface IControlPlaneHub
     Task<EventAck> ReportLogAsync(RunLogEvent evt);
     Task<EventAck> ReportAgentMessageAsync(AgentMessageEvent evt);
     Task<EventAck> RequestAuthAsync(AuthRequiredEvent evt);
+    Task<EventAck> ReportHarnessSessionAsync(HarnessSessionUpdatedEvent evt);
     Task<EventAck> ReportCompletedAsync(RunCompletedEvent evt);
     Task AckCommandAsync(CommandAck ack);
     Task<HeartbeatAck> HeartbeatAsync(HeartbeatMessage message);

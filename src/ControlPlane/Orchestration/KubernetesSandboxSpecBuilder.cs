@@ -231,9 +231,9 @@ public static class KubernetesSandboxSpecBuilder
 
         var volumeMounts = new List<V1VolumeMount>
         {
-            new() { Name = "workspace", MountPath = "/workspace" },
-            new() { Name = "tmp", MountPath = "/tmp" },
-            new() { Name = "home", MountPath = "/home/agent" }
+            new() { Name = "workspace", MountPath = "/workspace", SubPath = "workspace" },
+            new() { Name = "workspace", MountPath = "/home/agent", SubPath = "home" },
+            new() { Name = "tmp", MountPath = "/tmp" }
         };
 
         var volumes = new List<V1Volume>
@@ -252,14 +252,6 @@ public static class KubernetesSandboxSpecBuilder
                 EmptyDir = new V1EmptyDirVolumeSource
                 {
                     SizeLimit = new ResourceQuantity(options.TmpSizeLimit)
-                }
-            },
-            new()
-            {
-                Name = "home",
-                EmptyDir = new V1EmptyDirVolumeSource
-                {
-                    SizeLimit = new ResourceQuantity(options.HomeSizeLimit)
                 }
             }
         };
@@ -336,6 +328,44 @@ public static class KubernetesSandboxSpecBuilder
                         Type = "RuntimeDefault"
                     }
                 },
+                InitContainers =
+                [
+                    new V1Container
+                    {
+                        Name = "init-pvc-dirs",
+                        Image = image,
+                        ImagePullPolicy = options.ImagePullPolicy,
+                        Command = ["/bin/sh", "-c", "mkdir -p /mnt/pvc/workspace /mnt/pvc/home"],
+                        SecurityContext = new V1SecurityContext
+                        {
+                            AllowPrivilegeEscalation = false,
+                            ReadOnlyRootFilesystem = true,
+                            Capabilities = new V1Capabilities
+                            {
+                                Drop = ["ALL"]
+                            }
+                        },
+                        Resources = new V1ResourceRequirements
+                        {
+                            Requests = new Dictionary<string, ResourceQuantity>
+                            {
+                                ["cpu"] = new ResourceQuantity("50m"),
+                                ["memory"] = new ResourceQuantity("32Mi"),
+                                ["ephemeral-storage"] = new ResourceQuantity("16Mi")
+                            },
+                            Limits = new Dictionary<string, ResourceQuantity>
+                            {
+                                ["cpu"] = new ResourceQuantity("200m"),
+                                ["memory"] = new ResourceQuantity("128Mi"),
+                                ["ephemeral-storage"] = new ResourceQuantity("64Mi")
+                            }
+                        },
+                        VolumeMounts =
+                        [
+                            new V1VolumeMount { Name = "workspace", MountPath = "/mnt/pvc" }
+                        ]
+                    }
+                ],
                 Containers =
                 [
                     new V1Container

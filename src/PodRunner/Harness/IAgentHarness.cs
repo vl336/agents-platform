@@ -49,6 +49,10 @@ public interface IHarnessEventSink
         string content,
         bool isFinal = false,
         CancellationToken cancellationToken = default);
+
+    Task ReportSessionIdAsync(
+        string sessionId,
+        CancellationToken cancellationToken = default) => Task.CompletedTask;
 }
 
 public sealed record AuthPromptRequest(

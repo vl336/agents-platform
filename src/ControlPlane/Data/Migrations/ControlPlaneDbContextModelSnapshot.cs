@@ -38,6 +38,10 @@ namespace ControlPlane.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasDefaultValueSql("now()");
 
+                    b.Property<string>("HarnessSessionId")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
                     b.Property<string>("HarnessType")
                         .IsRequired()
                         .HasMaxLength(32)
@@ -87,6 +91,8 @@ namespace ControlPlane.Data.Migrations
 
                     b.ToTable("AgentTasks", t =>
                         {
+                            t.HasCheckConstraint("CK_AgentTasks_HarnessSessionId_NotBlank", "\"HarnessSessionId\" IS NULL OR btrim(\"HarnessSessionId\") <> ''");
+
                             t.HasCheckConstraint("CK_AgentTasks_VolumeId_NotBlank", "\"VolumeId\" IS NULL OR btrim(\"VolumeId\") <> ''");
                         });
                 });
