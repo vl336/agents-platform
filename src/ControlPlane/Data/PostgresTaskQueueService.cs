@@ -32,7 +32,7 @@ public sealed class PostgresTaskQueueService(
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workerId);
 
-        var excludedVolumes = new List<string>();
+        var excludedVolumes = new HashSet<string>(StringComparer.Ordinal);
 
         for (var attempt = 0; attempt < MaxCandidateAttempts; attempt++)
         {
@@ -81,8 +81,7 @@ public sealed class PostgresTaskQueueService(
             {
                 // Contention race caught by DB unique partial index; skip occupied volume and retry next candidate.
                 if (constraintName == "IX_TaskRuns_ActiveVolumeId" &&
-                    !string.IsNullOrWhiteSpace(candidateVolumeId) &&
-                    !excludedVolumes.Contains(candidateVolumeId, StringComparer.Ordinal))
+                    !string.IsNullOrWhiteSpace(candidateVolumeId))
                 {
                     excludedVolumes.Add(candidateVolumeId);
                 }
