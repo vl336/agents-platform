@@ -1,12 +1,9 @@
 using ControlPlane.Data;
 using ControlPlane.Data.Entities;
 using ControlPlane.Data.UnitOfWork;
-using ControlPlane.Orchestration;
-using ControlPlane.RunnerChannel;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using Shared.Protocol;
 
 namespace ControlPlane.Services;
 
@@ -19,37 +16,19 @@ public sealed class TaskDispatcherOptions
     public string WorkerId { get; set; } = $"cp-{Environment.MachineName}";
 }
 
-public sealed record DispatchedSandboxRun(
-    Guid TaskId,
-    Guid RunId,
-    string PvcName,
-    string PodName,
-    string AuthToken,
-    string? GitHubToken = null)
-{
-    public override string ToString() =>
-        $"DispatchedSandboxRun {{ TaskId = {TaskId}, RunId = {RunId}, PvcName = {PvcName}, PodName = {PodName}, AuthToken = [REDACTED], HasGitHubToken = {!string.IsNullOrWhiteSpace(GitHubToken)} }}";
-}
-
 /// <summary>
-/// Claims Pending tasks from PostgreSQL, issues per-run Runner Tokens, starts sandbox Pods
-/// via <see cref="ISandboxOrchestrator"/>, and records assigned Pod/PVC names in PostgreSQL.
+/// Claims Pending tasks from PostgreSQL and starts their sandboxes via <see cref="ISandboxService"/>.
 /// </summary>
 public sealed class TaskDispatcher(
     ITaskQueueService taskQueueService,
     IUnitOfWorkFactory<IControlPlaneUnitOfWork> unitOfWorkFactory,
-    ISandboxOrchestrator sandboxOrchestrator,
-    IRunnerTokenService tokenService,
-    RunnerConnectionRegistry connectionRegistry,
+    ISandboxService sandboxService,
     IOptions<TaskDispatcherOptions> optionsAccessor,
-    IOptions<ProxyOptions> proxyOptionsAccessor,
-    ILogger<TaskDispatcher> logger,
-    GitHubSandboxTokenProvider gitHubTokenProvider)
+    ILogger<TaskDispatcher> logger)
 {
     private readonly TaskDispatcherOptions _options = optionsAccessor.Value;
-    private readonly ProxyOptions _proxyOptions = proxyOptionsAccessor.Value;
 
-    public async Task<DispatchedSandboxRun?> DispatchOnceAsync(CancellationToken cancellationToken = default)
+    public async Task<SandboxSession?> DispatchOnceAsync(CancellationToken cancellationToken = default)
     {
         var claimed = await taskQueueService.TryClaimNextTaskAsync(_options.WorkerId, cancellationToken).ConfigureAwait(false);
         if (claimed is null)
@@ -58,70 +37,25 @@ public sealed class TaskDispatcher(
         }
 
         var (task, run) = claimed;
-        var expectedPodName = SandboxResourceNames.PodName(run.Id);
-        var expectedPvcName = string.IsNullOrWhiteSpace(task.PvcName)
-            ? SandboxResourceNames.PvcName(task.Id)
-            : task.PvcName.Trim();
 
         try
         {
-            // Persist deterministic PodName & PvcName BEFORE creating the Pod so fast-starting Pods
-            // never race ahead of DB persistence on PodReadyEvent or RunCompletedEvent cleanup.
-            await PersistSandboxNamesAsync(task.Id, run.Id, expectedPvcName, expectedPodName, cancellationToken)
-                .ConfigureAwait(false);
-
-            var authToken = tokenService.IssueToken(run.Id, task.Id, expectedPodName);
-            var scopedGitHubToken = gitHubTokenProvider.ResolveTokenForRepository(task.RepositoryUrl);
-
-            var started = await sandboxOrchestrator.StartSandboxAsync(
-                new StartSandboxRequest(
-                    TaskId: task.Id,
-                    RunId: run.Id,
-                    ExistingPvcName: expectedPvcName,
-                    ProxyHost: _proxyOptions.Host,
-                    ProxyPort: _proxyOptions.Port,
-                    HarnessType: run.HarnessType,
-                    AuthToken: authToken,
-                    GitHubToken: scopedGitHubToken),
-                cancellationToken).ConfigureAwait(false);
-
-            if (!string.Equals(started.PvcName, expectedPvcName, StringComparison.Ordinal) ||
-                !string.Equals(started.PodName, expectedPodName, StringComparison.Ordinal))
-            {
-                await PersistSandboxNamesAsync(task.Id, run.Id, started.PvcName, started.PodName, CancellationToken.None)
-                    .ConfigureAwait(false);
-            }
+            var session = await sandboxService.StartAsync(task, run, cancellationToken).ConfigureAwait(false);
 
             logger.LogInformation(
-                "Dispatched task {TaskId} run {RunId} -> Pod '{PodName}' on PVC '{PvcName}' (hasGhToken={HasGhToken})",
+                "Dispatched task {TaskId} run {RunId} -> sandbox '{SandboxId}' (hasGhToken={HasGhToken})",
                 task.Id,
                 run.Id,
-                started.PodName,
-                started.PvcName,
-                !string.IsNullOrWhiteSpace(scopedGitHubToken));
+                session.SandboxId,
+                !string.IsNullOrWhiteSpace(session.GitHubToken));
 
-            return new DispatchedSandboxRun(
-                task.Id,
-                run.Id,
-                started.PvcName,
-                started.PodName,
-                authToken,
-                scopedGitHubToken);
+            return session;
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Failed to start sandbox for task {TaskId} run {RunId}", task.Id, run.Id);
             await MarkStartFailedAsync(task.Id, run.Id, ex.Message).ConfigureAwait(false);
-
-            try
-            {
-                connectionRegistry.CloseRun(run.Id, abortActiveConnection: true);
-                await sandboxOrchestrator.CleanupRunAsync(run.Id, expectedPodName, CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (Exception cleanupEx)
-            {
-                logger.LogWarning(cleanupEx, "Failed to clean up after sandbox start error for run {RunId}", run.Id);
-            }
+            await TryStopSandboxAsync(run.Id).ConfigureAwait(false);
 
             if (ex is OperationCanceledException)
             {
@@ -132,27 +66,16 @@ public sealed class TaskDispatcher(
         }
     }
 
-    private async Task PersistSandboxNamesAsync(
-        Guid taskId,
-        Guid runId,
-        string pvcName,
-        string podName,
-        CancellationToken cancellationToken)
+    private async Task TryStopSandboxAsync(Guid runId)
     {
-        await unitOfWorkFactory.ExecuteAsync(
-            async uow =>
-            {
-                var now = DateTimeOffset.UtcNow;
-
-                await uow.AgentTasks
-                    .UpdatePvcNameAsync(taskId, pvcName, now, cancellationToken)
-                    .ConfigureAwait(false);
-
-                await uow.TaskRuns
-                    .UpdateSandboxNamesAsync(runId, podName, pvcName, cancellationToken)
-                    .ConfigureAwait(false);
-            },
-            cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await sandboxService.StopAsync(runId, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception cleanupEx)
+        {
+            logger.LogWarning(cleanupEx, "Failed to clean up after sandbox start error for run {RunId}", runId);
+        }
     }
 
     private async Task MarkStartFailedAsync(Guid taskId, Guid runId, string errorMessage)
