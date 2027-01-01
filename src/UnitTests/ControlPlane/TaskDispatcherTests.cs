@@ -31,7 +31,7 @@ public class TaskDispatcherTests
     public async Task DispatchOnceAsync_WhenTaskClaimed_StartsSandboxAndReturnsSession()
     {
         var (task, run) = CreateClaimedPair();
-        var expectedSession = new SandboxSession(task.Id, run.Id, "sandbox-1", "jwt-token", "gh-token");
+        var expectedSession = new SandboxSession(task.Id, run.Id, "sandbox-1", "jwt-token", HasGitHubToken: true);
         var queue = new FakeTaskQueueService(new ClaimedTaskRun(task, run));
         var uow = new RecordingUnitOfWork();
         var sandbox = new FakeSandboxService { SessionToReturn = expectedSession };
@@ -89,6 +89,59 @@ public class TaskDispatcherTests
         Assert.Single(uow.AgentTaskRepo.StatusUpdates);
     }
 
+    [Fact]
+    public async Task DispatchOnceAsync_WhenStopThrowsAfterStartFailure_SwallowsCleanupErrorAndReturnsNull()
+    {
+        var (task, run) = CreateClaimedPair();
+        var queue = new FakeTaskQueueService(new ClaimedTaskRun(task, run));
+        var uow = new RecordingUnitOfWork();
+        var sandbox = new FakeSandboxService
+        {
+            StartException = new InvalidOperationException("start failed"),
+            StopException = new InvalidOperationException("cleanup failed")
+        };
+        var dispatcher = CreateDispatcher(queue, uow, sandbox);
+
+        var result = await dispatcher.DispatchOnceAsync();
+
+        Assert.Null(result);
+        Assert.Equal(1, sandbox.StopCalls);
+        Assert.Single(uow.TaskRunRepo.MarkedFailed);
+    }
+
+    [Fact]
+    public async Task DispatchOnceAsync_WhenStopThrowsAfterCancellation_RethrowsOriginalOperationCanceledException()
+    {
+        var (task, run) = CreateClaimedPair();
+        var queue = new FakeTaskQueueService(new ClaimedTaskRun(task, run));
+        var uow = new RecordingUnitOfWork();
+        var sandbox = new FakeSandboxService
+        {
+            StartException = new OperationCanceledException("cancelled"),
+            StopException = new InvalidOperationException("cleanup failed")
+        };
+        var dispatcher = CreateDispatcher(queue, uow, sandbox);
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => dispatcher.DispatchOnceAsync());
+        Assert.Equal(1, sandbox.StopCalls);
+    }
+
+    [Fact]
+    public async Task DispatchOnceAsync_WhenMarkStartFailedThrows_StillStopsSandbox()
+    {
+        var (task, run) = CreateClaimedPair();
+        var queue = new FakeTaskQueueService(new ClaimedTaskRun(task, run));
+        var uow = new RecordingUnitOfWork { ThrowOnMarkFailed = true };
+        var sandbox = new FakeSandboxService { StartException = new InvalidOperationException("start failed") };
+        var dispatcher = CreateDispatcher(queue, uow, sandbox);
+
+        var result = await dispatcher.DispatchOnceAsync();
+
+        Assert.Null(result);
+        Assert.Equal(1, sandbox.StopCalls);
+        Assert.Equal(run.Id, sandbox.LastStoppedRunId);
+    }
+
     private static TaskDispatcher CreateDispatcher(
         ITaskQueueService queue,
         RecordingUnitOfWork uow,
@@ -133,6 +186,7 @@ public class TaskDispatcherTests
     {
         public SandboxSession? SessionToReturn { get; set; }
         public Exception? StartException { get; set; }
+        public Exception? StopException { get; set; }
         public int StartCalls { get; private set; }
         public int StopCalls { get; private set; }
         public AgentTask? LastStartedTask { get; private set; }
@@ -157,6 +211,12 @@ public class TaskDispatcherTests
         {
             StopCalls++;
             LastStoppedRunId = runId;
+
+            if (StopException is not null)
+            {
+                return Task.FromException(StopException);
+            }
+
             return Task.CompletedTask;
         }
     }
@@ -175,6 +235,12 @@ public class TaskDispatcherTests
 
     private sealed class RecordingUnitOfWork : IControlPlaneUnitOfWork
     {
+        public bool ThrowOnMarkFailed
+        {
+            get => TaskRunRepo.ThrowOnMarkFailed;
+            set => TaskRunRepo.ThrowOnMarkFailed = value;
+        }
+
         public RecordingAgentTaskRepository AgentTaskRepo { get; } = new();
         public RecordingTaskRunRepository TaskRunRepo { get; } = new();
 
@@ -215,6 +281,7 @@ public class TaskDispatcherTests
 
     private sealed class RecordingTaskRunRepository : ITaskRunRepository
     {
+        public bool ThrowOnMarkFailed { get; set; }
         public List<(Guid RunId, string ErrorCode, string ErrorMessage)> MarkedFailed { get; } = [];
 
         public Task<int> MarkFailedAsync(
@@ -224,6 +291,11 @@ public class TaskDispatcherTests
             DateTimeOffset completedAt,
             CancellationToken cancellationToken = default)
         {
+            if (ThrowOnMarkFailed)
+            {
+                throw new InvalidOperationException("DB unavailable");
+            }
+
             MarkedFailed.Add((id, errorCode, errorMessage));
             return Task.FromResult(1);
         }

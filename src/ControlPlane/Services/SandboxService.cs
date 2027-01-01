@@ -12,10 +12,10 @@ public sealed record SandboxSession(
     Guid RunId,
     string SandboxId,
     string AuthToken,
-    string? GitHubToken = null)
+    bool HasGitHubToken = false)
 {
     public override string ToString() =>
-        $"SandboxSession {{ TaskId = {TaskId}, RunId = {RunId}, SandboxId = {SandboxId}, AuthToken = [REDACTED], HasGitHubToken = {!string.IsNullOrWhiteSpace(GitHubToken)} }}";
+        $"SandboxSession {{ TaskId = {TaskId}, RunId = {RunId}, SandboxId = {SandboxId}, AuthToken = [REDACTED], HasGitHubToken = {HasGitHubToken} }}";
 }
 
 public interface ISandboxService
@@ -57,6 +57,13 @@ internal sealed class SandboxService(
         ArgumentNullException.ThrowIfNull(task);
         ArgumentNullException.ThrowIfNull(run);
 
+        if (run.TaskId != task.Id)
+        {
+            throw new ArgumentException(
+                $"TaskRun '{run.Id}' belongs to task '{run.TaskId}', expected '{task.Id}'.",
+                nameof(run));
+        }
+
         var expectedPodName = SandboxResourceNames.PodName(run.Id);
         var expectedPvcName = string.IsNullOrWhiteSpace(task.PvcName)
             ? SandboxResourceNames.PvcName(task.Id)
@@ -89,20 +96,22 @@ internal sealed class SandboxService(
                 .ConfigureAwait(false);
         }
 
-        logger.LogInformation(
+        var hasGitHubToken = !string.IsNullOrWhiteSpace(scopedGitHubToken);
+
+        logger.LogDebug(
             "Started sandbox for task {TaskId} run {RunId} -> Pod '{PodName}' on PVC '{PvcName}' (hasGhToken={HasGhToken})",
             task.Id,
             run.Id,
             started.PodName,
             started.PvcName,
-            !string.IsNullOrWhiteSpace(scopedGitHubToken));
+            hasGitHubToken);
 
         return new SandboxSession(
             task.Id,
             run.Id,
             started.PodName,
             authToken,
-            scopedGitHubToken);
+            hasGitHubToken);
     }
 
     public async Task StopAsync(

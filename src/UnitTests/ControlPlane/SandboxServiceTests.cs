@@ -80,15 +80,70 @@ public class SandboxServiceTests
     }
 
     [Fact]
-    public async Task StopAsync_CleansUpRunInOrchestratorWithDeterministicPodName()
+    public async Task StartAsync_WhenRunBelongsToDifferentTask_ThrowsArgumentException()
     {
         var events = new List<string>();
         var uow = new RecordingUnitOfWork(events);
         var orchestrator = new RecordingOrchestrator(events);
         var service = CreateService(uow, orchestrator, new FakeRunnerTokenService());
+
+        var (task, run) = CreateTaskAndRun(existingPvcName: null);
+        run.TaskId = Guid.NewGuid();
+
+        await Assert.ThrowsAsync<ArgumentException>(() => service.StartAsync(task, run));
+        Assert.Empty(events);
+    }
+
+    [Fact]
+    public async Task StartAsync_ForwardsScopedGitHubToken_AndRedactsSecretsInSessionToString()
+    {
+        var events = new List<string>();
+        var uow = new RecordingUnitOfWork(events);
+        var orchestrator = new RecordingOrchestrator(events);
+        var gitHubOptions = new GitHubSandboxTokenOptions
+        {
+            RepositorySandboxTokens = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["org/repo"] = "ghp_super_secret_token"
+            }
+        };
+        var service = CreateService(uow, orchestrator, new FakeRunnerTokenService(), gitHubOptions: gitHubOptions);
+
+        var (task, run) = CreateTaskAndRun(existingPvcName: null, repositoryUrl: "https://github.com/org/repo.git");
+
+        var session = await service.StartAsync(task, run);
+
+        Assert.True(session.HasGitHubToken);
+        Assert.Equal("ghp_super_secret_token", orchestrator.LastStartRequest!.GitHubToken);
+
+        var rendered = session.ToString();
+        Assert.Contains("AuthToken = [REDACTED]", rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain(session.AuthToken, rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("ghp_super_secret_token", rendered, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task StopAsync_ClosesRunnerConnectionAndCleansUpRunInOrchestrator()
+    {
+        var events = new List<string>();
+        var uow = new RecordingUnitOfWork(events);
+        var orchestrator = new RecordingOrchestrator(events);
+        var connectionRegistry = new RunnerConnectionRegistry(
+            new NullHubContext(),
+            NullLogger<RunnerConnectionRegistry>.Instance);
+        var service = CreateService(uow, orchestrator, new FakeRunnerTokenService(), connectionRegistry);
         var runId = Guid.NewGuid();
 
+        var aborted = false;
+        connectionRegistry.RegisterConnection(runId, "conn-1", () => aborted = true);
+
         await service.StopAsync(runId);
+
+        Assert.True(aborted);
+        var enqueuedAfterClose = await connectionRegistry.EnqueueAndSendAsync(
+            runId,
+            new CancelTaskCommand(Guid.NewGuid(), runId, "test", DateTimeOffset.UtcNow));
+        Assert.False(enqueuedAfterClose);
 
         var cleanup = Assert.Single(orchestrator.CleanupCalls);
         Assert.Equal(runId, cleanup.RunId);
@@ -98,20 +153,24 @@ public class SandboxServiceTests
     private static SandboxService CreateService(
         RecordingUnitOfWork uow,
         ISandboxOrchestrator orchestrator,
-        IRunnerTokenService tokenService) =>
+        IRunnerTokenService tokenService,
+        RunnerConnectionRegistry? connectionRegistry = null,
+        GitHubSandboxTokenOptions? gitHubOptions = null) =>
         new(
             new FakeUnitOfWorkFactory(uow),
             orchestrator,
             tokenService,
-            new RunnerConnectionRegistry(
+            connectionRegistry ?? new RunnerConnectionRegistry(
                 new NullHubContext(),
                 NullLogger<RunnerConnectionRegistry>.Instance),
             Options.Create(new ProxyOptions { Host = "proxy.local", Port = 1080 }),
             new GitHubSandboxTokenProvider(
-                Options.Create(new GitHubSandboxTokenOptions())),
+                Options.Create(gitHubOptions ?? new GitHubSandboxTokenOptions())),
             NullLogger<SandboxService>.Instance);
 
-    private static (AgentTask Task, TaskRun Run) CreateTaskAndRun(string? existingPvcName)
+    private static (AgentTask Task, TaskRun Run) CreateTaskAndRun(
+        string? existingPvcName,
+        string repositoryUrl = "https://example.invalid/repo.git")
     {
         var taskId = Guid.NewGuid();
         var task = new AgentTask
@@ -120,7 +179,7 @@ public class SandboxServiceTests
             Title = "Task",
             Prompt = "Prompt",
             Status = AgentTaskStatus.Running,
-            RepositoryUrl = "https://example.invalid/repo.git",
+            RepositoryUrl = repositoryUrl,
             BranchName = "main",
             PvcName = existingPvcName,
             HarnessType = HarnessType.Mock

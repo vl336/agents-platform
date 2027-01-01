@@ -47,7 +47,7 @@ public sealed class TaskDispatcher(
                 task.Id,
                 run.Id,
                 session.SandboxId,
-                !string.IsNullOrWhiteSpace(session.GitHubToken));
+                session.HasGitHubToken);
 
             return session;
         }
