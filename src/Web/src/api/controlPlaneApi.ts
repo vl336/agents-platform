@@ -126,8 +126,9 @@ export function submitAuthCode(
   })
 }
 
-export function stopTaskPod(taskId: string): Promise<void> {
-  return requestNoContent(`/api/tasks/${taskId}/pod`, {
-    method: 'DELETE',
+export function cancelTask(taskId: string, reason?: string): Promise<void> {
+  return requestNoContent(`/api/tasks/${taskId}/cancel`, {
+    method: 'POST',
+    ...(reason ? { body: JSON.stringify({ reason }) } : {}),
   })
 }

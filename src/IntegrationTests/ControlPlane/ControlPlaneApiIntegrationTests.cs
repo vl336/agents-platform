@@ -226,6 +226,27 @@ public sealed class ControlPlaneApiIntegrationTests(PostgresContainerFixture pos
     }
 
     [Fact]
+    public async Task CancelTask_EmptyBodyWithoutContentType_CancelsPendingTask()
+    {
+        await using var api = await StartApiAsync(postgres);
+
+        var createResp = await api.Client.PostAsJsonAsync(
+            "/api/tasks",
+            TaskBuilder.Create().WithHarness(HarnessType.Mock).BuildApiPayload());
+        Assert.Equal(HttpStatusCode.Created, createResp.StatusCode);
+        using var created = JsonDocument.Parse(await createResp.Content.ReadAsStringAsync());
+        var taskId = created.RootElement.GetProperty("id").GetGuid();
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/tasks/{taskId}/cancel");
+        var cancelResp = await api.Client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.Accepted, cancelResp.StatusCode);
+
+        var detailsResp = await api.Client.GetAsync($"/api/tasks/{taskId}");
+        using var details = JsonDocument.Parse(await detailsResp.Content.ReadAsStringAsync());
+        Assert.Equal("cancelled", details.RootElement.GetProperty("status").GetString());
+    }
+
+    [Fact]
     public async Task OperatorApiPortIsolation_BlocksApiOnNonOperatorPort()
     {
         await using var api = await StartApiAsync(postgres, operatorApiPortOverride: 65530);
