@@ -12,21 +12,21 @@ public sealed class LocalMockSandboxOrchestrator(
     private readonly ConcurrentDictionary<Guid, SandboxObservedState> _activeSandboxes = new();
 
     public Task<StartedSandbox> StartSandboxAsync(
-        StartSandboxRequest request,
+        SandboxLaunchSpec spec,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(spec);
 
-        var volumeId = string.IsNullOrWhiteSpace(request.ExistingVolumeId)
-            ? SandboxResourceNames.PvcName(request.TaskId)
-            : request.ExistingVolumeId.Trim();
-        var sandboxId = SandboxResourceNames.PodName(request.RunId);
-        var secretName = SandboxResourceNames.SecretName(request.RunId);
+        var volumeId = string.IsNullOrWhiteSpace(spec.ExistingVolumeId)
+            ? SandboxResourceNames.PvcName(spec.TaskId)
+            : spec.ExistingVolumeId.Trim();
+        var sandboxId = SandboxResourceNames.PodName(spec.RunId);
+        var secretName = SandboxResourceNames.SecretName(spec.RunId);
 
-        _activeSandboxes[request.RunId] = new SandboxObservedState(
+        _activeSandboxes[spec.RunId] = new SandboxObservedState(
             SandboxId: sandboxId,
-            RunId: request.RunId,
-            TaskId: request.TaskId,
+            RunId: spec.RunId,
+            TaskId: spec.TaskId,
             VolumeId: volumeId,
             Phase: "Running",
             TerminationReason: null,
@@ -38,7 +38,7 @@ public sealed class LocalMockSandboxOrchestrator(
             "[MockOrchestrator] Started virtual sandbox '{SandboxId}' on volume '{VolumeId}' for run {RunId}",
             sandboxId,
             volumeId,
-            request.RunId);
+            spec.RunId);
 
         return Task.FromResult(new StartedSandbox(SandboxId: sandboxId, VolumeId: volumeId, SecretName: secretName));
     }

@@ -59,8 +59,8 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
         var run1 = await host.Dispatcher.DispatchOnceAsync(cts.Token);
         Assert.NotNull(run1);
         Assert.Equal(taskId, run1!.AgentTaskId);
-        Assert.Equal("custom-proxy.proxy-system.svc.cluster.local", host.Orchestrator.LastStartRequest?.ProxyHost);
-        Assert.Equal(10842, host.Orchestrator.LastStartRequest?.ProxyPort);
+        Assert.Equal("custom-proxy.proxy-system.svc.cluster.local", host.Orchestrator.LastLaunchSpec?.ProxyHost);
+        Assert.Equal(10842, host.Orchestrator.LastLaunchSpec?.ProxyPort);
 
         // 3. Connect real PodRunner RunnerChannelClient for Run #1.
         await using (var runner1 = CreateRunnerClient(host.BaseUri, run1.TaskRunId, run1.SandboxId, run1.AuthToken))
@@ -498,12 +498,12 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
 
     private sealed class RecordingSandboxOrchestrator(LocalMockSandboxOrchestrator inner) : ISandboxOrchestrator
     {
-        public StartSandboxRequest? LastStartRequest { get; private set; }
+        public SandboxLaunchSpec? LastLaunchSpec { get; private set; }
 
-        public Task<StartedSandbox> StartSandboxAsync(StartSandboxRequest request, CancellationToken cancellationToken = default)
+        public Task<StartedSandbox> StartSandboxAsync(SandboxLaunchSpec spec, CancellationToken cancellationToken = default)
         {
-            LastStartRequest = request;
-            return inner.StartSandboxAsync(request, cancellationToken);
+            LastLaunchSpec = spec;
+            return inner.StartSandboxAsync(spec, cancellationToken);
         }
 
         public Task CleanupRunAsync(Guid runId, string? sandboxId = null, CancellationToken cancellationToken = default) =>
