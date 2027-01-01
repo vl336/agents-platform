@@ -24,17 +24,17 @@ public class SandboxServiceTests
         var service = CreateService(uow, orchestrator, tokenService);
 
         var request = CreateStartRequest(volumeId: null);
-        var expectedVolumeId = SandboxResourceNames.PvcName(request.TaskId);
-        var expectedSandboxId = SandboxResourceNames.PodName(request.RunId);
+        var expectedVolumeId = SandboxResourceNames.PvcName(request.AgentTaskId);
+        var expectedSandboxId = SandboxResourceNames.PodName(request.TaskRunId);
 
         var session = await service.StartAsync(request);
 
         Assert.Equal(["persist-volume", "persist-run", "start-orchestrator"], events);
-        Assert.Equal(request.TaskId, session.TaskId);
-        Assert.Equal(request.RunId, session.RunId);
+        Assert.Equal(request.AgentTaskId, session.AgentTaskId);
+        Assert.Equal(request.TaskRunId, session.TaskRunId);
         Assert.Equal(expectedSandboxId, session.SandboxId);
         Assert.Equal(expectedVolumeId, session.VolumeId);
-        Assert.Equal($"tok:{request.RunId}:{request.TaskId}:{expectedSandboxId}", session.AuthToken);
+        Assert.Equal($"tok:{request.TaskRunId}:{request.AgentTaskId}:{expectedSandboxId}", session.AuthToken);
 
         Assert.NotNull(orchestrator.LastStartRequest);
         Assert.Equal(expectedVolumeId, orchestrator.LastStartRequest!.ExistingVolumeId);
@@ -161,8 +161,8 @@ public class SandboxServiceTests
         string? volumeId,
         string repositoryUrl = "https://example.invalid/repo.git") =>
         new(
-            TaskId: Guid.NewGuid(),
-            RunId: Guid.NewGuid(),
+            AgentTaskId: Guid.NewGuid(),
+            TaskRunId: Guid.NewGuid(),
             VolumeId: volumeId,
             RepositoryUrl: repositoryUrl,
             HarnessType: HarnessType.Mock);

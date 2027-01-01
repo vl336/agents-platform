@@ -42,8 +42,8 @@ public class TaskDispatcherTests
         Assert.Equal(expectedSession, result);
         Assert.Equal(1, sandbox.StartCalls);
         Assert.NotNull(sandbox.LastStartRequest);
-        Assert.Equal(task.Id, sandbox.LastStartRequest!.TaskId);
-        Assert.Equal(run.Id, sandbox.LastStartRequest.RunId);
+        Assert.Equal(task.Id, sandbox.LastStartRequest!.AgentTaskId);
+        Assert.Equal(run.Id, sandbox.LastStartRequest.TaskRunId);
         Assert.Equal(task.VolumeId, sandbox.LastStartRequest.VolumeId);
         Assert.Equal(task.RepositoryUrl, sandbox.LastStartRequest.RepositoryUrl);
         Assert.Equal(run.HarnessType, sandbox.LastStartRequest.HarnessType);
@@ -207,13 +207,13 @@ public class TaskDispatcherTests
                 return Task.FromException<SandboxSession>(StartException);
             }
 
-            return Task.FromResult(SessionToReturn ?? new SandboxSession(request.TaskId, request.RunId, $"sbx-{request.RunId:N}", request.VolumeId ?? $"vol-{request.TaskId:N}", "tok"));
+            return Task.FromResult(SessionToReturn ?? new SandboxSession(request.AgentTaskId, request.TaskRunId, $"sbx-{request.TaskRunId:N}", request.VolumeId ?? $"vol-{request.AgentTaskId:N}", "tok"));
         }
 
-        public Task StopAsync(Guid runId, CancellationToken cancellationToken = default)
+        public Task StopAsync(Guid taskRunId, CancellationToken cancellationToken = default)
         {
             StopCalls++;
-            LastStoppedRunId = runId;
+            LastStoppedRunId = taskRunId;
 
             if (StopException is not null)
             {

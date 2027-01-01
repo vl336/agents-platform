@@ -42,8 +42,8 @@ public sealed class TaskDispatcher(
         {
             var session = await sandboxService.StartAsync(
                 new SandboxStartRequest(
-                    TaskId: task.Id,
-                    RunId: run.Id,
+                    AgentTaskId: task.Id,
+                    TaskRunId: run.Id,
                     VolumeId: task.VolumeId,
                     RepositoryUrl: task.RepositoryUrl,
                     HarnessType: run.HarnessType),

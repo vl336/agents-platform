@@ -63,7 +63,7 @@ public sealed class AgyHarnessExecutionIntegrationTests(PostgresContainerFixture
         var taskId = await CreateAgyTaskAsync(http, "Agy Persistent Workspace Task", "Create initial work", cts.Token);
         var run1 = await host.Dispatcher.DispatchOnceAsync(cts.Token);
         Assert.NotNull(run1);
-        Assert.Equal(taskId, run1!.TaskId);
+        Assert.Equal(taskId, run1!.AgentTaskId);
 
         var outcome1 = await ExecuteAgyPodAsync(
             host.BaseUri,
@@ -84,9 +84,9 @@ public sealed class AgyHarnessExecutionIntegrationTests(PostgresContainerFixture
 
         var run2 = await host.Dispatcher.DispatchOnceAsync(cts.Token);
         Assert.NotNull(run2);
-        Assert.Equal(taskId, run2!.TaskId);
+        Assert.Equal(taskId, run2!.AgentTaskId);
         Assert.Equal(run1.VolumeId, run2.VolumeId); // Same volume reused!
-        Assert.NotEqual(run1.RunId, run2.RunId);
+        Assert.NotEqual(run1.TaskRunId, run2.TaskRunId);
 
         var outcome2 = await ExecuteAgyPodAsync(
             host.BaseUri,
@@ -211,7 +211,7 @@ public sealed class AgyHarnessExecutionIntegrationTests(PostgresContainerFixture
             new RunnerChannelOptions
             {
                 ControlPlaneUrl = controlPlaneUri,
-                RunId = dispatched.RunId,
+                RunId = dispatched.TaskRunId,
                 PodName = dispatched.SandboxId,
                 AuthToken = dispatched.AuthToken,
                 HeartbeatInterval = TimeSpan.FromSeconds(5)
