@@ -65,7 +65,7 @@ public class SandboxServiceTests
         var uow = new RecordingUnitOfWork(events);
         var orchestrator = new RecordingOrchestrator(events)
         {
-            OverrideStarted = new StartedSandbox("custom-pvc", "custom-pod", "custom-secret")
+            OverrideStarted = new StartedSandbox(SandboxId: "custom-pod", VolumeId: "custom-pvc", SecretName: "custom-secret")
         };
         var service = CreateService(uow, orchestrator, new FakeRunnerTokenService());
 
@@ -149,7 +149,7 @@ public class SandboxServiceTests
 
         var cleanup = Assert.Single(orchestrator.CleanupCalls);
         Assert.Equal(runId, cleanup.RunId);
-        Assert.Equal(SandboxResourceNames.PodName(runId), cleanup.PodName);
+        Assert.Equal(SandboxResourceNames.PodName(runId), cleanup.SandboxId);
     }
 
     private static SandboxService CreateService(
@@ -212,7 +212,7 @@ public class SandboxServiceTests
     {
         public StartSandboxRequest? LastStartRequest { get; private set; }
         public StartedSandbox? OverrideStarted { get; set; }
-        public List<(Guid RunId, string? PodName)> CleanupCalls { get; } = [];
+        public List<(Guid RunId, string? SandboxId)> CleanupCalls { get; } = [];
 
         public Task<StartedSandbox> StartSandboxAsync(StartSandboxRequest request, CancellationToken cancellationToken = default)
         {
@@ -228,7 +228,7 @@ public class SandboxServiceTests
                 ? SandboxResourceNames.PvcName(request.TaskId)
                 : request.ExistingVolumeId.Trim();
             var sandboxId = SandboxResourceNames.PodName(request.RunId);
-            return Task.FromResult(new StartedSandbox(volumeId, sandboxId, SandboxResourceNames.SecretName(request.RunId)));
+            return Task.FromResult(new StartedSandbox(SandboxId: sandboxId, VolumeId: volumeId, SecretName: SandboxResourceNames.SecretName(request.RunId)));
         }
 
         public Task CleanupRunAsync(Guid runId, string? sandboxId = null, CancellationToken cancellationToken = default)

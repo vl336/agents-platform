@@ -195,7 +195,7 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
         var summary = await reconciler.ReconcileOnceAsync();
 
         Assert.Equal(5, summary.ReconciledRuns);
-        Assert.Equal(1, summary.CleanedOrphanPods);
+        Assert.Equal(1, summary.CleanedOrphanSandboxes);
         Assert.Contains(missingRunId, fakeOrchestrator.CleanedRunIds);
         Assert.Contains(zombieRunId, fakeOrchestrator.CleanedRunIds);
         Assert.Contains(cancellingRunId, fakeOrchestrator.CleanedRunIds);

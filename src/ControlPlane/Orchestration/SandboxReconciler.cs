@@ -11,12 +11,12 @@ namespace ControlPlane.Orchestration;
 
 public sealed record ReconcileSummary(
     int ReconciledRuns,
-    int CleanedOrphanPods);
+    int CleanedOrphanSandboxes);
 
 /// <summary>
-/// Reconciles active <see cref="TaskRun"/> records in PostgreSQL against actual Kubernetes Pods
-/// in <c>agent-sandboxes</c> so crashed, OOMKilled, evicted, missing, or timed-out pods never
-/// leave tasks stuck in <see cref="AgentTaskStatus.Running"/> or <see cref="AgentTaskStatus.WaitingForUser"/>.
+/// Reconciles active <see cref="TaskRun"/> records in PostgreSQL against actual managed sandboxes
+/// via <see cref="ISandboxOrchestrator"/> so crashed, OOMKilled, evicted, missing, or timed-out
+/// sandboxes never leave tasks stuck in <see cref="AgentTaskStatus.Running"/> or <see cref="AgentTaskStatus.WaitingForUser"/>.
 /// </summary>
 public sealed class SandboxReconciler(
     IUnitOfWorkFactory<IControlPlaneUnitOfWork> unitOfWorkFactory,
@@ -46,7 +46,7 @@ public sealed class SandboxReconciler(
     {
         var now = _timeProvider.GetUtcNow();
 
-        // Read active runs BEFORE listing pods so a newly created pod + run committed concurrently
+        // Read active runs BEFORE listing sandboxes so a newly created sandbox + run committed concurrently
         // is never falsely flagged as POD_MISSING.
         var activeRuns = await _unitOfWorkFactory.ExecuteReadOnlyAsync(
             uow => uow.TaskRuns.GetAllActiveAsync(cancellationToken),

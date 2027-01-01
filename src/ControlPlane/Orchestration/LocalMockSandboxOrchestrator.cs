@@ -40,7 +40,7 @@ public sealed class LocalMockSandboxOrchestrator(
             volumeId,
             request.RunId);
 
-        return Task.FromResult(new StartedSandbox(volumeId, sandboxId, secretName));
+        return Task.FromResult(new StartedSandbox(SandboxId: sandboxId, VolumeId: volumeId, SecretName: secretName));
     }
 
     public Task CleanupRunAsync(

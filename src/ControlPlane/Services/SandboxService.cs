@@ -73,7 +73,7 @@ internal sealed class SandboxService(
 
         // Persist deterministic SandboxId & VolumeId BEFORE starting the sandbox so fast-starting
         // instances never race ahead of DB persistence on PodReadyEvent or RunCompletedEvent cleanup.
-        await PersistSandboxBindingAsync(task.Id, run.Id, expectedVolumeId, expectedSandboxId, cancellationToken)
+        await PersistSandboxBindingAsync(task.Id, run.Id, expectedSandboxId, expectedVolumeId, cancellationToken)
             .ConfigureAwait(false);
 
         var authToken = tokenService.IssueToken(run.Id, task.Id, expectedSandboxId);
@@ -94,7 +94,7 @@ internal sealed class SandboxService(
         if (!string.Equals(started.VolumeId, expectedVolumeId, StringComparison.Ordinal) ||
             !string.Equals(started.SandboxId, expectedSandboxId, StringComparison.Ordinal))
         {
-            await PersistSandboxBindingAsync(task.Id, run.Id, started.VolumeId, started.SandboxId, CancellationToken.None)
+            await PersistSandboxBindingAsync(task.Id, run.Id, started.SandboxId, started.VolumeId, CancellationToken.None)
                 .ConfigureAwait(false);
         }
 
@@ -130,8 +130,8 @@ internal sealed class SandboxService(
     private async Task PersistSandboxBindingAsync(
         Guid taskId,
         Guid runId,
-        string volumeId,
         string sandboxId,
+        string volumeId,
         CancellationToken cancellationToken)
     {
         await unitOfWorkFactory.ExecuteAsync(

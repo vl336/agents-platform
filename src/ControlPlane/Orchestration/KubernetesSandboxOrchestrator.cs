@@ -60,7 +60,7 @@ public sealed class KubernetesSandboxOrchestrator(
                 _options.Namespace,
                 pvcName);
 
-            return new StartedSandbox(pvcName, podName, secretName);
+            return new StartedSandbox(SandboxId: podName, VolumeId: pvcName, SecretName: secretName);
         }
         catch
         {

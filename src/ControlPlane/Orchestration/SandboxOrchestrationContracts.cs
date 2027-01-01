@@ -118,8 +118,8 @@ public sealed record StartSandboxRequest(
 }
 
 public sealed record StartedSandbox(
-    string VolumeId,
     string SandboxId,
+    string VolumeId,
     string SecretName);
 
 public sealed record SandboxObservedState(
