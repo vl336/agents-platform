@@ -12,9 +12,9 @@ public interface ITaskQueueService
 {
     /// <summary>
     /// Atomically claims the next eligible Pending task using PostgreSQL
-    /// <c>FOR UPDATE SKIP LOCKED</c> and 64-bit per-PVC advisory locking, guaranteeing that
+    /// <c>FOR UPDATE SKIP LOCKED</c> and 64-bit per-volume advisory locking, guaranteeing that
     /// concurrent workers never claim the same task twice and never start a second active
-    /// run on an already occupied PVC.
+    /// run on an already occupied volume.
     /// </summary>
     Task<ClaimedTaskRun?> TryClaimNextTaskAsync(
         string workerId,

@@ -238,7 +238,7 @@ public sealed class PostgresTaskQueueIntegrationTests(PostgresContainerFixture p
     }
 
     [Fact]
-    public async Task Queue_ConcurrentTasksWithoutPvcName_AllClaimedWithoutDuplicates()
+    public async Task Queue_ConcurrentTasksWithoutVolumeId_AllClaimedWithoutDuplicates()
     {
         var connString = await postgres.CreateDatabaseAsync();
         var factory = new SimpleDbContextFactory(connString);

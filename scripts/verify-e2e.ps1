@@ -112,9 +112,9 @@ try {
         $details = Invoke-RestMethod -Method Get -Uri "$base/api/tasks/$taskId"
         $runs = @($details.runs)
         if ($runs.Count -ge 1 -and $runs[0].status -eq "completed") {
-            $run1Pvc = $runs[0].pvcName
-            $run1Pod = $runs[0].podName
-            Write-Host "[e2e] Run 1 Completed! Pod=$run1Pod PVC=$run1Pvc"
+            $run1Pvc = $runs[0].volumeId
+            $run1Pod = $runs[0].sandboxId
+            Write-Host "[e2e] Run 1 Completed! Sandbox=$run1Pod Volume=$run1Pvc"
             break
         }
         if ($runs.Count -ge 1 -and $runs[0].status -in @("failed", "cancelled", "timedOut", "timed_out")) {
@@ -156,14 +156,14 @@ try {
         $details = Invoke-RestMethod -Method Get -Uri "$base/api/tasks/$taskId"
         $runs = @($details.runs)
         if ($runs.Count -ge 2 -and $runs[1].status -eq "completed") {
-            if ($runs[1].pvcName -ne $run1Pvc) {
-                throw "PVC mismatch: Run 1 used '$run1Pvc', Run 2 used '$($runs[1].pvcName)'."
+            if ($runs[1].volumeId -ne $run1Pvc) {
+                throw "Volume mismatch: Run 1 used '$run1Pvc', Run 2 used '$($runs[1].volumeId)'."
             }
-            if ($runs[1].podName -eq $run1Pod) {
-                throw "Expected Run 2 to spawn a new Pod, but got the same Pod name '$run1Pod'."
+            if ($runs[1].sandboxId -eq $run1Pod) {
+                throw "Expected Run 2 to spawn a new Sandbox, but got the same SandboxId '$run1Pod'."
             }
             $run2Done = $true
-            Write-Host "[e2e] Run 2 Completed on new Pod '$($runs[1].podName)' with SAME PVC '$run1Pvc'! Total runs=$($runs.Count)"
+            Write-Host "[e2e] Run 2 Completed on new Sandbox '$($runs[1].sandboxId)' with SAME Volume '$run1Pvc'! Total runs=$($runs.Count)"
             break
         }
         if ($runs.Count -ge 2 -and $runs[1].status -in @("failed", "cancelled", "timedOut", "timed_out")) {
