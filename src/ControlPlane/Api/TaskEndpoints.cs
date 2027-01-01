@@ -27,6 +27,7 @@ public static class TaskEndpoints
         tasks.MapPost("/{taskId:guid}/messages", SendMessageAsync);
         tasks.MapPost("/{taskId:guid}/auth-code", SubmitAuthCodeAsync);
         tasks.MapPost("/{taskId:guid}/cancel", CancelTaskAsync);
+
         return app;
     }
 
