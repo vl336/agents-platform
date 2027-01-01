@@ -60,8 +60,6 @@ public sealed class SandboxOrchestrationOptions
 
     public string TmpSizeLimit { get; set; } = "512Mi";
 
-    public string HomeSizeLimit { get; set; } = "256Mi";
-
     /// <summary>
     /// Kubernetes-level upper bound (spec.activeDeadlineSeconds) on sandbox Pod execution time.
     /// </summary>

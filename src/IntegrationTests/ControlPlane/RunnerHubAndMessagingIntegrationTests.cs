@@ -297,8 +297,31 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
         Assert.False(badTransAck.Accepted);
         Assert.Equal(EventRejectCode.InvalidTransition, badTransAck.RejectCode);
 
+        // HarnessSessionUpdatedEvent validation (blank or >256 chars rejected) & idempotency.
+        var blankSessionAck = await host.EventProcessor.ProcessEventAsync(
+            claims!,
+            new HarnessSessionUpdatedEvent(Guid.NewGuid(), dispatched.TaskRunId, 2, DateTimeOffset.UtcNow, "   "),
+            cts.Token);
+        Assert.False(blankSessionAck.Accepted);
+
+        var longSessionAck = await host.EventProcessor.ProcessEventAsync(
+            claims!,
+            new HarnessSessionUpdatedEvent(Guid.NewGuid(), dispatched.TaskRunId, 2, DateTimeOffset.UtcNow, new string('s', 257)),
+            cts.Token);
+        Assert.False(longSessionAck.Accepted);
+
+        var sessionEvt = new HarnessSessionUpdatedEvent(Guid.NewGuid(), dispatched.TaskRunId, 2, DateTimeOffset.UtcNow, "conv-idempotent-1");
+        var sessionAck1 = await host.EventProcessor.ProcessEventAsync(claims!, sessionEvt, cts.Token);
+        Assert.True(sessionAck1.Accepted);
+        Assert.False(sessionAck1.Duplicate);
+        Assert.Equal(2, sessionAck1.LastCommittedSequence);
+
+        var sessionAckDup = await host.EventProcessor.ProcessEventAsync(claims!, sessionEvt, cts.Token);
+        Assert.True(sessionAckDup.Accepted);
+        Assert.True(sessionAckDup.Duplicate);
+
         // Post-completion behavior without token revocation: duplicate EventId is still accepted, new events get RunAlreadyTerminal.
-        var completedEvt = new RunCompletedEvent(Guid.NewGuid(), dispatched.TaskRunId, 2, DateTimeOffset.UtcNow, RunOutcome.Failed, ErrorCode: "TEST_FAIL");
+        var completedEvt = new RunCompletedEvent(Guid.NewGuid(), dispatched.TaskRunId, 3, DateTimeOffset.UtcNow, RunOutcome.Failed, ErrorCode: "TEST_FAIL");
         var completedAck = await host.EventProcessor.ProcessEventAsync(claims!, completedEvt, cts.Token);
         Assert.True(completedAck.Accepted);
 
@@ -308,7 +331,7 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
 
         var afterTerminalAck = await host.EventProcessor.ProcessEventAsync(
             claims!,
-            new RunLogEvent(Guid.NewGuid(), dispatched.TaskRunId, 3, DateTimeOffset.UtcNow, RunLogLevel.Info, RunLogSource.Runner, "late log"),
+            new RunLogEvent(Guid.NewGuid(), dispatched.TaskRunId, 4, DateTimeOffset.UtcNow, RunLogLevel.Info, RunLogSource.Runner, "late log"),
             cts.Token);
         Assert.False(afterTerminalAck.Accepted);
         Assert.Equal(EventRejectCode.RunAlreadyTerminal, afterTerminalAck.RejectCode);

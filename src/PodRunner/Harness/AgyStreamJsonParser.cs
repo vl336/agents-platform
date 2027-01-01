@@ -73,7 +73,7 @@ public static class AgyStreamJsonParser
             }
 
             var type = (GetString(root, "event") ?? GetString(root, "type"))?.ToLowerInvariant();
-            return type switch
+            var parsed = type switch
             {
                 "result" or "turn_complete" or "done" or "final" => ParseTurnResult(root),
                 "error" => ParseError(root, trimmed),
@@ -85,6 +85,13 @@ public static class AgyStreamJsonParser
                 "thinking" or "status" or "system" or "init" => ParseStatusEvent(root, type),
                 _ => new AgyStreamEvent(AgyStreamEventKind.Log, Text: trimmed)
             };
+
+            if (parsed.SessionId is null && ExtractSessionId(root) is { } fallbackSessionId)
+            {
+                return parsed with { SessionId = fallbackSessionId };
+            }
+
+            return parsed;
         }
         catch (JsonException)
         {

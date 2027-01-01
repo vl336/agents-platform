@@ -43,6 +43,16 @@ public sealed class AgyAgentHarnessTests : IDisposable
         Assert.Equal(AgyStreamEventKind.ProgressLog, initEvt!.Kind);
         Assert.Equal("sess-42", initEvt.SessionId);
 
+        var assistantSessionEvt = AgyStreamJsonParser.ParseLine("""{"event":"assistant","conversation_id":"conv-early-7","message":{"content":"Working"}}""");
+        Assert.NotNull(assistantSessionEvt);
+        Assert.Equal(AgyStreamEventKind.AssistantText, assistantSessionEvt!.Kind);
+        Assert.Equal("conv-early-7", assistantSessionEvt.SessionId);
+
+        var unknownSessionEvt = AgyStreamJsonParser.ParseLine("""{"event":"session_started","conversationId":"conv-started-9"}""");
+        Assert.NotNull(unknownSessionEvt);
+        Assert.Equal(AgyStreamEventKind.Log, unknownSessionEvt!.Kind);
+        Assert.Equal("conv-started-9", unknownSessionEvt.SessionId);
+
         var agyResultErrEvt = AgyStreamJsonParser.ParseLine("""{"event":"result","result":{"conversation_id":"abc","status":"ERROR","response":"","error":"stream input error"}}""");
         Assert.NotNull(agyResultErrEvt);
         Assert.Equal(AgyStreamEventKind.TurnResult, agyResultErrEvt!.Kind);
@@ -204,6 +214,28 @@ public sealed class AgyAgentHarnessTests : IDisposable
         var recordedArgs = File.ReadAllText(Path.Combine(workspace, "agy-args.txt"));
         Assert.Contains("--resume", recordedArgs, StringComparison.Ordinal);
         Assert.Contains("conv-existing-99", recordedArgs, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RunAsync_WhenSessionIdChangesFromResumedValue_ReportsNewSessionId()
+    {
+        var fakeAgy = CreateFakeAgyExecutable("resume-echo");
+        var workspace = Directory.CreateDirectory(Path.Combine(_tempRoot, "ws-resume-change")).FullName;
+        var home = Directory.CreateDirectory(Path.Combine(_tempRoot, "home-resume-change")).FullName;
+
+        var userMessages = Channel.CreateUnbounded<UserMessageCommand>();
+        var events = new RecordingEventSink();
+
+        var harness = new AgyAgentHarness(
+            new AlwaysAuthenticatedAdapter(),
+            NullLogger<AgyAgentHarness>.Instance,
+            new AgyHarnessOptions { Executable = fakeAgy });
+
+        var result = await harness.RunAsync(
+            CreateContext(workspace, home, "Continue work", userMessages.Reader, events, resumeSessionId: "conv-old-1"));
+
+        Assert.Equal(RunOutcome.Completed, result.Outcome);
+        Assert.Equal(["conv-existing-99"], events.ReportedSessionIds);
     }
 
     [Fact]

@@ -54,6 +54,15 @@ public sealed class KubernetesSandboxSpecBuilderTests
         Assert.Equal(10001L, pod.Spec.SecurityContext.FsGroup);
         Assert.Equal("RuntimeDefault", pod.Spec.SecurityContext.SeccompProfile.Type);
 
+        var initContainer = Assert.Single(pod.Spec.InitContainers);
+        Assert.Equal("init-pvc-dirs", initContainer.Name);
+        Assert.Equal("agents-platform/pod-runner-base:local", initContainer.Image);
+        Assert.False(initContainer.SecurityContext.AllowPrivilegeEscalation);
+        Assert.True(initContainer.SecurityContext.ReadOnlyRootFilesystem);
+        Assert.Contains("ALL", initContainer.SecurityContext.Capabilities.Drop);
+        Assert.Contains(initContainer.VolumeMounts, m => m.Name == "workspace" && m.MountPath == "/mnt/pvc" && m.SubPath is null);
+        Assert.Equal(["/bin/sh", "-c", "mkdir -p /mnt/pvc/workspace /mnt/pvc/home"], initContainer.Command);
+
         var container = Assert.Single(pod.Spec.Containers);
         Assert.Equal("agents-platform/pod-runner-base:local", container.Image);
         Assert.False(container.SecurityContext.AllowPrivilegeEscalation);
