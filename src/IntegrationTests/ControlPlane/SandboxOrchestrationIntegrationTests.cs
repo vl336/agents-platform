@@ -127,7 +127,7 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
 
         var fakeOrchestrator = new StubOrchestrator(
             [
-                new SandboxPodObservedState(
+                new SandboxObservedState(
                     SandboxResourceNames.PodName(oomRunId),
                     oomRunId,
                     oomTaskId,
@@ -137,7 +137,7 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
                     ExitCode: 137,
                     IsDeleting: false,
                     CreatedAt: now.AddMinutes(-2)),
-                new SandboxPodObservedState(
+                new SandboxObservedState(
                     SandboxResourceNames.PodName(zombieRunId),
                     zombieRunId,
                     zombieTaskId,
@@ -147,7 +147,7 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
                     ExitCode: null,
                     IsDeleting: false,
                     CreatedAt: now.AddMinutes(-5)),
-                new SandboxPodObservedState(
+                new SandboxObservedState(
                     SandboxResourceNames.PodName(configErrRunId),
                     configErrRunId,
                     configErrTaskId,
@@ -159,7 +159,7 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
                     CreatedAt: now.AddSeconds(-20),
                     WaitingReason: "CreateContainerConfigError",
                     WaitingMessage: "secret missing"),
-                new SandboxPodObservedState(
+                new SandboxObservedState(
                     SandboxResourceNames.PodName(completedRunId),
                     completedRunId,
                     completedTaskId,
@@ -169,8 +169,8 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
                     ExitCode: 0,
                     IsDeleting: false,
                     CreatedAt: now.AddMinutes(-10)),
-                new SandboxPodObservedState(
-                    // Brand-new unmanaged pod within OrphanPodGracePeriod -> must NOT be deleted yet.
+                new SandboxObservedState(
+                    // Brand-new unmanaged sandbox within OrphanPodGracePeriod -> must NOT be deleted yet.
                     "agent-run-brandnew",
                     Guid.NewGuid(),
                     Guid.NewGuid(),
@@ -265,13 +265,13 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
                 started = await orchestrator.StartSandboxAsync(new StartSandboxRequest(
                     TaskId: taskId,
                     RunId: runId,
-                    ExistingPvcName: null,
+                    ExistingVolumeId: null,
                     ProxyHost: ProxyOptions.DefaultHost,
                     ProxyPort: 10801,
                     HarnessType: HarnessType.Mock,
                     AuthToken: "t32-live-smoke-token"));
 
-                var pod = await k8sClient.CoreV1.ReadNamespacedPodAsync(started.PodName, "agent-sandboxes");
+                var pod = await k8sClient.CoreV1.ReadNamespacedPodAsync(started.SandboxId, "agent-sandboxes");
                 Assert.False(pod.Spec.AutomountServiceAccountToken);
                 Assert.True(pod.Spec.SecurityContext.RunAsNonRoot);
                 Assert.Equal(10001L, pod.Spec.SecurityContext.FsGroup);
@@ -279,15 +279,15 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
                 var secret = await k8sClient.CoreV1.ReadNamespacedSecretAsync(started.SecretName, "agent-sandboxes");
                 Assert.NotNull(secret);
 
-                var pvc = await k8sClient.CoreV1.ReadNamespacedPersistentVolumeClaimAsync(started.PvcName, "agent-sandboxes");
+                var pvc = await k8sClient.CoreV1.ReadNamespacedPersistentVolumeClaimAsync(started.VolumeId, "agent-sandboxes");
                 Assert.NotNull(pvc);
 
-                var managed = await orchestrator.ListManagedPodsAsync();
-                Assert.Contains(managed, p => p.PodName == started.PodName && p.RunId == runId);
+                var managed = await orchestrator.ListManagedSandboxesAsync();
+                Assert.Contains(managed, p => p.SandboxId == started.SandboxId && p.RunId == runId);
 
-                await orchestrator.CleanupRunAsync(runId, started.PodName);
+                await orchestrator.CleanupRunAsync(runId, started.SandboxId);
 
-                var pvcAfterCleanup = await k8sClient.CoreV1.ReadNamespacedPersistentVolumeClaimAsync(started.PvcName, "agent-sandboxes");
+                var pvcAfterCleanup = await k8sClient.CoreV1.ReadNamespacedPersistentVolumeClaimAsync(started.VolumeId, "agent-sandboxes");
                 Assert.NotNull(pvcAfterCleanup);
 
                 await AssertNotFoundAsync(() =>
@@ -296,7 +296,7 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
                 // Verify Pod is either NotFound or marked for deletion (terminating).
                 try
                 {
-                    var podAfter = await k8sClient.CoreV1.ReadNamespacedPodAsync(started.PodName, "agent-sandboxes");
+                    var podAfter = await k8sClient.CoreV1.ReadNamespacedPodAsync(started.SandboxId, "agent-sandboxes");
                     Assert.NotNull(podAfter.Metadata.DeletionTimestamp);
                 }
                 catch (HttpOperationException ex) when (ex.Response.StatusCode == HttpStatusCode.NotFound)
@@ -308,8 +308,8 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
             {
                 if (started is not null)
                 {
-                    try { await orchestrator.CleanupRunAsync(runId, started.PodName); } catch { }
-                    try { await k8sClient.CoreV1.DeleteNamespacedPersistentVolumeClaimAsync(started.PvcName, "agent-sandboxes"); } catch { }
+                    try { await orchestrator.CleanupRunAsync(runId, started.SandboxId); } catch { }
+                    try { await k8sClient.CoreV1.DeleteNamespacedPersistentVolumeClaimAsync(started.VolumeId, "agent-sandboxes"); } catch { }
                 }
             }
         }
@@ -359,7 +359,7 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
     }
 
     private sealed class StubOrchestrator(
-        IReadOnlyList<SandboxPodObservedState> pods,
+        IReadOnlyList<SandboxObservedState> sandboxes,
         Guid? failingCleanupRunId = null) : ISandboxOrchestrator
     {
         public List<Guid> CleanedRunIds { get; } = [];
@@ -367,7 +367,7 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
         public Task<StartedSandbox> StartSandboxAsync(StartSandboxRequest request, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
-        public Task CleanupRunAsync(Guid runId, string? podName = null, CancellationToken cancellationToken = default)
+        public Task CleanupRunAsync(Guid runId, string? sandboxId = null, CancellationToken cancellationToken = default)
         {
             if (failingCleanupRunId == runId)
             {
@@ -378,8 +378,8 @@ public sealed class SandboxOrchestrationIntegrationTests(PostgresContainerFixtur
             return Task.CompletedTask;
         }
 
-        public Task<IReadOnlyList<SandboxPodObservedState>> ListManagedPodsAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult(pods);
+        public Task<IReadOnlyList<SandboxObservedState>> ListManagedSandboxesAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(sandboxes);
     }
 
     private sealed class RetryDbContextFactory(string connectionString) : IDbContextFactory<ControlPlaneDbContext>

@@ -31,7 +31,7 @@ public class TaskDispatcherTests
     public async Task DispatchOnceAsync_WhenTaskClaimed_StartsSandboxAndReturnsSession()
     {
         var (task, run) = CreateClaimedPair();
-        var expectedSession = new SandboxSession(task.Id, run.Id, "sandbox-1", "jwt-token", HasGitHubToken: true);
+        var expectedSession = new SandboxSession(task.Id, run.Id, "sandbox-1", "volume-1", "jwt-token", HasGitHubToken: true);
         var queue = new FakeTaskQueueService(new ClaimedTaskRun(task, run));
         var uow = new RecordingUnitOfWork();
         var sandbox = new FakeSandboxService { SessionToReturn = expectedSession };
@@ -204,7 +204,7 @@ public class TaskDispatcherTests
                 return Task.FromException<SandboxSession>(StartException);
             }
 
-            return Task.FromResult(SessionToReturn ?? new SandboxSession(task.Id, run.Id, $"sbx-{run.Id:N}", "tok"));
+            return Task.FromResult(SessionToReturn ?? new SandboxSession(task.Id, run.Id, $"sbx-{run.Id:N}", $"vol-{task.Id:N}", "tok"));
         }
 
         public Task StopAsync(Guid runId, CancellationToken cancellationToken = default)

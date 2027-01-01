@@ -94,8 +94,8 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
             await runner1.SendCompletedAsync(RunOutcome.Completed, summary: "Run 1 done", cancellationToken: cts.Token);
         }
 
-        // Pod1 was cleaned up after completion, PVC remains on the task.
-        Assert.Empty(await host.Orchestrator.ListManagedPodsAsync(cts.Token));
+        // Pod1 was cleaned up after completion, volume remains on the task.
+        Assert.Empty(await host.Orchestrator.ListManagedSandboxesAsync(cts.Token));
 
         // 5. Scenario B: send a new user message AFTER Pod1 completed -> re-queues task & wakes up Pod2 on same PVC.
         var wakeupRoute = await host.Messaging.SendUserMessageAsync(taskId, "Follow-up waking up new pod", cts.Token);
@@ -108,17 +108,7 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
         Assert.Equal(taskId, run2!.TaskId);
         Assert.NotEqual(run1.RunId, run2.RunId);
         Assert.NotEqual(run1.SandboxId, run2.SandboxId);
-
-        await using (var pvcCheckDb = await host.DbFactory.CreateDbContextAsync(cts.Token))
-        {
-            var persistedRuns = await pvcCheckDb.TaskRuns
-                .AsNoTracking()
-                .Where(r => r.Id == run1.RunId || r.Id == run2.RunId)
-                .ToListAsync(cts.Token);
-            Assert.Equal(2, persistedRuns.Count);
-            Assert.False(string.IsNullOrWhiteSpace(persistedRuns[0].PvcName));
-            Assert.Equal(persistedRuns[0].PvcName, persistedRuns[1].PvcName); // Same PVC reused!
-        }
+        Assert.Equal(run1.VolumeId, run2.VolumeId); // Same volume reused!
 
         await using (var runner2 = CreateRunnerClient(host.BaseUri, run2.RunId, run2.SandboxId, run2.AuthToken))
         {
@@ -516,11 +506,11 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
             return inner.StartSandboxAsync(request, cancellationToken);
         }
 
-        public Task CleanupRunAsync(Guid runId, string? podName = null, CancellationToken cancellationToken = default) =>
-            inner.CleanupRunAsync(runId, podName, cancellationToken);
+        public Task CleanupRunAsync(Guid runId, string? sandboxId = null, CancellationToken cancellationToken = default) =>
+            inner.CleanupRunAsync(runId, sandboxId, cancellationToken);
 
-        public Task<IReadOnlyList<SandboxPodObservedState>> ListManagedPodsAsync(CancellationToken cancellationToken = default) =>
-            inner.ListManagedPodsAsync(cancellationToken);
+        public Task<IReadOnlyList<SandboxObservedState>> ListManagedSandboxesAsync(CancellationToken cancellationToken = default) =>
+            inner.ListManagedSandboxesAsync(cancellationToken);
     }
 
     private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider

@@ -85,18 +85,8 @@ public sealed class AgyHarnessExecutionIntegrationTests(PostgresContainerFixture
         var run2 = await host.Dispatcher.DispatchOnceAsync(cts.Token);
         Assert.NotNull(run2);
         Assert.Equal(taskId, run2!.TaskId);
+        Assert.Equal(run1.VolumeId, run2.VolumeId); // Same volume reused!
         Assert.NotEqual(run1.RunId, run2.RunId);
-
-        await using (var pvcCheckDb = await host.DbFactory.CreateDbContextAsync(cts.Token))
-        {
-            var persistedRuns = await pvcCheckDb.TaskRuns
-                .AsNoTracking()
-                .Where(r => r.Id == run1.RunId || r.Id == run2.RunId)
-                .ToListAsync(cts.Token);
-            Assert.Equal(2, persistedRuns.Count);
-            Assert.False(string.IsNullOrWhiteSpace(persistedRuns[0].PvcName));
-            Assert.Equal(persistedRuns[0].PvcName, persistedRuns[1].PvcName); // Same PVC reused!
-        }
 
         var outcome2 = await ExecuteAgyPodAsync(
             host.BaseUri,

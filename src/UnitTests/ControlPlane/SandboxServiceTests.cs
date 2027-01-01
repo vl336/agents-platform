@@ -33,10 +33,11 @@ public class SandboxServiceTests
         Assert.Equal(task.Id, session.TaskId);
         Assert.Equal(run.Id, session.RunId);
         Assert.Equal(expectedPod, session.SandboxId);
+        Assert.Equal(expectedPvc, session.VolumeId);
         Assert.Equal($"tok:{run.Id}:{task.Id}:{expectedPod}", session.AuthToken);
 
         Assert.NotNull(orchestrator.LastStartRequest);
-        Assert.Equal(expectedPvc, orchestrator.LastStartRequest!.ExistingPvcName);
+        Assert.Equal(expectedPvc, orchestrator.LastStartRequest!.ExistingVolumeId);
         Assert.Equal("proxy.local", orchestrator.LastStartRequest.ProxyHost);
         Assert.Equal(1080, orchestrator.LastStartRequest.ProxyPort);
     }
@@ -53,7 +54,7 @@ public class SandboxServiceTests
 
         await service.StartAsync(task, run);
 
-        Assert.Equal("agent-pvc-existing", orchestrator.LastStartRequest!.ExistingPvcName);
+        Assert.Equal("agent-pvc-existing", orchestrator.LastStartRequest!.ExistingVolumeId);
         Assert.Equal("agent-pvc-existing", Assert.Single(uow.AgentTaskRepo.PvcUpdates).PvcName);
     }
 
@@ -73,6 +74,7 @@ public class SandboxServiceTests
         var session = await service.StartAsync(task, run);
 
         Assert.Equal("custom-pod", session.SandboxId);
+        Assert.Equal("custom-pvc", session.VolumeId);
         Assert.Equal(2, uow.AgentTaskRepo.PvcUpdates.Count);
         Assert.Equal("custom-pvc", uow.AgentTaskRepo.PvcUpdates[^1].PvcName);
         Assert.Equal(2, uow.TaskRunRepo.SandboxNameUpdates.Count);
@@ -222,21 +224,21 @@ public class SandboxServiceTests
                 return Task.FromResult(OverrideStarted);
             }
 
-            var pvcName = string.IsNullOrWhiteSpace(request.ExistingPvcName)
+            var volumeId = string.IsNullOrWhiteSpace(request.ExistingVolumeId)
                 ? SandboxResourceNames.PvcName(request.TaskId)
-                : request.ExistingPvcName.Trim();
-            var podName = SandboxResourceNames.PodName(request.RunId);
-            return Task.FromResult(new StartedSandbox(pvcName, podName, SandboxResourceNames.SecretName(request.RunId)));
+                : request.ExistingVolumeId.Trim();
+            var sandboxId = SandboxResourceNames.PodName(request.RunId);
+            return Task.FromResult(new StartedSandbox(volumeId, sandboxId, SandboxResourceNames.SecretName(request.RunId)));
         }
 
-        public Task CleanupRunAsync(Guid runId, string? podName = null, CancellationToken cancellationToken = default)
+        public Task CleanupRunAsync(Guid runId, string? sandboxId = null, CancellationToken cancellationToken = default)
         {
-            CleanupCalls.Add((runId, podName));
+            CleanupCalls.Add((runId, sandboxId));
             return Task.CompletedTask;
         }
 
-        public Task<IReadOnlyList<SandboxPodObservedState>> ListManagedPodsAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<SandboxPodObservedState>>([]);
+        public Task<IReadOnlyList<SandboxObservedState>> ListManagedSandboxesAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<SandboxObservedState>>([]);
     }
 
     private sealed class FakeUnitOfWorkFactory(IControlPlaneUnitOfWork uow) : IUnitOfWorkFactory<IControlPlaneUnitOfWork>

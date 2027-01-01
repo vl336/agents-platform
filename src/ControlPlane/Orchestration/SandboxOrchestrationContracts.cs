@@ -106,7 +106,7 @@ public sealed class SandboxOrchestrationOptions
 public sealed record StartSandboxRequest(
     Guid TaskId,
     Guid RunId,
-    string? ExistingPvcName,
+    string? ExistingVolumeId,
     string ProxyHost,
     int ProxyPort,
     HarnessType HarnessType,
@@ -114,19 +114,19 @@ public sealed record StartSandboxRequest(
     string? GitHubToken = null)
 {
     public override string ToString() =>
-        $"StartSandboxRequest {{ TaskId = {TaskId}, RunId = {RunId}, ExistingPvcName = {ExistingPvcName}, ProxyHost = {ProxyHost}, ProxyPort = {ProxyPort}, HarnessType = {HarnessType}, AuthToken = [REDACTED], HasGitHubToken = {!string.IsNullOrWhiteSpace(GitHubToken)} }}";
+        $"StartSandboxRequest {{ TaskId = {TaskId}, RunId = {RunId}, ExistingVolumeId = {ExistingVolumeId}, ProxyHost = {ProxyHost}, ProxyPort = {ProxyPort}, HarnessType = {HarnessType}, AuthToken = [REDACTED], HasGitHubToken = {!string.IsNullOrWhiteSpace(GitHubToken)} }}";
 }
 
 public sealed record StartedSandbox(
-    string PvcName,
-    string PodName,
+    string VolumeId,
+    string SandboxId,
     string SecretName);
 
-public sealed record SandboxPodObservedState(
-    string PodName,
+public sealed record SandboxObservedState(
+    string SandboxId,
     Guid? RunId,
     Guid? TaskId,
-    string? PvcName,
+    string? VolumeId,
     string Phase,
     string? TerminationReason,
     int? ExitCode,
@@ -143,9 +143,9 @@ public interface ISandboxOrchestrator
 
     Task CleanupRunAsync(
         Guid runId,
-        string? podName = null,
+        string? sandboxId = null,
         CancellationToken cancellationToken = default);
 
-    Task<IReadOnlyList<SandboxPodObservedState>> ListManagedPodsAsync(
+    Task<IReadOnlyList<SandboxObservedState>> ListManagedSandboxesAsync(
         CancellationToken cancellationToken = default);
 }

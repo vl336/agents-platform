@@ -43,10 +43,11 @@ public sealed class TaskDispatcher(
             var session = await sandboxService.StartAsync(task, run, cancellationToken).ConfigureAwait(false);
 
             logger.LogInformation(
-                "Dispatched task {TaskId} run {RunId} -> sandbox '{SandboxId}' (hasGhToken={HasGhToken})",
+                "Dispatched task {TaskId} run {RunId} -> sandbox '{SandboxId}' on volume '{VolumeId}' (hasGhToken={HasGhToken})",
                 task.Id,
                 run.Id,
                 session.SandboxId,
+                session.VolumeId,
                 session.HasGitHubToken);
 
             return session;

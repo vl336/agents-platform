@@ -11,18 +11,20 @@ public sealed record SandboxSession(
     Guid TaskId,
     Guid RunId,
     string SandboxId,
+    string VolumeId,
     string AuthToken,
     bool HasGitHubToken = false)
 {
     public override string ToString() =>
-        $"SandboxSession {{ TaskId = {TaskId}, RunId = {RunId}, SandboxId = {SandboxId}, AuthToken = [REDACTED], HasGitHubToken = {HasGitHubToken} }}";
+        $"SandboxSession {{ TaskId = {TaskId}, RunId = {RunId}, SandboxId = {SandboxId}, VolumeId = {VolumeId}, AuthToken = [REDACTED], HasGitHubToken = {HasGitHubToken} }}";
 }
 
 public interface ISandboxService
 {
     /// <summary>
-    /// Starts (or wakes up) the task's sandbox for the given run, persisting sandbox binding
-    /// before launch, issuing credentials, and starting the underlying sandbox runtime.
+    /// Starts a sandbox attached to the task's persistent volume for the given run,
+    /// persisting sandbox/volume binding before launch, issuing credentials, and starting
+    /// the underlying sandbox runtime.
     /// </summary>
     Task<SandboxSession> StartAsync(
         AgentTask task,
@@ -31,7 +33,7 @@ public interface ISandboxService
 
     /// <summary>
     /// Stops the active sandbox instance for the given run, closing any active runner channel
-    /// and cleaning up ephemeral runtime resources while preserving the task's persistent state.
+    /// and cleaning up ephemeral runtime resources while preserving the task's persistent volume.
     /// </summary>
     Task StopAsync(
         Guid runId,
@@ -64,24 +66,24 @@ internal sealed class SandboxService(
                 nameof(run));
         }
 
-        var expectedPodName = SandboxResourceNames.PodName(run.Id);
-        var expectedPvcName = string.IsNullOrWhiteSpace(task.PvcName)
+        var expectedSandboxId = SandboxResourceNames.PodName(run.Id);
+        var expectedVolumeId = string.IsNullOrWhiteSpace(task.PvcName)
             ? SandboxResourceNames.PvcName(task.Id)
             : task.PvcName.Trim();
 
-        // Persist deterministic PodName & PvcName BEFORE creating the Pod so fast-starting Pods
-        // never race ahead of DB persistence on PodReadyEvent or RunCompletedEvent cleanup.
-        await PersistSandboxNamesAsync(task.Id, run.Id, expectedPvcName, expectedPodName, cancellationToken)
+        // Persist deterministic SandboxId & VolumeId BEFORE starting the sandbox so fast-starting
+        // instances never race ahead of DB persistence on PodReadyEvent or RunCompletedEvent cleanup.
+        await PersistSandboxBindingAsync(task.Id, run.Id, expectedVolumeId, expectedSandboxId, cancellationToken)
             .ConfigureAwait(false);
 
-        var authToken = tokenService.IssueToken(run.Id, task.Id, expectedPodName);
+        var authToken = tokenService.IssueToken(run.Id, task.Id, expectedSandboxId);
         var scopedGitHubToken = gitHubTokenProvider.ResolveTokenForRepository(task.RepositoryUrl);
 
         var started = await sandboxOrchestrator.StartSandboxAsync(
             new StartSandboxRequest(
                 TaskId: task.Id,
                 RunId: run.Id,
-                ExistingPvcName: expectedPvcName,
+                ExistingVolumeId: expectedVolumeId,
                 ProxyHost: _proxyOptions.Host,
                 ProxyPort: _proxyOptions.Port,
                 HarnessType: run.HarnessType,
@@ -89,27 +91,28 @@ internal sealed class SandboxService(
                 GitHubToken: scopedGitHubToken),
             cancellationToken).ConfigureAwait(false);
 
-        if (!string.Equals(started.PvcName, expectedPvcName, StringComparison.Ordinal) ||
-            !string.Equals(started.PodName, expectedPodName, StringComparison.Ordinal))
+        if (!string.Equals(started.VolumeId, expectedVolumeId, StringComparison.Ordinal) ||
+            !string.Equals(started.SandboxId, expectedSandboxId, StringComparison.Ordinal))
         {
-            await PersistSandboxNamesAsync(task.Id, run.Id, started.PvcName, started.PodName, CancellationToken.None)
+            await PersistSandboxBindingAsync(task.Id, run.Id, started.VolumeId, started.SandboxId, CancellationToken.None)
                 .ConfigureAwait(false);
         }
 
         var hasGitHubToken = !string.IsNullOrWhiteSpace(scopedGitHubToken);
 
         logger.LogDebug(
-            "Started sandbox for task {TaskId} run {RunId} -> Pod '{PodName}' on PVC '{PvcName}' (hasGhToken={HasGhToken})",
+            "Started sandbox '{SandboxId}' on volume '{VolumeId}' for task {TaskId} run {RunId} (hasGhToken={HasGhToken})",
+            started.SandboxId,
+            started.VolumeId,
             task.Id,
             run.Id,
-            started.PodName,
-            started.PvcName,
             hasGitHubToken);
 
         return new SandboxSession(
             task.Id,
             run.Id,
-            started.PodName,
+            started.SandboxId,
+            started.VolumeId,
             authToken,
             hasGitHubToken);
     }
@@ -124,11 +127,11 @@ internal sealed class SandboxService(
             .ConfigureAwait(false);
     }
 
-    private async Task PersistSandboxNamesAsync(
+    private async Task PersistSandboxBindingAsync(
         Guid taskId,
         Guid runId,
-        string pvcName,
-        string podName,
+        string volumeId,
+        string sandboxId,
         CancellationToken cancellationToken)
     {
         await unitOfWorkFactory.ExecuteAsync(
@@ -137,11 +140,11 @@ internal sealed class SandboxService(
                 var now = DateTimeOffset.UtcNow;
 
                 await uow.AgentTasks
-                    .UpdatePvcNameAsync(taskId, pvcName, now, cancellationToken)
+                    .UpdatePvcNameAsync(taskId, volumeId, now, cancellationToken)
                     .ConfigureAwait(false);
 
                 await uow.TaskRuns
-                    .UpdateSandboxNamesAsync(runId, podName, pvcName, cancellationToken)
+                    .UpdateSandboxNamesAsync(runId, sandboxId, volumeId, cancellationToken)
                     .ConfigureAwait(false);
             },
             cancellationToken).ConfigureAwait(false);
