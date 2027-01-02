@@ -20,7 +20,9 @@ public sealed class RunOrchestrator(
     IGitWorkspacePreparer? workspacePreparer = null,
     IHarnessFactory? harnessFactory = null,
     string? workspaceDirectory = null,
-    ILoggerFactory? loggerFactory = null)
+    ILoggerFactory? loggerFactory = null,
+    RunnerInteractiveAuthHandler? authHandler = null,
+    IHarnessEventSink? eventSink = null)
 {
     private readonly IRunnerChannelClient _channelClient =
         channelClient ?? throw new ArgumentNullException(nameof(channelClient));
@@ -35,6 +37,8 @@ public sealed class RunOrchestrator(
         : workspaceDirectory;
     private readonly ILoggerFactory _loggerFactory = loggerFactory ?? NullLoggerFactory.Instance;
     private readonly ILogger<RunOrchestrator> _logger = (loggerFactory ?? NullLoggerFactory.Instance).CreateLogger<RunOrchestrator>();
+    private readonly RunnerInteractiveAuthHandler? _authHandler = authHandler;
+    private readonly IHarnessEventSink? _eventSink = eventSink;
 
     public async Task<RunOutcome> ExecuteRunAsync(
         StartTaskCommand command,
@@ -126,10 +130,10 @@ public sealed class RunOrchestrator(
                         SingleWriter = true
                     });
 
-                    var authHandler = new RunnerInteractiveAuthHandler(
+                    var authHandler = _authHandler ?? new RunnerInteractiveAuthHandler(
                         _channelClient,
                         _loggerFactory.CreateLogger<RunnerInteractiveAuthHandler>());
-                    var eventSink = new RunnerHarnessEventSink(_channelClient);
+                    var eventSink = _eventSink ?? new RunnerHarnessEventSink(_channelClient);
 
                     using var pumpCts = new CancellationTokenSource();
 
@@ -210,19 +214,10 @@ public sealed class RunOrchestrator(
             if (!terminalReported && !_channelClient.CurrentStatus.IsTerminal())
             {
                 terminalReported = true;
-                using var reportCts = CreateGraceCts();
-                if (_channelClient.CurrentStatus != RunStatus.Starting)
-                {
-                    await _channelClient.SendStatusChangedAsync(
-                        RunStatus.Cancelling,
-                        reason,
-                        reportCts.Token).ConfigureAwait(false);
-                }
-
-                await _channelClient.SendCompletedAsync(
-                    RunOutcome.Cancelled,
-                    summary: reason,
-                    cancellationToken: reportCts.Token).ConfigureAwait(false);
+                await RunnerCancellationReporter.ReportCancelledAsync(
+                    _channelClient,
+                    reason,
+                    _logger).ConfigureAwait(false);
             }
 
             return RunOutcome.Cancelled;
