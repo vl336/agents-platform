@@ -12,7 +12,7 @@ public interface ITaskQueueService
 {
     /// <summary>
     /// Atomically claims the next eligible Pending task using PostgreSQL
-    /// <c>FOR UPDATE SKIP LOCKED</c> and 64-bit per-volume advisory locking, guaranteeing that
+    /// <c>FOR UPDATE SKIP LOCKED</c> and active-run partial unique indexes, guaranteeing that
     /// concurrent workers never claim the same task twice and never start a second active
     /// run on an already occupied volume.
     /// </summary>
@@ -32,47 +32,29 @@ public sealed class PostgresTaskQueueService(
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workerId);
 
-        var excludedVolumes = new List<string>();
+        var excludedVolumes = new HashSet<string>(StringComparer.Ordinal);
 
         for (var attempt = 0; attempt < MaxCandidateAttempts; attempt++)
         {
+            string? candidateVolumeId = null;
+
             try
             {
-                var outcome = await unitOfWorkFactory.ExecuteAsync(
+                return await unitOfWorkFactory.ExecuteAsync(
                     async uow =>
                     {
+                        candidateVolumeId = null;
+
                         var task = await uow.AgentTasks
                             .TryLockNextClaimableAsync(excludedVolumes, cancellationToken)
                             .ConfigureAwait(false);
 
                         if (task is null)
                         {
-                            return ClaimAttemptResult.NoneAvailable;
+                            return (ClaimedTaskRun?)null;
                         }
 
-                        // Acquire a 64-bit transaction-scoped advisory lock keyed by VolumeId (when present)
-                        // so two concurrent workers claiming two different tasks sharing the same volume
-                        // cannot both pass the NOT EXISTS check before either commits its TaskRun.
-                        if (!string.IsNullOrWhiteSpace(task.VolumeId))
-                        {
-                            var acquired = await uow
-                                .TryAcquireAdvisoryTransactionLockAsync($"volume:{task.VolumeId}", cancellationToken)
-                                .ConfigureAwait(false);
-
-                            if (!acquired)
-                            {
-                                return ClaimAttemptResult.SkipVolume(task.VolumeId);
-                            }
-
-                            var volumeBusy = await uow.TaskRuns
-                                .HasActiveByVolumeIdAsync(task.VolumeId, cancellationToken)
-                                .ConfigureAwait(false);
-
-                            if (volumeBusy)
-                            {
-                                return ClaimAttemptResult.SkipVolume(task.VolumeId);
-                            }
-                        }
+                        candidateVolumeId = task.VolumeId;
 
                         var now = DateTimeOffset.UtcNow;
 
@@ -91,41 +73,35 @@ public sealed class PostgresTaskQueueService(
                         };
 
                         uow.TaskRuns.Add(run);
-                        return ClaimAttemptResult.Claimed(new ClaimedTaskRun(task, run));
+                        return new ClaimedTaskRun(task, run);
                     },
                     cancellationToken).ConfigureAwait(false);
-
-                if (outcome.ClaimedRun is not null)
-                {
-                    return outcome.ClaimedRun;
-                }
-
-                if (outcome.ExcludedVolume is not null)
-                {
-                    excludedVolumes.Add(outcome.ExcludedVolume);
-                    continue;
-                }
-
-                return null;
             }
-            catch (DbUpdateException ex) when (IsActiveRunUniqueViolation(ex))
+            catch (DbUpdateException ex) when (TryGetActiveRunUniqueConstraint(ex, out var constraintName))
             {
-                // Contention race caught by DB unique partial index; retry next candidate.
+                // Contention race caught by DB unique partial index; skip occupied volume and retry next candidate.
+                if (constraintName == "IX_TaskRuns_ActiveVolumeId" &&
+                    !string.IsNullOrWhiteSpace(candidateVolumeId))
+                {
+                    excludedVolumes.Add(candidateVolumeId);
+                }
             }
         }
 
         return null;
     }
 
-    private static bool IsActiveRunUniqueViolation(DbUpdateException ex) =>
-        ex.InnerException is PostgresException pg &&
-        pg.SqlState == PostgresErrorCodes.UniqueViolation &&
-        pg.ConstraintName is "IX_TaskRuns_ActiveVolumeId" or "IX_TaskRuns_ActiveTaskId";
-
-    private readonly record struct ClaimAttemptResult(ClaimedTaskRun? ClaimedRun, string? ExcludedVolume)
+    private static bool TryGetActiveRunUniqueConstraint(DbUpdateException ex, out string? constraintName)
     {
-        public static ClaimAttemptResult NoneAvailable => default;
-        public static ClaimAttemptResult Claimed(ClaimedTaskRun run) => new(run, null);
-        public static ClaimAttemptResult SkipVolume(string volumeId) => new(null, volumeId);
+        if (ex.InnerException is PostgresException pg &&
+            pg.SqlState == PostgresErrorCodes.UniqueViolation &&
+            pg.ConstraintName is "IX_TaskRuns_ActiveVolumeId" or "IX_TaskRuns_ActiveTaskId")
+        {
+            constraintName = pg.ConstraintName;
+            return true;
+        }
+
+        constraintName = null;
+        return false;
     }
 }

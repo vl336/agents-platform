@@ -13,8 +13,4 @@ public interface IControlPlaneUnitOfWork
     Task<T> ExecuteInTransactionAsync<T>(
         Func<Task<T>> operation,
         CancellationToken cancellationToken = default);
-
-    Task<bool> TryAcquireAdvisoryTransactionLockAsync(
-        string lockKey,
-        CancellationToken cancellationToken = default);
 }

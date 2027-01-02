@@ -11,12 +11,6 @@ public interface IRunnerCommandDispatcher
 
     void UnregisterConnection(Guid runId, string connectionId);
 
-    void MarkCancelRequested(Guid runId);
-
-    bool IsCancelRequested(Guid runId);
-
-    bool HasSentStartTask(Guid runId);
-
     void AcknowledgeCommand(Guid runId, Guid commandId);
 
     /// <summary>
@@ -110,41 +104,6 @@ public sealed class RunnerConnectionRegistry(
         }
     }
 
-    public void MarkCancelRequested(Guid runId)
-    {
-        var state = _runs.GetOrAdd(runId, _ => new RunConnectionState());
-        lock (state.Sync)
-        {
-            state.CancelRequested = true;
-        }
-    }
-
-    public bool IsCancelRequested(Guid runId)
-    {
-        if (!_runs.TryGetValue(runId, out var state))
-        {
-            return false;
-        }
-
-        lock (state.Sync)
-        {
-            return state.CancelRequested;
-        }
-    }
-
-    public bool HasSentStartTask(Guid runId)
-    {
-        if (!_runs.TryGetValue(runId, out var state))
-        {
-            return false;
-        }
-
-        lock (state.Sync)
-        {
-            return state.StartTaskIssued;
-        }
-    }
-
     public void AcknowledgeCommand(Guid runId, Guid commandId)
     {
         if (!_runs.TryGetValue(runId, out var state))
@@ -207,15 +166,6 @@ public sealed class RunnerConnectionRegistry(
                 if (!state.PendingCommands.Any(c => c.CommandId == command.CommandId))
                 {
                     state.PendingCommands.Add(command);
-                }
-
-                if (command is StartTaskCommand)
-                {
-                    state.StartTaskIssued = true;
-                }
-                else if (command is CancelTaskCommand)
-                {
-                    state.CancelRequested = true;
                 }
 
                 connectionId = state.ConnectionId;
@@ -343,8 +293,6 @@ public sealed class RunnerConnectionRegistry(
         public SemaphoreSlim SendLock { get; } = new(1, 1);
         public string? ConnectionId { get; set; }
         public Action? AbortCallback { get; set; }
-        public bool CancelRequested { get; set; }
-        public bool StartTaskIssued { get; set; }
         public bool Closed { get; set; }
         public DateTimeOffset? ClosedAt { get; set; }
         public List<IControlPlaneCommand> PendingCommands { get; } = [];

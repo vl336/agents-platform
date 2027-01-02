@@ -371,8 +371,28 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
         {
             await runner.ConnectAndReportReadyAsync(cts.Token);
             var start = Assert.IsType<StartTaskCommand>(await runner.Commands.ReadAsync(cts.Token));
+            Assert.Equal(run.TaskRunId, start.CommandId);
             Assert.Contains("Initial instruction", start.Prompt);
             Assert.Contains("Extra detail", start.Prompt);
+
+            // Replaying a duplicate PodReadyEvent while still in Starting re-issues StartTaskCommand
+            // with deterministic CommandId = run.Id, which PodRunner safely deduplicates.
+            var runnerClaims = new RunnerTokenClaims(run.TaskRunId, taskId, run.SandboxId);
+            Guid readyEventId;
+            await using (var readyDb = await host.DbFactory.CreateDbContextAsync(cts.Token))
+            {
+                readyEventId = await readyDb.TaskMessages
+                    .Where(m => m.RunId == run.TaskRunId && m.Sequence == 1)
+                    .Select(m => m.EventId!.Value)
+                    .SingleAsync(cts.Token);
+            }
+
+            var dupReadyAck = await host.EventProcessor.ProcessEventAsync(
+                runnerClaims,
+                new PodReadyEvent(readyEventId, run.TaskRunId, 1, DateTimeOffset.UtcNow, run.SandboxId, "1.0", ProtocolConstants.ProtocolVersion),
+                cts.Token);
+            Assert.True(dupReadyAck.Accepted);
+            Assert.True(dupReadyAck.Duplicate);
 
             await runner.SendStatusChangedAsync(RunStatus.VerifyingProxy, "ok", cts.Token);
             await runner.SendStatusChangedAsync(RunStatus.PreparingWorkspace, "ok", cts.Token);
@@ -405,13 +425,32 @@ public sealed class RunnerHubAndMessagingIntegrationTests(PostgresContainerFixtu
             var authCmd = Assert.IsType<AuthCodeCommand>(await runner.Commands.ReadAsync(cts.Token));
             Assert.Equal(secretCode, authCmd.Code);
 
-            // Cancel active run -> CancelTaskCommand delivered + Heartbeat reports CancelRequested.
+            // Heartbeat reports CancelRequested=false before cancellation.
+            var heartbeatBeforeCancel = await host.EventProcessor.ProcessHeartbeatAsync(
+                runnerClaims,
+                new HeartbeatMessage(run.TaskRunId, RunStatus.WaitingForAuth, 5, DateTimeOffset.UtcNow),
+                cts.Token);
+            Assert.False(heartbeatBeforeCancel.CancelRequested);
+
+            // Cancel active run -> CancelTaskCommand delivered + Heartbeat reports CancelRequested from DB status.
             Assert.True(await host.Messaging.CancelTaskAsync(taskId, "Stop test", cts.Token));
             var cancelCmd = Assert.IsType<CancelTaskCommand>(await runner.Commands.ReadAsync(cts.Token));
             Assert.Equal("Stop test", cancelCmd.Reason);
 
+            var heartbeatWhileCancelling = await host.EventProcessor.ProcessHeartbeatAsync(
+                runnerClaims,
+                new HeartbeatMessage(run.TaskRunId, RunStatus.WaitingForAuth, 5, DateTimeOffset.UtcNow),
+                cts.Token);
+            Assert.True(heartbeatWhileCancelling.CancelRequested);
+
             await runner.SendStatusChangedAsync(RunStatus.Cancelling, "Stopping", cts.Token);
             await runner.SendCompletedAsync(RunOutcome.Cancelled, summary: "Stopped", cancellationToken: cts.Token);
+
+            var heartbeatAfterCancelled = await host.EventProcessor.ProcessHeartbeatAsync(
+                runnerClaims,
+                new HeartbeatMessage(run.TaskRunId, RunStatus.Cancelled, 7, DateTimeOffset.UtcNow),
+                cts.Token);
+            Assert.True(heartbeatAfterCancelled.CancelRequested);
         }
 
         // Verify AuthCode was NEVER persisted in TaskMessages.
