@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging;
 using Shared.Protocol;
 
@@ -35,113 +37,85 @@ public interface IRunnerCommandDispatcher
 }
 
 /// <summary>
-/// Tracks the single active SignalR connection per <c>RunId</c>, serializes outbound command
-/// delivery/replay to preserve FIFO order, and tracks closed/terminal runs to prevent lost messages.
+/// Coordinates active SignalR runner connections, per-run pending command buffers,
+/// FIFO delivery/replay, and closed-run tombstones to prevent lost messages.
 /// </summary>
-public sealed class RunnerConnectionRegistry(
-    IHubContext<RunnerHub, IRunnerClient> hubContext,
-    ILogger<RunnerConnectionRegistry> logger,
-    TimeProvider? timeProvider = null) : IRunnerCommandDispatcher
+public sealed class RunnerConnectionRegistry : IRunnerCommandDispatcher, IDisposable
 {
-    private readonly ConcurrentDictionary<Guid, RunConnectionState> _runs = new();
-    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    internal static readonly TimeSpan ClosedRunTtl = TimeSpan.FromMinutes(10);
+
+    private readonly RunnerConnectionStore _connections = new();
+    private readonly RunnerCommandSender _sender;
+    private readonly ConcurrentDictionary<Guid, RunCommandQueue> _queues = new();
+    private readonly MemoryCache _closedRuns;
+    private readonly ILogger<RunnerConnectionRegistry> _logger;
+
+    public RunnerConnectionRegistry(
+        IHubContext<RunnerHub, IRunnerClient> hubContext,
+        ILogger<RunnerConnectionRegistry> logger,
+        TimeProvider? timeProvider = null)
+    {
+        ArgumentNullException.ThrowIfNull(hubContext);
+        ArgumentNullException.ThrowIfNull(logger);
+
+        _logger = logger;
+        _sender = new RunnerCommandSender(hubContext, logger);
+        _closedRuns = new MemoryCache(new MemoryCacheOptions
+        {
+            Clock = new TimeProviderSystemClock(timeProvider ?? TimeProvider.System)
+        });
+    }
 
     public string? RegisterConnection(Guid runId, string connectionId, Action abortCallback)
     {
-        EvictOldClosedRunsIfNeeded();
-
-        var state = _runs.GetOrAdd(runId, _ => new RunConnectionState());
-        Action? previousAbort = null;
-        string? previousConnectionId = null;
-
-        lock (state.Sync)
+        var superseded = _connections.Register(runId, connectionId, abortCallback);
+        if (superseded is null)
         {
-            if (!string.IsNullOrEmpty(state.ConnectionId) &&
-                !string.Equals(state.ConnectionId, connectionId, StringComparison.Ordinal))
-            {
-                previousConnectionId = state.ConnectionId;
-                previousAbort = state.AbortCallback;
-            }
-
-            state.ConnectionId = connectionId;
-            state.AbortCallback = abortCallback;
+            return null;
         }
 
-        if (previousAbort is not null)
+        _logger.LogWarning(
+            "Replacing active SignalR connection {OldConnectionId} with {NewConnectionId} for run {RunId}",
+            superseded.ConnectionId,
+            connectionId,
+            runId);
+
+        try
         {
-            logger.LogWarning(
-                "Replacing active SignalR connection {OldConnectionId} with {NewConnectionId} for run {RunId}",
-                previousConnectionId,
-                connectionId,
-                runId);
-            try
-            {
-                previousAbort();
-            }
-            catch (Exception ex)
-            {
-                logger.LogDebug(ex, "Failed to abort superseded connection {OldConnectionId}", previousConnectionId);
-            }
+            superseded.Abort();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Failed to abort superseded connection {OldConnectionId}", superseded.ConnectionId);
         }
 
-        return previousConnectionId;
+        return superseded.ConnectionId;
     }
 
-    public void UnregisterConnection(Guid runId, string connectionId)
-    {
-        if (!_runs.TryGetValue(runId, out var state))
-        {
-            return;
-        }
-
-        lock (state.Sync)
-        {
-            if (string.Equals(state.ConnectionId, connectionId, StringComparison.Ordinal))
-            {
-                state.ConnectionId = null;
-                state.AbortCallback = null;
-            }
-        }
-    }
+    public void UnregisterConnection(Guid runId, string connectionId) =>
+        _connections.Unregister(runId, connectionId);
 
     public void AcknowledgeCommand(Guid runId, Guid commandId)
     {
-        if (!_runs.TryGetValue(runId, out var state))
+        if (_queues.TryGetValue(runId, out var queue))
         {
-            return;
-        }
-
-        lock (state.Sync)
-        {
-            state.PendingCommands.RemoveAll(c => c.CommandId == commandId);
+            queue.Acknowledge(commandId);
         }
     }
 
     public void CloseRun(Guid runId, bool abortActiveConnection = false)
     {
-        var state = _runs.GetOrAdd(runId, _ => new RunConnectionState());
-        Action? abort = null;
+        _closedRuns.Set(runId, true, ClosedRunTtl);
 
-        lock (state.Sync)
+        if (_queues.TryRemove(runId, out var queue))
         {
-            state.Closed = true;
-            state.ClosedAt = _timeProvider.GetUtcNow();
-            state.PendingCommands.Clear();
-
-            if (abortActiveConnection)
-            {
-                abort = state.AbortCallback;
-                state.ConnectionId = null;
-                state.AbortCallback = null;
-            }
+            queue.Clear();
         }
 
-        if (abort is not null)
+        if (abortActiveConnection && _connections.Remove(runId) is { } active)
         {
-            try { abort(); } catch { }
+            try { active.Abort(); } catch { }
         }
-
-        EvictOldClosedRunsIfNeeded();
     }
 
     public async Task<bool> EnqueueAndSendAsync(
@@ -151,64 +125,50 @@ public sealed class RunnerConnectionRegistry(
     {
         ArgumentNullException.ThrowIfNull(command);
 
-        var state = _runs.GetOrAdd(runId, _ => new RunConnectionState());
-        await state.SendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        if (IsRunClosed(runId))
         {
-            string? connectionId;
-            lock (state.Sync)
+            return false;
+        }
+
+        var queue = _queues.GetOrAdd(runId, _ => new RunCommandQueue());
+        return await queue.ExecuteSerializedAsync(async () =>
+        {
+            if (IsRunClosed(runId))
             {
-                if (state.Closed)
-                {
-                    return false;
-                }
-
-                if (!state.PendingCommands.Any(c => c.CommandId == command.CommandId))
-                {
-                    state.PendingCommands.Add(command);
-                }
-
-                connectionId = state.ConnectionId;
+                _queues.TryRemove(KeyValuePair.Create(runId, queue));
+                return false;
             }
 
+            queue.Enqueue(command);
+
+            var connectionId = _connections.GetConnectionId(runId);
             if (!string.IsNullOrEmpty(connectionId))
             {
-                await TrySendToConnectionAsync(connectionId, command).ConfigureAwait(false);
+                await _sender.TrySendAsync(connectionId, command).ConfigureAwait(false);
             }
 
             return true;
-        }
-        finally
-        {
-            state.SendLock.Release();
-        }
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task ReplayPendingCommandsAsync(
         Guid runId,
         CancellationToken cancellationToken = default)
     {
-        if (!_runs.TryGetValue(runId, out var state))
+        if (IsRunClosed(runId) || !_queues.TryGetValue(runId, out var queue))
         {
             return;
         }
 
-        await state.SendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        await queue.ExecuteSerializedAsync(async () =>
         {
-            string? connectionId;
-            IControlPlaneCommand[] snapshot;
-            lock (state.Sync)
+            if (IsRunClosed(runId))
             {
-                if (state.Closed)
-                {
-                    return;
-                }
-
-                connectionId = state.ConnectionId;
-                snapshot = [.. state.PendingCommands];
+                return;
             }
 
+            var connectionId = _connections.GetConnectionId(runId);
+            var snapshot = queue.Snapshot();
             if (string.IsNullOrEmpty(connectionId) || snapshot.Length == 0)
             {
                 return;
@@ -216,85 +176,90 @@ public sealed class RunnerConnectionRegistry(
 
             foreach (var command in snapshot)
             {
-                await TrySendToConnectionAsync(connectionId, command).ConfigureAwait(false);
+                if (IsRunClosed(runId))
+                {
+                    return;
+                }
+
+                await _sender.TrySendAsync(connectionId, command).ConfigureAwait(false);
+            }
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    public void Dispose() => _closedRuns.Dispose();
+
+    private bool IsRunClosed(Guid runId) => _closedRuns.TryGetValue(runId, out _);
+
+    private sealed class RunCommandQueue
+    {
+        private readonly Lock _sync = new();
+        private readonly SemaphoreSlim _sendGate = new(1, 1);
+        private readonly List<IControlPlaneCommand> _pending = [];
+
+        public void Enqueue(IControlPlaneCommand command)
+        {
+            lock (_sync)
+            {
+                if (!_pending.Any(c => c.CommandId == command.CommandId))
+                {
+                    _pending.Add(command);
+                }
             }
         }
-        finally
+
+        public void Acknowledge(Guid commandId)
         {
-            state.SendLock.Release();
+            lock (_sync)
+            {
+                _pending.RemoveAll(c => c.CommandId == commandId);
+            }
+        }
+
+        public IControlPlaneCommand[] Snapshot()
+        {
+            lock (_sync)
+            {
+                return [.. _pending];
+            }
+        }
+
+        public void Clear()
+        {
+            lock (_sync)
+            {
+                _pending.Clear();
+            }
+        }
+
+        public async Task ExecuteSerializedAsync(Func<Task> action, CancellationToken cancellationToken)
+        {
+            await _sendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await action().ConfigureAwait(false);
+            }
+            finally
+            {
+                _sendGate.Release();
+            }
+        }
+
+        public async Task<T> ExecuteSerializedAsync<T>(Func<Task<T>> action, CancellationToken cancellationToken)
+        {
+            await _sendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                return await action().ConfigureAwait(false);
+            }
+            finally
+            {
+                _sendGate.Release();
+            }
         }
     }
 
-    private void EvictOldClosedRunsIfNeeded()
+    private sealed class TimeProviderSystemClock(TimeProvider timeProvider) : ISystemClock
     {
-        if (_runs.Count < 256)
-        {
-            return;
-        }
-
-        var cutoff = _timeProvider.GetUtcNow().AddMinutes(-10);
-        foreach (var (runId, state) in _runs)
-        {
-            var canEvict = false;
-            lock (state.Sync)
-            {
-                canEvict = state.Closed && state.ClosedAt.HasValue && state.ClosedAt.Value < cutoff;
-            }
-
-            if (canEvict)
-            {
-                _runs.TryRemove(runId, out _);
-            }
-        }
-    }
-
-    private async Task TrySendToConnectionAsync(
-        string connectionId,
-        IControlPlaneCommand command)
-    {
-        try
-        {
-            var client = hubContext.Clients.Client(connectionId);
-            switch (command)
-            {
-                case StartTaskCommand start:
-                    await client.StartTaskAsync(start).ConfigureAwait(false);
-                    break;
-                case UserMessageCommand msg:
-                    await client.ReceiveUserMessageAsync(msg).ConfigureAwait(false);
-                    break;
-                case AuthCodeCommand auth:
-                    // Never log auth.Code.
-                    await client.ReceiveAuthCodeAsync(auth).ConfigureAwait(false);
-                    break;
-                case CancelTaskCommand cancel:
-                    await client.CancelTaskAsync(cancel).ConfigureAwait(false);
-                    break;
-                default:
-                    logger.LogWarning("Unsupported command type {CommandType}", command.GetType().Name);
-                    break;
-            }
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            // Command stays in PendingCommands and will be replayed on reconnect.
-            logger.LogWarning(
-                ex,
-                "Failed to deliver {CommandType} ({CommandId}) to connection {ConnectionId}; will replay on reconnect.",
-                command.GetType().Name,
-                command.CommandId,
-                connectionId);
-        }
-    }
-
-    private sealed class RunConnectionState
-    {
-        public object Sync { get; } = new();
-        public SemaphoreSlim SendLock { get; } = new(1, 1);
-        public string? ConnectionId { get; set; }
-        public Action? AbortCallback { get; set; }
-        public bool Closed { get; set; }
-        public DateTimeOffset? ClosedAt { get; set; }
-        public List<IControlPlaneCommand> PendingCommands { get; } = [];
+        public DateTimeOffset UtcNow => timeProvider.GetUtcNow();
     }
 }
