@@ -1,5 +1,6 @@
 using ControlPlane.RunnerChannel;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Shared.Protocol;
 
@@ -135,6 +136,76 @@ public sealed class RunnerConnectionRegistryTests
     }
 
     [Fact]
+    public async Task CloseRun_WithoutAbort_PreservesActiveConnectionButClearsQueueAndRejectsNewCommands()
+    {
+        var hubContext = new RecordingHubContext();
+        using var registry = new RunnerConnectionRegistry(hubContext, NullLogger<RunnerConnectionRegistry>.Instance);
+        var runId = Guid.NewGuid();
+        var aborted = false;
+
+        Assert.True(await registry.EnqueueAndSendAsync(runId, CreateUserMessage(runId, "pending")));
+        registry.RegisterConnection(runId, "conn-1", () => aborted = true);
+
+        registry.CloseRun(runId, abortActiveConnection: false);
+
+        Assert.False(aborted);
+        Assert.False(await registry.EnqueueAndSendAsync(runId, CreateUserMessage(runId, "after-close")));
+        await registry.ReplayPendingCommandsAsync(runId);
+        Assert.Empty(hubContext.SentCommands);
+    }
+
+    [Fact]
+    public async Task EnqueueAndSendAsync_DispatchesAllCommandTypesAndNeverLogsAuthCodeOnFailure()
+    {
+        var hubContext = new RecordingHubContext();
+        var logger = new RecordingLogger<RunnerConnectionRegistry>();
+        using var registry = new RunnerConnectionRegistry(hubContext, logger);
+        var runId = Guid.NewGuid();
+        var taskId = Guid.NewGuid();
+        const string secretCode = "SUPER-SECRET-AUTH-CODE-987654";
+
+        registry.RegisterConnection(runId, "conn-1", () => { });
+
+        var start = new StartTaskCommand(Guid.NewGuid(), runId, taskId, "https://example.com/repo.git", "main", "hi", HarnessType.Mock, DateTimeOffset.UtcNow);
+        var msg = CreateUserMessage(runId, "hello");
+        var cancel = new CancelTaskCommand(Guid.NewGuid(), runId, "stop", DateTimeOffset.UtcNow);
+        var auth = new AuthCodeCommand(Guid.NewGuid(), runId, Guid.NewGuid(), secretCode, DateTimeOffset.UtcNow);
+
+        Assert.True(await registry.EnqueueAndSendAsync(runId, start));
+        Assert.True(await registry.EnqueueAndSendAsync(runId, msg));
+        Assert.True(await registry.EnqueueAndSendAsync(runId, cancel));
+        Assert.Equal(3, hubContext.SentCommands.Count);
+
+        hubContext.ThrowOnSend = true;
+        Assert.True(await registry.EnqueueAndSendAsync(runId, auth));
+
+        Assert.NotEmpty(logger.Messages);
+        Assert.All(logger.Messages, m => Assert.DoesNotContain(secretCode, m, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ReplayPendingCommandsAsync_StopsWhenCancellationTokenIsCancelledMidReplay()
+    {
+        using var cts = new CancellationTokenSource();
+        var hubContext = new RecordingHubContext
+        {
+            OnSend = _ => cts.Cancel()
+        };
+        using var registry = new RunnerConnectionRegistry(hubContext, NullLogger<RunnerConnectionRegistry>.Instance);
+        var runId = Guid.NewGuid();
+
+        Assert.True(await registry.EnqueueAndSendAsync(runId, CreateUserMessage(runId, "first")));
+        Assert.True(await registry.EnqueueAndSendAsync(runId, CreateUserMessage(runId, "second")));
+
+        registry.RegisterConnection(runId, "conn-1", () => { });
+
+        await Assert.ThrowsAsync<OperationCanceledException>(
+            () => registry.ReplayPendingCommandsAsync(runId, cts.Token));
+
+        Assert.Single(hubContext.SentCommands);
+    }
+
+    [Fact]
     public async Task CloseRun_TombstoneExpiresAfterTtl()
     {
         var clock = new ManualTimeProvider(new DateTimeOffset(2027, 1, 2, 10, 0, 0, TimeSpan.Zero));
@@ -162,10 +233,29 @@ public sealed class RunnerConnectionRegistryTests
         public void Advance(TimeSpan delta) => _utcNow = _utcNow.Add(delta);
     }
 
+    private sealed class RecordingLogger<T> : ILogger<T>
+    {
+        public List<string> Messages { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            Messages.Add(formatter(state, exception));
+        }
+    }
+
     private sealed class RecordingHubContext : IHubContext<RunnerHub, IRunnerClient>
     {
         public List<(string ConnectionId, IControlPlaneCommand Command)> SentCommands { get; } = [];
         public bool ThrowOnSend { get; set; }
+        public Action<IControlPlaneCommand>? OnSend { get; set; }
 
         public IHubClients<IRunnerClient> Clients => new RecordingHubClients(this);
         public IGroupManager Groups => throw new NotImplementedException();
@@ -198,6 +288,7 @@ public sealed class RunnerConnectionRegistryTests
                 }
 
                 owner.SentCommands.Add((connectionId, command));
+                owner.OnSend?.Invoke(command);
                 return Task.CompletedTask;
             }
         }

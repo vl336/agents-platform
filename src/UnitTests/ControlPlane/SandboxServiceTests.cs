@@ -129,7 +129,7 @@ public class SandboxServiceTests
         var events = new List<string>();
         var uow = new RecordingUnitOfWork(events);
         var orchestrator = new RecordingOrchestrator(events);
-        var connectionRegistry = new RunnerConnectionRegistry(
+        using var connectionRegistry = new RunnerConnectionRegistry(
             new NullHubContext(),
             NullLogger<RunnerConnectionRegistry>.Instance);
         var service = CreateService(uow, orchestrator, new FakeRunnerTokenService(), connectionRegistry);

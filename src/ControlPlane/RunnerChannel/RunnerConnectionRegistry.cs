@@ -109,7 +109,7 @@ public sealed class RunnerConnectionRegistry : IRunnerCommandDispatcher, IDispos
 
         if (_queues.TryRemove(runId, out var queue))
         {
-            queue.Clear();
+            queue.CloseAndClear();
         }
 
         if (abortActiveConnection && _connections.Remove(runId) is { } active)
@@ -131,24 +131,34 @@ public sealed class RunnerConnectionRegistry : IRunnerCommandDispatcher, IDispos
         }
 
         var queue = _queues.GetOrAdd(runId, _ => new RunCommandQueue());
-        return await queue.ExecuteSerializedAsync(async () =>
+        try
+        {
+            return await queue.ExecuteSerializedAsync(async () =>
+            {
+                if (IsRunClosed(runId) || !queue.TryEnqueue(command))
+                {
+                    _queues.TryRemove(KeyValuePair.Create(runId, queue));
+                    return false;
+                }
+
+                var connectionId = _connections.GetConnectionId(runId);
+                if (!string.IsNullOrEmpty(connectionId))
+                {
+                    await _sender.TrySendAsync(connectionId, command).ConfigureAwait(false);
+                }
+
+                return true;
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
         {
             if (IsRunClosed(runId))
             {
                 _queues.TryRemove(KeyValuePair.Create(runId, queue));
-                return false;
             }
 
-            queue.Enqueue(command);
-
-            var connectionId = _connections.GetConnectionId(runId);
-            if (!string.IsNullOrEmpty(connectionId))
-            {
-                await _sender.TrySendAsync(connectionId, command).ConfigureAwait(false);
-            }
-
-            return true;
-        }, cancellationToken).ConfigureAwait(false);
+            throw;
+        }
     }
 
     public async Task ReplayPendingCommandsAsync(
@@ -176,6 +186,7 @@ public sealed class RunnerConnectionRegistry : IRunnerCommandDispatcher, IDispos
 
             foreach (var command in snapshot)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (IsRunClosed(runId))
                 {
                     return;
@@ -189,74 +200,6 @@ public sealed class RunnerConnectionRegistry : IRunnerCommandDispatcher, IDispos
     public void Dispose() => _closedRuns.Dispose();
 
     private bool IsRunClosed(Guid runId) => _closedRuns.TryGetValue(runId, out _);
-
-    private sealed class RunCommandQueue
-    {
-        private readonly Lock _sync = new();
-        private readonly SemaphoreSlim _sendGate = new(1, 1);
-        private readonly List<IControlPlaneCommand> _pending = [];
-
-        public void Enqueue(IControlPlaneCommand command)
-        {
-            lock (_sync)
-            {
-                if (!_pending.Any(c => c.CommandId == command.CommandId))
-                {
-                    _pending.Add(command);
-                }
-            }
-        }
-
-        public void Acknowledge(Guid commandId)
-        {
-            lock (_sync)
-            {
-                _pending.RemoveAll(c => c.CommandId == commandId);
-            }
-        }
-
-        public IControlPlaneCommand[] Snapshot()
-        {
-            lock (_sync)
-            {
-                return [.. _pending];
-            }
-        }
-
-        public void Clear()
-        {
-            lock (_sync)
-            {
-                _pending.Clear();
-            }
-        }
-
-        public async Task ExecuteSerializedAsync(Func<Task> action, CancellationToken cancellationToken)
-        {
-            await _sendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                await action().ConfigureAwait(false);
-            }
-            finally
-            {
-                _sendGate.Release();
-            }
-        }
-
-        public async Task<T> ExecuteSerializedAsync<T>(Func<Task<T>> action, CancellationToken cancellationToken)
-        {
-            await _sendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                return await action().ConfigureAwait(false);
-            }
-            finally
-            {
-                _sendGate.Release();
-            }
-        }
-    }
 
     private sealed class TimeProviderSystemClock(TimeProvider timeProvider) : ISystemClock
     {
