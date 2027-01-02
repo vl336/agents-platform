@@ -17,7 +17,7 @@ public sealed record AgyHarnessOptions
 /// <summary>
 /// Production <see cref="IAgentHarness"/> implementation for the official Antigravity CLI (<c>agy</c>).
 /// Authenticates via <see cref="IAgyAuthAdapter"/>, executes <c>agy --output-format stream-json --input-format stream-json</c>
-/// inside the prepared git workspace, streams progress and assistant messages to ControlPlane,
+/// inside the workspace directory, streams progress and assistant messages to ControlPlane,
 /// forwards live user follow-up messages into stdin, handles graceful cancellation, and classifies
 /// <c>401/403</c> (<see cref="ProtocolErrorCodes.NeedsReauth"/>) and <c>429</c> (<see cref="ProtocolErrorCodes.QuotaExceeded"/>).
 /// </summary>

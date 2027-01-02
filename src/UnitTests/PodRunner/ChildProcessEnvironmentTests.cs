@@ -13,6 +13,7 @@ public sealed class ChildProcessEnvironmentTests
         {
             ["PATH"] = "/usr/bin",
             ["HOME"] = "/home/agent",
+            [ProtocolConstants.GitHubTokenEnvironmentVariable] = "ghp_test_token",
             [ProtocolConstants.TokenEnvironmentVariable] = "super-secret-runner-token",
             ["POSTGRES_PASSWORD"] = "db-secret",
             ["CONTROL_PLANE_URL"] = "http://control-plane.platform-control.svc:8080"
@@ -27,6 +28,7 @@ public sealed class ChildProcessEnvironmentTests
 
         Assert.Equal("/usr/bin", result["PATH"]);
         Assert.Equal("/home/agent", result["HOME"]);
+        Assert.Equal("ghp_test_token", result[ProtocolConstants.GitHubTokenEnvironmentVariable]);
         Assert.Equal("http://sing-box.proxy-system.svc:10801", result["HTTP_PROXY"]);
         Assert.False(result.ContainsKey(ProtocolConstants.TokenEnvironmentVariable));
         Assert.False(result.ContainsKey("POSTGRES_PASSWORD"));
@@ -83,12 +85,15 @@ public sealed class ChildProcessEnvironmentTests
     public async Task CreateStartInfo_RealChildProcess_DoesNotSeeRunnerAuthTokenInEnvironment()
     {
         var sentinelSecret = "test-secret-token-" + Guid.NewGuid().ToString("N");
+        var sentinelGhToken = "ghp_test_child_" + Guid.NewGuid().ToString("N");
         var previousToken = Environment.GetEnvironmentVariable(ProtocolConstants.TokenEnvironmentVariable);
+        var previousGhToken = Environment.GetEnvironmentVariable(ProtocolConstants.GitHubTokenEnvironmentVariable);
         var previousUnrelated = Environment.GetEnvironmentVariable("PODRUNNER_UNRELATED_SECRET");
 
         try
         {
             Environment.SetEnvironmentVariable(ProtocolConstants.TokenEnvironmentVariable, sentinelSecret);
+            Environment.SetEnvironmentVariable(ProtocolConstants.GitHubTokenEnvironmentVariable, sentinelGhToken);
             Environment.SetEnvironmentVariable("PODRUNNER_UNRELATED_SECRET", "must-not-leak");
 
             var startInfo = OperatingSystem.IsWindows()
@@ -108,6 +113,7 @@ public sealed class ChildProcessEnvironmentTests
 
             Assert.Equal(0, process.ExitCode);
             Assert.Contains("ALLOWED_CUSTOM_VAR=visible-value", stdout, StringComparison.Ordinal);
+            Assert.Contains($"{ProtocolConstants.GitHubTokenEnvironmentVariable}={sentinelGhToken}", stdout, StringComparison.Ordinal);
             Assert.DoesNotContain(ProtocolConstants.TokenEnvironmentVariable, stdout, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain(sentinelSecret, stdout, StringComparison.Ordinal);
             Assert.DoesNotContain("PODRUNNER_UNRELATED_SECRET", stdout, StringComparison.OrdinalIgnoreCase);
@@ -116,6 +122,7 @@ public sealed class ChildProcessEnvironmentTests
         finally
         {
             Environment.SetEnvironmentVariable(ProtocolConstants.TokenEnvironmentVariable, previousToken);
+            Environment.SetEnvironmentVariable(ProtocolConstants.GitHubTokenEnvironmentVariable, previousGhToken);
             Environment.SetEnvironmentVariable("PODRUNNER_UNRELATED_SECRET", previousUnrelated);
         }
     }
