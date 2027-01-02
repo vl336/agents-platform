@@ -10,14 +10,13 @@ namespace PodRunner.Services;
 
 /// <summary>
 /// Coordinates the full run lifecycle inside a pod:
-/// Egress Guard -> Git workspace preparation -> Harness execution (with live chat, interactive auth, and cancellation).
+/// Egress Guard -> Workspace directory creation -> Harness execution (with live chat, interactive auth, and cancellation).
 /// </summary>
 public sealed class RunOrchestrator(
     IRunnerChannelClient channelClient,
     IEgressGuard egressGuard,
     Uri? proxyUri,
     Uri controlPlaneUrl,
-    IGitWorkspacePreparer? workspacePreparer = null,
     IHarnessFactory? harnessFactory = null,
     string? workspaceDirectory = null,
     ILoggerFactory? loggerFactory = null,
@@ -30,7 +29,6 @@ public sealed class RunOrchestrator(
         egressGuard ?? throw new ArgumentNullException(nameof(egressGuard));
     private readonly Uri _controlPlaneUrl =
         controlPlaneUrl ?? throw new ArgumentNullException(nameof(controlPlaneUrl));
-    private readonly IGitWorkspacePreparer? _workspacePreparer = workspacePreparer;
     private readonly IHarnessFactory? _harnessFactory = harnessFactory;
     private readonly string _workspaceDirectory = string.IsNullOrWhiteSpace(workspaceDirectory)
         ? GetDefaultWorkspaceDirectory()
@@ -76,48 +74,13 @@ public sealed class RunOrchestrator(
                             RunOutcome.Failed).ConfigureAwait(false);
                     }
 
-                    var skipGit = cmd.Options is not null &&
-                                  cmd.Options.TryGetValue("workspace.skipGit", out var skipRaw) &&
-                                  string.Equals(skipRaw, "true", StringComparison.OrdinalIgnoreCase);
-
                     // Always transition VerifyingProxy -> PreparingWorkspace per ADR-002 state machine.
                     await _channelClient.SendStatusChangedAsync(
                         RunStatus.PreparingWorkspace,
-                        skipGit
-                            ? "Skipping git preparation; ensuring workspace directory."
-                            : $"Preparing workspace for branch '{cmd.BranchName}'",
+                        "Ensuring workspace directory.",
                         ct).ConfigureAwait(false);
 
-                    if (!skipGit)
-                    {
-                        if (_workspacePreparer is null)
-                        {
-                            throw new InvalidOperationException("GitWorkspacePreparer must be configured unless workspace.skipGit=true.");
-                        }
-
-                        var prepResult = await _workspacePreparer.PrepareAsync(
-                            new WorkspacePrepareRequest(
-                                _workspaceDirectory,
-                                cmd.RepositoryUrl,
-                                cmd.BranchName,
-                                proxyEnv),
-                            (level, text, logCt) => _channelClient.SendLogAsync(level, RunLogSource.Git, text, logCt),
-                            ct).ConfigureAwait(false);
-
-                        if (!prepResult.Succeeded)
-                        {
-                            terminalReported = true;
-                            return await ReportFailureAsync(
-                                RunLogSource.Git,
-                                prepResult.ErrorCode ?? "WORKSPACE_PREPARE_FAILED",
-                                prepResult.ErrorMessage ?? "Failed to prepare git workspace.",
-                                RunOutcome.Failed).ConfigureAwait(false);
-                        }
-                    }
-                    else
-                    {
-                        Directory.CreateDirectory(_workspaceDirectory);
-                    }
+                    Directory.CreateDirectory(_workspaceDirectory);
 
                     await _channelClient.SendStatusChangedAsync(
                         RunStatus.Running,

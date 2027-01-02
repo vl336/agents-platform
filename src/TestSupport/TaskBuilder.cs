@@ -47,12 +47,6 @@ public sealed class TaskBuilder
         return this;
     }
 
-    public TaskBuilder SkipGitWorkspace()
-    {
-        _options["workspace.skipGit"] = "true";
-        return this;
-    }
-
     public object BuildApiPayload() => new
     {
         title = _title,

@@ -213,4 +213,4 @@ kubectl --context agents-platform delete pod net-test dns-test -n agent-sandboxe
 - Если значение задано, токен передаётся как `GH_TOKEN` во все песочницы независимо от `RepositoryUrl` — используйте токен с минимально необходимыми правами.
 - Если значение не задано или пустое, `GH_TOKEN` в песочницу не пробрасывается.
 
-Токен не записывается в `.git/config` на PVC — `PodRunner` подключает эфемерный `!gh auth git-credential` для `github.com` и маскирует значение в логах.
+Токен не записывается в `.git/config` на PVC — `PodRunner` пробрасывает `GH_TOKEN` в окружение harness (`agy`), чтобы агент сам клонировал репозиторий и работал с GitHub через `gh`.

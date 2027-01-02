@@ -190,8 +190,7 @@ public sealed class AgyHarnessExecutionIntegrationTests(PostgresContainerFixture
                 HarnessType: HarnessType.Agy,
                 Options: new Dictionary<string, string>
                 {
-                    ["egressGuard.allowSkip"] = "true",
-                    ["workspace.skipGit"] = "true"
+                    ["egressGuard.allowSkip"] = "true"
                 }),
             ct);
         resp.EnsureSuccessStatusCode();
@@ -234,7 +233,6 @@ public sealed class AgyHarnessExecutionIntegrationTests(PostgresContainerFixture
             egressGuard: new EgressGuard(new EgressGuardOptions(), NullLogger<EgressGuard>.Instance),
             proxyUri: null,
             controlPlaneUrl: controlPlaneUri,
-            workspacePreparer: null,
             harnessFactory: new HarnessRegistry([wrappedHarness]),
             workspaceDirectory: workspaceDir,
             loggerFactory: NullLoggerFactory.Instance);
