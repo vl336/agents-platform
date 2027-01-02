@@ -94,7 +94,8 @@ public sealed class RunOrchestratorTests : IDisposable
         var orchestrator = CreateOrchestrator(client, workspacePreparer: preparer, harness: harness);
 
         var command = CreateStartCommand(options: new Dictionary<string, string> { ["workspace.skipGit"] = "true" });
-        var outcome = await orchestrator.ExecuteRunAsync(command);
+        using var testCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var outcome = await orchestrator.ExecuteRunAsync(command, testCts.Token);
 
         Assert.Equal(RunOutcome.Completed, outcome);
         Assert.True(Directory.Exists(_tempWorkspace));
@@ -168,7 +169,8 @@ public sealed class RunOrchestratorTests : IDisposable
         var orchestrator = CreateOrchestrator(client, harness: harness);
 
         var command = CreateStartCommand(options: new Dictionary<string, string> { ["workspace.skipGit"] = "true" });
-        var outcome = await orchestrator.ExecuteRunAsync(command);
+        using var testCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var outcome = await orchestrator.ExecuteRunAsync(command, testCts.Token);
 
         Assert.Equal(RunOutcome.Cancelled, outcome);
         Assert.Equal(
@@ -195,7 +197,8 @@ public sealed class RunOrchestratorTests : IDisposable
         });
         var orchestrator = CreateOrchestrator(client, harness: harness);
 
-        var outcome = await orchestrator.ExecuteRunAsync(command);
+        using var testCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var outcome = await orchestrator.ExecuteRunAsync(command, testCts.Token);
 
         Assert.Equal(RunOutcome.Cancelled, outcome);
         Assert.Contains(RunStatus.Cancelling, client.StatusTransitions);
@@ -212,7 +215,8 @@ public sealed class RunOrchestratorTests : IDisposable
         var orchestrator = CreateOrchestrator(client, harness: harness);
 
         var command = CreateStartCommand(options: new Dictionary<string, string> { ["workspace.skipGit"] = "true" });
-        var outcome = await orchestrator.ExecuteRunAsync(command);
+        using var testCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var outcome = await orchestrator.ExecuteRunAsync(command, testCts.Token);
 
         Assert.Equal(RunOutcome.TimedOut, outcome);
         var completion = Assert.Single(client.Completions);
@@ -228,7 +232,8 @@ public sealed class RunOrchestratorTests : IDisposable
         var orchestrator = CreateOrchestrator(client, harness: harness);
 
         var command = CreateStartCommand(options: new Dictionary<string, string> { ["workspace.skipGit"] = "true" });
-        var outcome = await orchestrator.ExecuteRunAsync(command);
+        using var testCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var outcome = await orchestrator.ExecuteRunAsync(command, testCts.Token);
 
         Assert.Equal(RunOutcome.Failed, outcome);
         var completion = Assert.Single(client.Completions);
@@ -249,7 +254,8 @@ public sealed class RunOrchestratorTests : IDisposable
         var orchestrator = CreateOrchestrator(client, harness: harness);
 
         var command = CreateStartCommand(options: new Dictionary<string, string> { ["workspace.skipGit"] = "true" });
-        var outcome = await orchestrator.ExecuteRunAsync(command);
+        using var testCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var outcome = await orchestrator.ExecuteRunAsync(command, testCts.Token);
 
         Assert.Equal(RunOutcome.Failed, outcome);
         Assert.Empty(client.Completions);
@@ -277,6 +283,68 @@ public sealed class RunOrchestratorTests : IDisposable
         Assert.Empty(client.Completions);
     }
 
+    [Fact]
+    public async Task ExecuteRunAsync_WhenProxyCheckCompletionThrows_DoesNotSendDuplicateCompletion()
+    {
+        var client = new StubChannelClient
+        {
+            ThrowOnComplete = new OperationCanceledException("report timed out")
+        };
+        var guard = new StubEgressGuard(GuardFail("IP_MISMATCH", "Exit IP mismatch"));
+        var orchestrator = CreateOrchestrator(client, egressGuard: guard);
+
+        var outcome = await orchestrator.ExecuteRunAsync(CreateStartCommand());
+
+        Assert.Equal(RunOutcome.Failed, outcome);
+        Assert.Equal(1, client.CompleteAttempts);
+    }
+
+    [Fact]
+    public async Task ExecuteRunAsync_WhenChannelCancellationRequestedDuringVerifyProxy_ReportsCancelledOnce()
+    {
+        using var cancelCts = new CancellationTokenSource();
+        var client = new StubChannelClient
+        {
+            CancellationRequestedToken = cancelCts.Token,
+            CancellationReason = "cancelled during proxy check"
+        };
+        var guard = new StubEgressGuard((_, ct) =>
+        {
+            cancelCts.Cancel();
+            ct.ThrowIfCancellationRequested();
+            return Task.FromResult(GuardOk());
+        });
+        var orchestrator = CreateOrchestrator(client, egressGuard: guard);
+
+        var outcome = await orchestrator.ExecuteRunAsync(CreateStartCommand());
+
+        Assert.Equal(RunOutcome.Cancelled, outcome);
+        Assert.Contains(RunStatus.Cancelling, client.StatusTransitions);
+        var completion = Assert.Single(client.Completions);
+        Assert.Equal(RunOutcome.Cancelled, completion.Outcome);
+        Assert.Equal("cancelled during proxy check", completion.Summary);
+    }
+
+    [Fact]
+    public async Task ExecuteRunAsync_WhenCallerTokenCancelled_PropagatesOperationCanceledWithoutReportingFailure()
+    {
+        using var callerCts = new CancellationTokenSource();
+        var client = new StubChannelClient();
+        var harness = new StubHarness(async (_, ct) =>
+        {
+            callerCts.Cancel();
+            await Task.Delay(Timeout.Infinite, ct);
+            return CompletedResult("unreachable");
+        });
+        var orchestrator = CreateOrchestrator(client, harness: harness);
+
+        var command = CreateStartCommand(options: new Dictionary<string, string> { ["workspace.skipGit"] = "true" });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => orchestrator.ExecuteRunAsync(command, callerCts.Token));
+
+        Assert.Empty(client.Completions);
+    }
+
     private sealed record LogEntry(RunLogLevel Level, RunLogSource Source, string Text);
     private sealed record CompletionEntry(RunOutcome Outcome, string? Summary, string? ErrorCode, string? ErrorMessage);
 
@@ -287,10 +355,12 @@ public sealed class RunOrchestratorTests : IDisposable
         public List<RunStatus> StatusTransitions { get; } = [];
         public List<LogEntry> Logs { get; } = [];
         public List<CompletionEntry> Completions { get; } = [];
+        public int CompleteAttempts { get; private set; }
+        public Exception? ThrowOnComplete { get; init; }
 
         public ChannelReader<IControlPlaneCommand> Commands => _commands.Reader;
-        public CancellationToken CancellationRequestedToken => CancellationToken.None;
-        public string? CancellationReason => null;
+        public CancellationToken CancellationRequestedToken { get; init; } = CancellationToken.None;
+        public string? CancellationReason { get; init; }
         public RunStatus CurrentStatus { get; set; } = RunStatus.Starting;
         public bool IsConnected => true;
 
@@ -321,6 +391,12 @@ public sealed class RunOrchestratorTests : IDisposable
             DateTimeOffset? retryAfter = null,
             CancellationToken cancellationToken = default)
         {
+            CompleteAttempts++;
+            if (ThrowOnComplete is not null)
+            {
+                throw ThrowOnComplete;
+            }
+
             CurrentStatus = outcome.ToRunStatus();
             Completions.Add(new CompletionEntry(outcome, summary, errorCode, errorMessage));
             return Task.CompletedTask;
@@ -330,14 +406,19 @@ public sealed class RunOrchestratorTests : IDisposable
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class StubEgressGuard(EgressGuardResult result) : IEgressGuard
+    private sealed class StubEgressGuard(Func<StartTaskCommand, CancellationToken, Task<EgressGuardResult>> verify) : IEgressGuard
     {
+        public StubEgressGuard(EgressGuardResult result)
+            : this((_, _) => Task.FromResult(result))
+        {
+        }
+
         public Task<EgressGuardResult> VerifyAsync(
             Uri? proxyUri,
             Uri controlPlaneUrl,
             StartTaskCommand command,
             CancellationToken cancellationToken = default) =>
-            Task.FromResult(result);
+            verify(command, cancellationToken);
     }
 
     private sealed class StubWorkspacePreparer(WorkspacePrepareResult result) : IGitWorkspacePreparer

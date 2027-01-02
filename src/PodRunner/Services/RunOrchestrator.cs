@@ -88,7 +88,7 @@ public sealed class RunOrchestrator(
                 proxyEnv,
                 reason =>
                 {
-                    state.CancelReason ??= reason;
+                    state.TrySetCancelReason(reason);
                     runCts.Cancel();
                 },
                 runCts.Token).ConfigureAwait(false);
@@ -434,7 +434,12 @@ public sealed class RunOrchestrator(
 
     private sealed class RunCompletionState
     {
+        private string? _cancelReason;
+
         public bool TerminalReported { get; set; }
-        public string? CancelReason { get; set; }
+        public string? CancelReason => Volatile.Read(ref _cancelReason);
+
+        public void TrySetCancelReason(string reason) =>
+            Interlocked.CompareExchange(ref _cancelReason, reason, null);
     }
 }
