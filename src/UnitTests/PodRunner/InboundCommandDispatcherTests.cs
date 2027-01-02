@@ -162,6 +162,25 @@ public sealed class InboundCommandDispatcherTests
     }
 
     [Fact]
+    public async Task DispatchAsync_AfterDispose_DoesNotEnqueueOrSendAck()
+    {
+        var acks = new List<CommandAck>();
+        var dispatcher = new InboundCommandDispatcher(RunId, NullLogger.Instance, ack =>
+        {
+            acks.Add(ack);
+            return Task.CompletedTask;
+        });
+
+        dispatcher.Dispose();
+
+        var cmd = new UserMessageCommand(Guid.NewGuid(), RunId, Guid.NewGuid(), "after-dispose", DateTimeOffset.UtcNow);
+        await dispatcher.DispatchAsync(cmd);
+
+        Assert.Empty(acks);
+        Assert.False(dispatcher.Commands.TryRead(out _));
+    }
+
+    [Fact]
     public async Task DispatchAsync_ConcurrentDuplicates_EnqueueOnceAndAckDuplicates()
     {
         var acks = new ConcurrentBag<CommandAck>();

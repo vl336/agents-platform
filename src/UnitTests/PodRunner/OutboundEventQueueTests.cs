@@ -220,6 +220,55 @@ public sealed class OutboundEventQueueTests
     }
 
     [Fact]
+    public void TryRewindForSequenceGap_ReturnsFalseWhenBufferIsEmpty()
+    {
+        var queue = new OutboundEventQueue(RunId, maxPendingEvents: 10);
+        var gapAck = new EventAck(Guid.Empty, 1, Accepted: false, Duplicate: false, LastCommittedSequence: 0, EventRejectCode.SequenceGap);
+
+        var recoverable = queue.TryRewindForSequenceGap(gapAck, out var earliest);
+
+        Assert.False(recoverable);
+        Assert.Null(earliest);
+    }
+
+    [Fact]
+    public void ClearingOrExitingQueue_ClearsDroppedLogsAndPreventsTruncationMarkerEmission()
+    {
+        // MarkExited clears dropped logs and TryPeekNext returns null without emitting a marker
+        var exitedQueue = new OutboundEventQueue(RunId, maxPendingEvents: 1);
+        Assert.True(exitedQueue.EnqueueLog(RunLogLevel.Info, RunLogSource.Harness, "log-1"));
+        Assert.False(exitedQueue.EnqueueLog(RunLogLevel.Info, RunLogSource.Harness, "dropped-1"));
+        Assert.Equal(1, exitedQueue.DroppedLogCount);
+
+        exitedQueue.MarkExited();
+
+        Assert.Equal(0, exitedQueue.DroppedLogCount);
+        Assert.False(exitedQueue.HasUncommitted);
+        Assert.Null(exitedQueue.TryPeekNext());
+        Assert.Equal(1, exitedQueue.NextSequence);
+
+        // FailAllPending clears dropped logs
+        var failedQueue = new OutboundEventQueue(RunId, maxPendingEvents: 1);
+        Assert.True(failedQueue.EnqueueLog(RunLogLevel.Info, RunLogSource.Harness, "log-1"));
+        Assert.False(failedQueue.EnqueueLog(RunLogLevel.Info, RunLogSource.Harness, "dropped-1"));
+        failedQueue.FailAllPending(new InvalidOperationException("fatal"));
+
+        Assert.Equal(0, failedQueue.DroppedLogCount);
+        Assert.False(failedQueue.HasUncommitted);
+        Assert.Null(failedQueue.TryPeekNext());
+
+        // CompleteAllPendingWithAccepted clears dropped logs
+        var completedQueue = new OutboundEventQueue(RunId, maxPendingEvents: 1);
+        Assert.True(completedQueue.EnqueueLog(RunLogLevel.Info, RunLogSource.Harness, "log-1"));
+        Assert.False(completedQueue.EnqueueLog(RunLogLevel.Info, RunLogSource.Harness, "dropped-1"));
+        completedQueue.CompleteAllPendingWithAccepted(1);
+
+        Assert.Equal(0, completedQueue.DroppedLogCount);
+        Assert.False(completedQueue.HasUncommitted);
+        Assert.Null(completedQueue.TryPeekNext());
+    }
+
+    [Fact]
     public async Task FailSinglePendingAndResequence_RemovesRejectedEventAndResequencesRemainingContiguously()
     {
         var queue = new OutboundEventQueue(RunId, maxPendingEvents: 10);

@@ -201,6 +201,11 @@ internal sealed class OutboundEventQueue
     {
         lock (_outboundLock)
         {
+            if (_exited)
+            {
+                return null;
+            }
+
             if (_pendingEvents.Count == 0 && _droppedLogCount > 0)
             {
                 FlushDroppedLogsMarkerUnsafe();
@@ -212,6 +217,8 @@ internal sealed class OutboundEventQueue
 
     public void RemoveCommittedUpTo(long sequence, EventAck ack)
     {
+        ArgumentNullException.ThrowIfNull(ack);
+
         List<TaskCompletionSource<EventAck>>? toComplete = null;
 
         lock (_outboundLock)
@@ -244,6 +251,8 @@ internal sealed class OutboundEventQueue
 
     public bool TryRewindForSequenceGap(EventAck ack, out long? earliestBufferedSequence)
     {
+        ArgumentNullException.ThrowIfNull(ack);
+
         List<TaskCompletionSource<EventAck>>? toComplete = null;
 
         lock (_outboundLock)
@@ -301,6 +310,8 @@ internal sealed class OutboundEventQueue
 
         lock (_outboundLock)
         {
+            _droppedLogCount = 0;
+
             if (lastSequence > _lastCommittedSequence)
             {
                 _lastCommittedSequence = lastSequence;
@@ -379,6 +390,7 @@ internal sealed class OutboundEventQueue
         lock (_outboundLock)
         {
             _fatalError ??= ex;
+            _droppedLogCount = 0;
             while (_pendingEvents.First is not null)
             {
                 var item = _pendingEvents.First.Value;
@@ -410,6 +422,7 @@ internal sealed class OutboundEventQueue
         lock (_outboundLock)
         {
             _exited = true;
+            _droppedLogCount = 0;
             fatal = _fatalError;
             lastCommitted = _lastCommittedSequence;
             terminalSent = _terminalSent;

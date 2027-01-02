@@ -49,6 +49,11 @@ internal sealed class InboundCommandDispatcher : IDisposable
     {
         ArgumentNullException.ThrowIfNull(command);
 
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
         if (command.RunId != _runId)
         {
             _logger.LogWarning(
@@ -105,7 +110,11 @@ internal sealed class InboundCommandDispatcher : IDisposable
         }
 
         // Write to channel BEFORE cancelling token so readers observe the command without racing.
-        _commandsChannel.Writer.TryWrite(command);
+        if (!_commandsChannel.Writer.TryWrite(command))
+        {
+            // Channel was already completed concurrently via Dispose(); do not ack a dropped command.
+            return;
+        }
 
         if (command is CancelTaskCommand)
         {
