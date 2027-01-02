@@ -237,7 +237,7 @@ public sealed class AgyHarnessExecutionIntegrationTests(PostgresContainerFixture
             workspacePreparer: null,
             harnessFactory: new HarnessRegistry([wrappedHarness]),
             workspaceDirectory: workspaceDir,
-            loggerFactory: NullLoggerFactory.Instance);
+            logger: NullLogger<RunOrchestrator>.Instance);
 
         await client.ConnectAndReportReadyAsync(ct);
         var startCmd = Assert.IsType<StartTaskCommand>(await client.Commands.ReadAsync(ct));
