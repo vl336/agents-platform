@@ -20,7 +20,7 @@ public sealed class RunOrchestrator(
     IGitWorkspacePreparer? workspacePreparer = null,
     IHarnessFactory? harnessFactory = null,
     string? workspaceDirectory = null,
-    ILoggerFactory? loggerFactory = null,
+    ILogger<RunOrchestrator>? logger = null,
     RunnerInteractiveAuthHandler? authHandler = null,
     IHarnessEventSink? eventSink = null)
 {
@@ -35,8 +35,7 @@ public sealed class RunOrchestrator(
     private readonly string _workspaceDirectory = string.IsNullOrWhiteSpace(workspaceDirectory)
         ? GetDefaultWorkspaceDirectory()
         : workspaceDirectory;
-    private readonly ILoggerFactory _loggerFactory = loggerFactory ?? NullLoggerFactory.Instance;
-    private readonly ILogger<RunOrchestrator> _logger = (loggerFactory ?? NullLoggerFactory.Instance).CreateLogger<RunOrchestrator>();
+    private readonly ILogger<RunOrchestrator> _logger = logger ?? NullLogger<RunOrchestrator>.Instance;
     private readonly RunnerInteractiveAuthHandler? _authHandler = authHandler;
     private readonly IHarnessEventSink? _eventSink = eventSink;
 
@@ -46,8 +45,7 @@ public sealed class RunOrchestrator(
     {
         ArgumentNullException.ThrowIfNull(command);
 
-        string? cancelReason = null;
-        var terminalReported = false;
+        var state = new RunCompletionState();
 
         // Link CancellationRequestedToken up front so CancelTaskCommand aborts VerifyingProxy and PreparingWorkspace too.
         using var runCts = CancellationTokenSource.CreateLinkedTokenSource(
@@ -56,186 +54,63 @@ public sealed class RunOrchestrator(
 
         try
         {
-            return await ExecuteWithEgressGuardAsync(
-                command,
-                async (cmd, proxyEnv, ct) =>
-                {
-                    if (_harnessFactory is null)
-                    {
-                        throw new InvalidOperationException("HarnessFactory must be configured to execute a run.");
-                    }
-
-                    var harness = _harnessFactory.Resolve(cmd.HarnessType);
-                    if (harness is null)
-                    {
-                        terminalReported = true;
-                        return await ReportFailureAsync(
-                            RunLogSource.Runner,
-                            "UNSUPPORTED_HARNESS",
-                            $"Harness type '{cmd.HarnessType}' is not registered in this PodRunner.",
-                            RunOutcome.Failed).ConfigureAwait(false);
-                    }
-
-                    var skipGit = cmd.Options is not null &&
-                                  cmd.Options.TryGetValue("workspace.skipGit", out var skipRaw) &&
-                                  string.Equals(skipRaw, "true", StringComparison.OrdinalIgnoreCase);
-
-                    // Always transition VerifyingProxy -> PreparingWorkspace per ADR-002 state machine.
-                    await _channelClient.SendStatusChangedAsync(
-                        RunStatus.PreparingWorkspace,
-                        skipGit
-                            ? "Skipping git preparation; ensuring workspace directory."
-                            : $"Preparing workspace for branch '{cmd.BranchName}'",
-                        ct).ConfigureAwait(false);
-
-                    if (!skipGit)
-                    {
-                        if (_workspacePreparer is null)
-                        {
-                            throw new InvalidOperationException("GitWorkspacePreparer must be configured unless workspace.skipGit=true.");
-                        }
-
-                        var prepResult = await _workspacePreparer.PrepareAsync(
-                            new WorkspacePrepareRequest(
-                                _workspaceDirectory,
-                                cmd.RepositoryUrl,
-                                cmd.BranchName,
-                                proxyEnv),
-                            (level, text, logCt) => _channelClient.SendLogAsync(level, RunLogSource.Git, text, logCt),
-                            ct).ConfigureAwait(false);
-
-                        if (!prepResult.Succeeded)
-                        {
-                            terminalReported = true;
-                            return await ReportFailureAsync(
-                                RunLogSource.Git,
-                                prepResult.ErrorCode ?? "WORKSPACE_PREPARE_FAILED",
-                                prepResult.ErrorMessage ?? "Failed to prepare git workspace.",
-                                RunOutcome.Failed).ConfigureAwait(false);
-                        }
-                    }
-                    else
-                    {
-                        Directory.CreateDirectory(_workspaceDirectory);
-                    }
-
-                    await _channelClient.SendStatusChangedAsync(
-                        RunStatus.Running,
-                        $"Starting {cmd.HarnessType} harness.",
-                        ct).ConfigureAwait(false);
-
-                    var userMessages = Channel.CreateUnbounded<UserMessageCommand>(new UnboundedChannelOptions
-                    {
-                        SingleReader = false,
-                        SingleWriter = true
-                    });
-
-                    var authHandler = _authHandler ?? new RunnerInteractiveAuthHandler(
-                        _channelClient,
-                        _loggerFactory.CreateLogger<RunnerInteractiveAuthHandler>());
-                    var eventSink = _eventSink ?? new RunnerHarnessEventSink(_channelClient);
-
-                    using var pumpCts = new CancellationTokenSource();
-
-                    var pumpTask = PumpCommandsAsync(
-                        userMessages.Writer,
-                        authHandler,
-                        reason =>
-                        {
-                            cancelReason ??= reason;
-                            runCts.Cancel();
-                        },
-                        pumpCts.Token);
-
-                    HarnessResult result;
-                    try
-                    {
-                        var homeDirectory = Environment.GetEnvironmentVariable("HOME");
-                        if (string.IsNullOrWhiteSpace(homeDirectory))
-                        {
-                            homeDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-                        }
-
-                        var harnessContext = new HarnessExecutionContext(
-                            Command: cmd,
-                            WorkspaceDirectory: _workspaceDirectory,
-                            ProxyEnvironment: proxyEnv,
-                            UserMessages: userMessages.Reader,
-                            AuthHandler: authHandler,
-                            Events: eventSink,
-                            HomeDirectory: homeDirectory);
-
-                        result = await harness.RunAsync(harnessContext, ct).ConfigureAwait(false);
-                    }
-                    finally
-                    {
-                        await pumpCts.CancelAsync().ConfigureAwait(false);
-                        userMessages.Writer.TryComplete();
-                        try
-                        {
-                            await pumpTask.ConfigureAwait(false);
-                        }
-                        catch (OperationCanceledException)
-                        {
-                            // Expected when stopping the command pump after harness completion.
-                        }
-                    }
-
-                    terminalReported = true;
-                    using var reportCts = CreateGraceCts();
-
-                    if (result.Outcome == RunOutcome.Cancelled &&
-                        _channelClient.CurrentStatus != RunStatus.Starting &&
-                        !_channelClient.CurrentStatus.IsTerminal())
-                    {
-                        await _channelClient.SendStatusChangedAsync(
-                            RunStatus.Cancelling,
-                            result.Summary ?? "Cancelled.",
-                            reportCts.Token).ConfigureAwait(false);
-                    }
-
-                    await _channelClient.SendCompletedAsync(
-                        result.Outcome,
-                        summary: result.Summary,
-                        errorCode: result.ErrorCode,
-                        errorMessage: result.ErrorMessage,
-                        retryAfter: result.RetryAfter,
-                        cancellationToken: reportCts.Token).ConfigureAwait(false);
-
-                    return result.Outcome;
-                },
-                runCts.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (_channelClient.CancellationRequestedToken.IsCancellationRequested || cancelReason is not null)
-        {
-            var reason = cancelReason ?? _channelClient.CancellationReason ?? "Cancelled by ControlPlane.";
-            _logger.LogInformation("Run {RunId} cancelled: {Reason}", command.RunId, reason);
-
-            if (!terminalReported && !_channelClient.CurrentStatus.IsTerminal())
+            var proxyEnv = await VerifyProxyAsync(command, state, runCts.Token).ConfigureAwait(false);
+            if (proxyEnv is null)
             {
-                terminalReported = true;
-                await RunnerCancellationReporter.ReportCancelledAsync(
-                    _channelClient,
-                    reason,
-                    _logger).ConfigureAwait(false);
+                return RunOutcome.ProxyCheckFailed;
             }
 
+            var harness = ResolveHarness(command.HarnessType);
+            if (harness is null)
+            {
+                return await CompleteFailureOnceAsync(
+                    state,
+                    RunLogSource.Runner,
+                    "UNSUPPORTED_HARNESS",
+                    $"Harness type '{command.HarnessType}' is not registered in this PodRunner.",
+                    RunOutcome.Failed).ConfigureAwait(false);
+            }
+
+            var prepResult = await PrepareWorkspaceAsync(command, proxyEnv, runCts.Token).ConfigureAwait(false);
+            if (!prepResult.Succeeded)
+            {
+                return await CompleteFailureOnceAsync(
+                    state,
+                    RunLogSource.Git,
+                    prepResult.ErrorCode ?? "WORKSPACE_PREPARE_FAILED",
+                    prepResult.ErrorMessage ?? "Failed to prepare git workspace.",
+                    RunOutcome.Failed).ConfigureAwait(false);
+            }
+
+            var result = await RunHarnessWithCommandPumpAsync(
+                command,
+                harness,
+                proxyEnv,
+                reason =>
+                {
+                    state.CancelReason ??= reason;
+                    runCts.Cancel();
+                },
+                runCts.Token).ConfigureAwait(false);
+
+            return await ReportOutcomeOnceAsync(state, result).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (_channelClient.CancellationRequestedToken.IsCancellationRequested || state.CancelReason is not null)
+        {
+            var reason = state.CancelReason ?? _channelClient.CancellationReason ?? "Cancelled by ControlPlane.";
+            _logger.LogInformation("Run {RunId} cancelled: {Reason}", command.RunId, reason);
+            await CompleteCancelledOnceAsync(state, reason).ConfigureAwait(false);
             return RunOutcome.Cancelled;
         }
         catch (TimeoutException ex)
         {
             _logger.LogWarning(ex, "Run {RunId} timed out", command.RunId);
-            if (!terminalReported && !_channelClient.CurrentStatus.IsTerminal())
-            {
-                terminalReported = true;
-                return await ReportFailureAsync(
-                    RunLogSource.Harness,
-                    "RUN_TIMEOUT",
-                    ex.Message,
-                    RunOutcome.TimedOut).ConfigureAwait(false);
-            }
-
-            return RunOutcome.TimedOut;
+            return await CompleteFailureOnceAsync(
+                state,
+                RunLogSource.Harness,
+                "RUN_TIMEOUT",
+                ex.Message,
+                RunOutcome.TimedOut).ConfigureAwait(false);
         }
         catch (RunnerProtocolException)
         {
@@ -248,17 +123,12 @@ public sealed class RunOrchestrator(
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unhandled exception during run {RunId}", command.RunId);
-            if (!terminalReported && !_channelClient.CurrentStatus.IsTerminal())
-            {
-                terminalReported = true;
-                return await ReportFailureAsync(
-                    RunLogSource.Harness,
-                    "HARNESS_EXCEPTION",
-                    ex.Message,
-                    RunOutcome.Failed).ConfigureAwait(false);
-            }
-
-            return RunOutcome.Failed;
+            return await CompleteFailureOnceAsync(
+                state,
+                RunLogSource.Harness,
+                "HARNESS_EXCEPTION",
+                ex.Message,
+                RunOutcome.Failed).ConfigureAwait(false);
         }
     }
 
@@ -270,6 +140,20 @@ public sealed class RunOrchestrator(
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(runHarness);
 
+        var proxyEnv = await VerifyProxyAsync(command, new RunCompletionState(), cancellationToken).ConfigureAwait(false);
+        if (proxyEnv is null)
+        {
+            return RunOutcome.ProxyCheckFailed;
+        }
+
+        return await runHarness(command, proxyEnv, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<IReadOnlyDictionary<string, string>?> VerifyProxyAsync(
+        StartTaskCommand command,
+        RunCompletionState state,
+        CancellationToken cancellationToken)
+    {
         await _channelClient.SendStatusChangedAsync(
             RunStatus.VerifyingProxy,
             "Verifying proxy connectivity",
@@ -283,27 +167,17 @@ public sealed class RunOrchestrator(
 
         if (!guardResult.Succeeded)
         {
-            var errorMessage = guardResult.ErrorMessage ?? "Proxy verification failed.";
-            var errorCode = guardResult.ErrorCode ?? "PROXY_CHECK_FAILED";
-
-            // Use an independent grace token so a concurrent CancelTaskCommand cannot interrupt
-            // reporting ProxyCheckFailed and trigger a duplicate SendCompletedAsync(Cancelled).
-            using var reportCts = CreateGraceCts();
-
-            await _channelClient.SendLogAsync(
-                RunLogLevel.Error,
+            // Use an independent grace token (inside CompleteFailureOnceAsync) so a concurrent
+            // CancelTaskCommand cannot interrupt reporting ProxyCheckFailed and trigger a duplicate Cancelled.
+            await CompleteFailureOnceAsync(
+                state,
                 RunLogSource.EgressGuard,
-                $"Egress Guard blocked run ({errorCode}): {errorMessage}",
-                reportCts.Token).ConfigureAwait(false);
-
-            await _channelClient.SendCompletedAsync(
+                guardResult.ErrorCode ?? "PROXY_CHECK_FAILED",
+                guardResult.ErrorMessage ?? "Proxy verification failed.",
                 RunOutcome.ProxyCheckFailed,
-                summary: errorMessage,
-                errorCode: errorCode,
-                errorMessage: errorMessage,
-                cancellationToken: reportCts.Token).ConfigureAwait(false);
+                logPrefix: "Egress Guard blocked run").ConfigureAwait(false);
 
-            return RunOutcome.ProxyCheckFailed;
+            return null;
         }
 
         var okMessage = guardResult.Skipped
@@ -316,7 +190,204 @@ public sealed class RunOrchestrator(
             okMessage,
             cancellationToken).ConfigureAwait(false);
 
-        return await runHarness(command, guardResult.ProxyEnvironment, cancellationToken).ConfigureAwait(false);
+        return guardResult.ProxyEnvironment;
+    }
+
+    private IAgentHarness? ResolveHarness(HarnessType harnessType)
+    {
+        if (_harnessFactory is null)
+        {
+            throw new InvalidOperationException("HarnessFactory must be configured to execute a run.");
+        }
+
+        return _harnessFactory.Resolve(harnessType);
+    }
+
+    private async Task<WorkspacePrepareResult> PrepareWorkspaceAsync(
+        StartTaskCommand command,
+        IReadOnlyDictionary<string, string> proxyEnv,
+        CancellationToken cancellationToken)
+    {
+        var skipGit = command.Options is not null &&
+                      command.Options.TryGetValue("workspace.skipGit", out var skipRaw) &&
+                      string.Equals(skipRaw, "true", StringComparison.OrdinalIgnoreCase);
+
+        // Always transition VerifyingProxy -> PreparingWorkspace per ADR-002 state machine.
+        await _channelClient.SendStatusChangedAsync(
+            RunStatus.PreparingWorkspace,
+            skipGit
+                ? "Skipping git preparation; ensuring workspace directory."
+                : $"Preparing workspace for branch '{command.BranchName}'",
+            cancellationToken).ConfigureAwait(false);
+
+        if (skipGit)
+        {
+            Directory.CreateDirectory(_workspaceDirectory);
+            return WorkspacePrepareResult.Ok(wasCloned: false);
+        }
+
+        if (_workspacePreparer is null)
+        {
+            throw new InvalidOperationException("GitWorkspacePreparer must be configured unless workspace.skipGit=true.");
+        }
+
+        return await _workspacePreparer.PrepareAsync(
+            new WorkspacePrepareRequest(
+                _workspaceDirectory,
+                command.RepositoryUrl,
+                command.BranchName,
+                proxyEnv),
+            (level, text, logCt) => _channelClient.SendLogAsync(level, RunLogSource.Git, text, logCt),
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<HarnessResult> RunHarnessWithCommandPumpAsync(
+        StartTaskCommand command,
+        IAgentHarness harness,
+        IReadOnlyDictionary<string, string> proxyEnv,
+        Action<string> onCancel,
+        CancellationToken cancellationToken)
+    {
+        await _channelClient.SendStatusChangedAsync(
+            RunStatus.Running,
+            $"Starting {command.HarnessType} harness.",
+            cancellationToken).ConfigureAwait(false);
+
+        var userMessages = Channel.CreateUnbounded<UserMessageCommand>(new UnboundedChannelOptions
+        {
+            SingleReader = false,
+            SingleWriter = true
+        });
+
+        var authHandler = _authHandler ?? new RunnerInteractiveAuthHandler(
+            _channelClient,
+            NullLogger<RunnerInteractiveAuthHandler>.Instance);
+        var eventSink = _eventSink ?? new RunnerHarnessEventSink(_channelClient);
+
+        using var pumpCts = new CancellationTokenSource();
+
+        var pumpTask = PumpCommandsAsync(
+            userMessages.Writer,
+            authHandler,
+            onCancel,
+            pumpCts.Token);
+
+        try
+        {
+            var homeDirectory = Environment.GetEnvironmentVariable("HOME");
+            if (string.IsNullOrWhiteSpace(homeDirectory))
+            {
+                homeDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            }
+
+            var harnessContext = new HarnessExecutionContext(
+                Command: command,
+                WorkspaceDirectory: _workspaceDirectory,
+                ProxyEnvironment: proxyEnv,
+                UserMessages: userMessages.Reader,
+                AuthHandler: authHandler,
+                Events: eventSink,
+                HomeDirectory: homeDirectory);
+
+            return await harness.RunAsync(harnessContext, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            await pumpCts.CancelAsync().ConfigureAwait(false);
+            userMessages.Writer.TryComplete();
+            try
+            {
+                await pumpTask.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected when stopping the command pump after harness completion.
+            }
+        }
+    }
+
+    private async Task<RunOutcome> ReportOutcomeOnceAsync(RunCompletionState state, HarnessResult result)
+    {
+        if (!TryBeginTerminalReport(state))
+        {
+            return result.Outcome;
+        }
+
+        using var reportCts = CreateGraceCts();
+
+        if (result.Outcome == RunOutcome.Cancelled &&
+            _channelClient.CurrentStatus != RunStatus.Starting)
+        {
+            await _channelClient.SendStatusChangedAsync(
+                RunStatus.Cancelling,
+                result.Summary ?? "Cancelled.",
+                reportCts.Token).ConfigureAwait(false);
+        }
+
+        await _channelClient.SendCompletedAsync(
+            result.Outcome,
+            summary: result.Summary,
+            errorCode: result.ErrorCode,
+            errorMessage: result.ErrorMessage,
+            retryAfter: result.RetryAfter,
+            cancellationToken: reportCts.Token).ConfigureAwait(false);
+
+        return result.Outcome;
+    }
+
+    private async Task CompleteCancelledOnceAsync(RunCompletionState state, string reason)
+    {
+        if (!TryBeginTerminalReport(state))
+        {
+            return;
+        }
+
+        await RunnerCancellationReporter.ReportCancelledAsync(
+            _channelClient,
+            reason,
+            _logger).ConfigureAwait(false);
+    }
+
+    private async Task<RunOutcome> CompleteFailureOnceAsync(
+        RunCompletionState state,
+        RunLogSource source,
+        string errorCode,
+        string errorMessage,
+        RunOutcome outcome,
+        string logPrefix = "Run failed")
+    {
+        if (!TryBeginTerminalReport(state))
+        {
+            return outcome;
+        }
+
+        using var reportCts = CreateGraceCts();
+
+        await _channelClient.SendLogAsync(
+            RunLogLevel.Error,
+            source,
+            $"{logPrefix} ({errorCode}): {errorMessage}",
+            reportCts.Token).ConfigureAwait(false);
+
+        await _channelClient.SendCompletedAsync(
+            outcome,
+            summary: errorMessage,
+            errorCode: errorCode,
+            errorMessage: errorMessage,
+            cancellationToken: reportCts.Token).ConfigureAwait(false);
+
+        return outcome;
+    }
+
+    private bool TryBeginTerminalReport(RunCompletionState state)
+    {
+        if (state.TerminalReported || _channelClient.CurrentStatus.IsTerminal())
+        {
+            return false;
+        }
+
+        state.TerminalReported = true;
+        return true;
     }
 
     private async Task PumpCommandsAsync(
@@ -353,30 +424,6 @@ public sealed class RunOrchestrator(
         }
     }
 
-    private async Task<RunOutcome> ReportFailureAsync(
-        RunLogSource source,
-        string errorCode,
-        string errorMessage,
-        RunOutcome outcome)
-    {
-        using var reportCts = CreateGraceCts();
-
-        await _channelClient.SendLogAsync(
-            RunLogLevel.Error,
-            source,
-            $"Run failed ({errorCode}): {errorMessage}",
-            reportCts.Token).ConfigureAwait(false);
-
-        await _channelClient.SendCompletedAsync(
-            outcome,
-            summary: errorMessage,
-            errorCode: errorCode,
-            errorMessage: errorMessage,
-            cancellationToken: reportCts.Token).ConfigureAwait(false);
-
-        return outcome;
-    }
-
     private static CancellationTokenSource CreateGraceCts() =>
         new(TimeSpan.FromSeconds(ProtocolConstants.CancelGracePeriodSeconds));
 
@@ -384,4 +431,10 @@ public sealed class RunOrchestrator(
         OperatingSystem.IsWindows()
             ? Path.Combine(Path.GetTempPath(), "agents-platform-workspace")
             : "/workspace";
+
+    private sealed class RunCompletionState
+    {
+        public bool TerminalReported { get; set; }
+        public string? CancelReason { get; set; }
+    }
 }

@@ -43,7 +43,7 @@ public static class PodRunnerServiceCollectionExtensions
             sp.GetRequiredService<IGitWorkspacePreparer>(),
             sp.GetRequiredService<IHarnessFactory>(),
             sp.GetRequiredService<PodRunnerRuntimeOptions>().WorkspaceDirectory,
-            sp.GetRequiredService<ILoggerFactory>(),
+            sp.GetRequiredService<ILogger<RunOrchestrator>>(),
             sp.GetRequiredService<RunnerInteractiveAuthHandler>(),
             sp.GetRequiredService<IHarnessEventSink>()));
 

@@ -494,7 +494,7 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
             gitPreparer,
             harnessFactory,
             workspaceDir,
-            NullLoggerFactory.Instance);
+            NullLogger<RunOrchestrator>.Instance);
     }
 
     private async Task<string> CreateBareGitRepoAsync(string fileName, string content)
