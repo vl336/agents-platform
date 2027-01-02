@@ -24,7 +24,6 @@ public static class PodRunnerServiceCollectionExtensions
 
         services.AddSingleton<IRunnerChannelClient, RunnerChannelClient>();
         services.AddSingleton<IEgressGuard, EgressGuard>();
-        services.AddSingleton<IGitWorkspacePreparer, GitWorkspacePreparer>();
 
         services.AddSingleton<IAgyAuthAdapter, AgyAuthAdapter>();
         services.AddSingleton<IAgentHarness, MockAgentHarness>();
@@ -40,7 +39,6 @@ public static class PodRunnerServiceCollectionExtensions
             sp.GetRequiredService<IEgressGuard>(),
             sp.GetRequiredService<PodRunnerRuntimeOptions>().ProxyUri,
             sp.GetRequiredService<PodRunnerRuntimeOptions>().ControlPlaneUrl,
-            sp.GetRequiredService<IGitWorkspacePreparer>(),
             sp.GetRequiredService<IHarnessFactory>(),
             sp.GetRequiredService<PodRunnerRuntimeOptions>().WorkspaceDirectory,
             sp.GetRequiredService<ILoggerFactory>(),

@@ -95,7 +95,6 @@ public sealed class ApiRequestValidationTests
 
     [Theory]
     [InlineData("egressGuard.allowSkip")]
-    [InlineData("workspace.skipGit")]
     public void CreateTaskRequest_InsecureDevOptions_DependOnEnvironmentAndConfiguration(string optionKey)
     {
         var request = new CreateTaskRequest(

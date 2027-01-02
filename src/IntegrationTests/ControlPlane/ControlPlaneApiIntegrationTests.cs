@@ -78,7 +78,6 @@ public sealed class ControlPlaneApiIntegrationTests(PostgresContainerFixture pos
 
     [Theory]
     [InlineData("egressGuard.allowSkip")]
-    [InlineData("workspace.skipGit")]
     public async Task CreateTask_InsecureDevOptionsInProduction_ReturnsBadRequest(string optionKey)
     {
         await using var api = await StartApiAsync(postgres, environmentName: Environments.Production);

@@ -87,7 +87,6 @@ try {
     $options = @{}
     if ($AllowInsecureDevOptions) {
         $options["egressGuard.allowSkip"] = "true"
-        $options["workspace.skipGit"] = "true"
     }
 
     $createPayload = @{

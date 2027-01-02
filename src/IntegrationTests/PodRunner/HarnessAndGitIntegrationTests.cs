@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -33,22 +32,20 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
     }
 
     [Fact]
-    public async Task EndToEnd_NormalRun_ClonesOnEmptyPvcAndPullsOnExistingPvcThroughProxy()
+    public async Task EndToEnd_NormalRun_CreatesWorkspaceDirectoryAndRunsHarnessThroughProxy()
     {
-        var bareRepoDir = await CreateBareGitRepoAsync("initial-v1.txt", "hello-v1");
-        var pvcWorkspaceDir = Path.Combine(_rootTempDir, "pvc-workspace");
+        var workspaceDir = Path.Combine(_rootTempDir, "pvc-workspace");
 
-        await using var proxy = await FakeGitAndIpProxyServer.StartAsync("203.0.113.10", bareRepoDir);
+        await using var proxy = await FakeIpProxyServer.StartAsync("203.0.113.10");
         await using var controlPlane = await TestControlPlaneServer.StartAsync();
 
-        // Run 1: empty PVC directory -> git clone via proxy + MockAgentHarness execution
         var run1Id = Guid.NewGuid();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
         await using (var client1 = CreateChannelClient(controlPlane.BaseUri, run1Id))
         {
             await client1.ConnectAndReportReadyAsync(cts.Token);
-            var orchestrator1 = CreateOrchestrator(client1, proxy.ProxyUri, controlPlane.BaseUri, pvcWorkspaceDir);
+            var orchestrator1 = CreateOrchestrator(client1, proxy.ProxyUri, controlPlane.BaseUri, workspaceDir);
 
             var start1 = new StartTaskCommand(
                 CommandId: Guid.NewGuid(),
@@ -56,7 +53,7 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
                 TaskId: Guid.NewGuid(),
                 RepositoryUrl: "http://git-origin.invalid/repo.git",
                 BranchName: "main",
-                Prompt: "First run on empty PVC",
+                Prompt: "First run",
                 HarnessType: HarnessType.Mock,
                 IssuedAt: DateTimeOffset.UtcNow,
                 ExpectedExitIp: "203.0.113.10",
@@ -70,10 +67,8 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
             Assert.Equal(RunOutcome.Completed, outcome1);
         }
 
-        var proxyHitsAfterClone = proxy.GitRequestCount;
-        Assert.True(proxyHitsAfterClone > 0, "Expected git clone traffic to go through the HTTP proxy.");
-        Assert.True(File.Exists(Path.Combine(pvcWorkspaceDir, "initial-v1.txt")));
-        Assert.True(File.Exists(Path.Combine(pvcWorkspaceDir, MockAgentHarness.DefaultTargetFile)));
+        Assert.True(Directory.Exists(workspaceDir));
+        Assert.True(File.Exists(Path.Combine(workspaceDir, MockAgentHarness.DefaultTargetFile)));
 
         var statuses1 = controlPlane.Events
             .OfType<RunStatusChangedEvent>()
@@ -84,68 +79,8 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
         Assert.Contains(RunStatus.PreparingWorkspace, statuses1);
         Assert.Contains(RunStatus.Running, statuses1);
 
-        // Push a second commit to the bare repo to verify git fetch + pull on the existing PVC directory.
-        await PushCommitToBareRepoAsync(bareRepoDir, "main", "update-v2.txt", "hello-v2");
-
-        // Run 2: already initialized PVC directory -> git fetch/pull via proxy + MockAgentHarness appends
-        var run2Id = Guid.NewGuid();
-        await using (var client2 = CreateChannelClient(controlPlane.BaseUri, run2Id))
-        {
-            await client2.ConnectAndReportReadyAsync(cts.Token);
-            var orchestrator2 = CreateOrchestrator(client2, proxy.ProxyUri, controlPlane.BaseUri, pvcWorkspaceDir);
-
-            var start2 = new StartTaskCommand(
-                CommandId: Guid.NewGuid(),
-                RunId: run2Id,
-                TaskId: Guid.NewGuid(),
-                RepositoryUrl: "http://git-origin.invalid/repo.git",
-                BranchName: "main",
-                Prompt: "Second run on reused PVC",
-                HarnessType: HarnessType.Mock,
-                IssuedAt: DateTimeOffset.UtcNow,
-                ExpectedExitIp: "203.0.113.10",
-                Options: new Dictionary<string, string>
-                {
-                    ["mock.steps"] = "1",
-                    ["mock.stepDelayMs"] = "0"
-                });
-
-            var outcome2 = await orchestrator2.ExecuteRunAsync(start2, cts.Token);
-            Assert.Equal(RunOutcome.Completed, outcome2);
-        }
-
-        Assert.True(proxy.GitRequestCount > proxyHitsAfterClone, "Expected git fetch/pull traffic to go through the HTTP proxy.");
-        Assert.True(File.Exists(Path.Combine(pvcWorkspaceDir, "update-v2.txt")));
-
-        var mockLog = await File.ReadAllTextAsync(Path.Combine(pvcWorkspaceDir, MockAgentHarness.DefaultTargetFile));
-        Assert.Contains("First run on empty PVC", mockLog);
-        Assert.Contains("Second run on reused PVC", mockLog);
-    }
-
-    [Fact]
-    public async Task GitWorkspacePreparer_WithLostAndFoundAndNewBranch_InitializesThroughProxy()
-    {
-        var bareRepoDir = await CreateBareGitRepoAsync("README.md", "# repo");
-        var pvcWorkspaceDir = Path.Combine(_rootTempDir, "pvc-lost-and-found");
-        Directory.CreateDirectory(Path.Combine(pvcWorkspaceDir, "lost+found"));
-
-        await using var proxy = await FakeGitAndIpProxyServer.StartAsync("203.0.113.10", bareRepoDir);
-        var proxyEnv = ProxyEnvironmentBuilder.Build(proxy.ProxyUri, new Uri("http://control-plane.platform-control.svc.cluster.local:8080"));
-
-        var preparer = new GitWorkspacePreparer(NullLogger<GitWorkspacePreparer>.Instance);
-        var result = await preparer.PrepareAsync(new WorkspacePrepareRequest(
-            pvcWorkspaceDir,
-            "http://git-origin.invalid/repo.git",
-            "ershov/new-task-branch",
-            proxyEnv));
-
-        Assert.True(result.Succeeded, result.ErrorMessage);
-        Assert.True(result.WasCloned);
-        Assert.True(proxy.GitRequestCount > 0);
-        Assert.True(File.Exists(Path.Combine(pvcWorkspaceDir, "README.md")));
-
-        var currentBranch = (await RunGitCommandAsync(pvcWorkspaceDir, ["branch", "--show-current"])).Trim();
-        Assert.Equal("ershov/new-task-branch", currentBranch);
+        var mockLog = await File.ReadAllTextAsync(Path.Combine(workspaceDir, MockAgentHarness.DefaultTargetFile));
+        Assert.Contains("First run", mockLog);
     }
 
     [Fact]
@@ -154,7 +89,7 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
         var workspaceDir = Path.Combine(_rootTempDir, "chat-workspace");
         var runId = Guid.NewGuid();
 
-        await using var proxy = await FakeGitAndIpProxyServer.StartAsync("203.0.113.10", bareRepoDir: null);
+        await using var proxy = await FakeIpProxyServer.StartAsync("203.0.113.10");
         await using var controlPlane = await TestControlPlaneServer.StartAsync();
         await using var client = CreateChannelClient(controlPlane.BaseUri, runId);
 
@@ -174,7 +109,6 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
             ExpectedExitIp: "203.0.113.10",
             Options: new Dictionary<string, string>
             {
-                ["workspace.skipGit"] = "true",
                 ["mock.steps"] = "1",
                 ["mock.stepDelayMs"] = "0",
                 ["mock.waitForUserMessages"] = "2"
@@ -206,7 +140,7 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
         var workspaceDir = Path.Combine(_rootTempDir, "cancel-workspace");
         var runId = Guid.NewGuid();
 
-        await using var proxy = await FakeGitAndIpProxyServer.StartAsync("203.0.113.10", bareRepoDir: null);
+        await using var proxy = await FakeIpProxyServer.StartAsync("203.0.113.10");
         await using var controlPlane = await TestControlPlaneServer.StartAsync();
         await using var client = CreateChannelClient(controlPlane.BaseUri, runId);
 
@@ -226,7 +160,6 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
             ExpectedExitIp: "203.0.113.10",
             Options: new Dictionary<string, string>
             {
-                ["workspace.skipGit"] = "true",
                 ["mock.steps"] = "50",
                 ["mock.stepDelayMs"] = "200"
             });
@@ -258,7 +191,7 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
         var workspaceDir = Path.Combine(_rootTempDir, "auth-workspace");
         var runId = Guid.NewGuid();
 
-        await using var proxy = await FakeGitAndIpProxyServer.StartAsync("203.0.113.10", bareRepoDir: null);
+        await using var proxy = await FakeIpProxyServer.StartAsync("203.0.113.10");
         await using var controlPlane = await TestControlPlaneServer.StartAsync();
         await using var client = CreateChannelClient(controlPlane.BaseUri, runId);
 
@@ -278,7 +211,6 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
             ExpectedExitIp: "203.0.113.10",
             Options: new Dictionary<string, string>
             {
-                ["workspace.skipGit"] = "true",
                 ["mock.steps"] = "2",
                 ["mock.stepDelayMs"] = "0",
                 ["mock.requireAuth"] = "true",
@@ -319,7 +251,7 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
         var workspaceDir = Path.Combine(_rootTempDir, "auth-timeout-workspace");
         var runId = Guid.NewGuid();
 
-        await using var proxy = await FakeGitAndIpProxyServer.StartAsync("203.0.113.10", bareRepoDir: null);
+        await using var proxy = await FakeIpProxyServer.StartAsync("203.0.113.10");
         await using var controlPlane = await TestControlPlaneServer.StartAsync();
         await using var client = CreateChannelClient(controlPlane.BaseUri, runId);
 
@@ -339,7 +271,6 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
             ExpectedExitIp: "203.0.113.10",
             Options: new Dictionary<string, string>
             {
-                ["workspace.skipGit"] = "true",
                 ["mock.requireAuth"] = "true",
                 ["mock.authTimeoutSeconds"] = "1"
             });
@@ -358,7 +289,7 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
         var workspaceDir = Path.Combine(_rootTempDir, "auth-cancel-workspace");
         var runId = Guid.NewGuid();
 
-        await using var proxy = await FakeGitAndIpProxyServer.StartAsync("203.0.113.10", bareRepoDir: null);
+        await using var proxy = await FakeIpProxyServer.StartAsync("203.0.113.10");
         await using var controlPlane = await TestControlPlaneServer.StartAsync();
         await using var client = CreateChannelClient(controlPlane.BaseUri, runId);
 
@@ -378,7 +309,6 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
             ExpectedExitIp: "203.0.113.10",
             Options: new Dictionary<string, string>
             {
-                ["workspace.skipGit"] = "true",
                 ["mock.requireAuth"] = "true"
             });
 
@@ -404,7 +334,7 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
         var workspaceDir = Path.Combine(_rootTempDir, "unsupported-harness-workspace");
         var runId = Guid.NewGuid();
 
-        await using var proxy = await FakeGitAndIpProxyServer.StartAsync("203.0.113.10", bareRepoDir: null);
+        await using var proxy = await FakeIpProxyServer.StartAsync("203.0.113.10");
         await using var controlPlane = await TestControlPlaneServer.StartAsync();
         await using var client = CreateChannelClient(controlPlane.BaseUri, runId);
 
@@ -428,32 +358,6 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
 
         var completed = Assert.Single(controlPlane.Events.OfType<RunCompletedEvent>(), e => e.RunId == runId);
         Assert.Equal("UNSUPPORTED_HARNESS", completed.ErrorCode);
-    }
-
-    [Fact]
-    public async Task GitWorkspacePreparer_ReusedPvcWithDifferentRepo_FailsWithRepoMismatch()
-    {
-        var bareRepoDir = await CreateBareGitRepoAsync("a.txt", "hello");
-        var pvcWorkspaceDir = Path.Combine(_rootTempDir, "pvc-mismatch");
-
-        await using var proxy = await FakeGitAndIpProxyServer.StartAsync("203.0.113.10", bareRepoDir);
-        var proxyEnv = ProxyEnvironmentBuilder.Build(proxy.ProxyUri, new Uri("http://control-plane.platform-control.svc.cluster.local:8080"));
-        var preparer = new GitWorkspacePreparer(NullLogger<GitWorkspacePreparer>.Instance);
-
-        var first = await preparer.PrepareAsync(new WorkspacePrepareRequest(
-            pvcWorkspaceDir,
-            "http://git-origin.invalid/repo.git",
-            "main",
-            proxyEnv));
-        Assert.True(first.Succeeded, first.ErrorMessage);
-
-        var second = await preparer.PrepareAsync(new WorkspacePrepareRequest(
-            pvcWorkspaceDir,
-            "http://git-origin.invalid/other-repo.git",
-            "main",
-            proxyEnv));
-        Assert.False(second.Succeeded);
-        Assert.Equal("WORKSPACE_REPO_MISMATCH", second.ErrorCode);
     }
 
     private static RunnerChannelClient CreateChannelClient(Uri controlPlaneUri, Guid runId) =>
@@ -483,7 +387,6 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
             },
             NullLogger<EgressGuard>.Instance);
 
-        var gitPreparer = new GitWorkspacePreparer(NullLogger<GitWorkspacePreparer>.Instance);
         var harnessFactory = new HarnessRegistry([new MockAgentHarness()]);
 
         return new RunOrchestrator(
@@ -491,77 +394,9 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
             egressGuard,
             proxyUri,
             controlPlaneUri,
-            gitPreparer,
             harnessFactory,
             workspaceDir,
             NullLoggerFactory.Instance);
-    }
-
-    private async Task<string> CreateBareGitRepoAsync(string fileName, string content)
-    {
-        var bareDir = Path.Combine(_rootTempDir, $"bare-{Guid.NewGuid():N}.git");
-        var seedDir = Path.Combine(_rootTempDir, $"seed-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(bareDir);
-        Directory.CreateDirectory(seedDir);
-
-        await RunGitCommandAsync(bareDir, ["init", "--bare", "--initial-branch=main"]);
-        await RunGitCommandAsync(seedDir, ["init", "--initial-branch=main"]);
-        await RunGitCommandAsync(seedDir, ["config", "user.name", "Test Bot"]);
-        await RunGitCommandAsync(seedDir, ["config", "user.email", "test@example.invalid"]);
-        await File.WriteAllTextAsync(Path.Combine(seedDir, fileName), content);
-        await RunGitCommandAsync(seedDir, ["add", fileName]);
-        await RunGitCommandAsync(seedDir, ["commit", "-m", "initial commit"]);
-        await RunGitCommandAsync(seedDir, ["remote", "add", "origin", bareDir]);
-        await RunGitCommandAsync(seedDir, ["push", "-u", "origin", "main"]);
-        await RunGitCommandAsync(bareDir, ["symbolic-ref", "HEAD", "refs/heads/main"]);
-        await RunGitCommandAsync(bareDir, ["update-server-info"]);
-
-        return bareDir;
-    }
-
-    private async Task PushCommitToBareRepoAsync(string bareDir, string branch, string fileName, string content)
-    {
-        var workDir = Path.Combine(_rootTempDir, $"push-{Guid.NewGuid():N}");
-        await RunGitCommandAsync(_rootTempDir, ["clone", "--branch", branch, bareDir, workDir]);
-        await RunGitCommandAsync(workDir, ["config", "user.name", "Test Bot"]);
-        await RunGitCommandAsync(workDir, ["config", "user.email", "test@example.invalid"]);
-        await File.WriteAllTextAsync(Path.Combine(workDir, fileName), content);
-        await RunGitCommandAsync(workDir, ["add", fileName]);
-        await RunGitCommandAsync(workDir, ["commit", "-m", $"add {fileName}"]);
-        await RunGitCommandAsync(workDir, ["push", "origin", branch]);
-        await RunGitCommandAsync(bareDir, ["update-server-info"]);
-    }
-
-    private static async Task<string> RunGitCommandAsync(string workingDirectory, IReadOnlyList<string> args)
-    {
-        var psi = new ProcessStartInfo
-        {
-            FileName = "git",
-            WorkingDirectory = workingDirectory,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true
-        };
-
-        foreach (var arg in args)
-        {
-            psi.ArgumentList.Add(arg);
-        }
-
-        using var process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start git.");
-        var stdoutTask = process.StandardOutput.ReadToEndAsync();
-        var stderrTask = process.StandardError.ReadToEndAsync();
-        await process.WaitForExitAsync();
-
-        var stdout = await stdoutTask;
-        var stderr = await stderrTask;
-        if (process.ExitCode != 0)
-        {
-            throw new InvalidOperationException($"git {string.Join(' ', args)} failed ({process.ExitCode}): {stderr}");
-        }
-
-        return stdout;
     }
 
     private static void TryDeleteDirectory(string path)
@@ -587,28 +422,22 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
     }
 
     /// <summary>
-    /// Forward HTTP proxy test double that serves both the Egress Guard IP check
-    /// (http://ip-check.invalid/ip) and dumb-HTTP git requests (http://git-origin.invalid/repo.git/...).
+    /// Forward HTTP proxy test double that serves the Egress Guard IP check (http://ip-check.invalid/ip).
     /// </summary>
-    private sealed class FakeGitAndIpProxyServer : IAsyncDisposable
+    private sealed class FakeIpProxyServer : IAsyncDisposable
     {
         private readonly WebApplication _app;
-        private readonly ProxyCounters _counters;
 
-        private FakeGitAndIpProxyServer(WebApplication app, Uri proxyUri, ProxyCounters counters)
+        private FakeIpProxyServer(WebApplication app, Uri proxyUri)
         {
             _app = app;
             ProxyUri = proxyUri;
-            _counters = counters;
         }
 
         public Uri ProxyUri { get; }
-        public int GitRequestCount => Volatile.Read(ref _counters.GitRequests);
 
-        public static async Task<FakeGitAndIpProxyServer> StartAsync(string exitIp, string? bareRepoDir)
+        public static async Task<FakeIpProxyServer> StartAsync(string exitIp)
         {
-            var counters = new ProxyCounters();
-
             var builder = WebApplication.CreateBuilder();
             builder.Logging.ClearProviders();
             builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -628,27 +457,6 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
                     return;
                 }
 
-                if (bareRepoDir is not null &&
-                    string.Equals(host, "git-origin.invalid", StringComparison.OrdinalIgnoreCase) &&
-                    path.StartsWith("/repo.git/", StringComparison.OrdinalIgnoreCase))
-                {
-                    Interlocked.Increment(ref counters.GitRequests);
-
-                    var relative = path["/repo.git/".Length..].Replace('/', Path.DirectorySeparatorChar);
-                    var fullRepoRoot = Path.GetFullPath(bareRepoDir) + Path.DirectorySeparatorChar;
-                    var candidate = Path.GetFullPath(Path.Combine(bareRepoDir, relative));
-
-                    if (!candidate.StartsWith(fullRepoRoot, StringComparison.OrdinalIgnoreCase) || !File.Exists(candidate))
-                    {
-                        context.Response.StatusCode = 404;
-                        return;
-                    }
-
-                    context.Response.StatusCode = 200;
-                    await context.Response.SendFileAsync(candidate);
-                    return;
-                }
-
                 context.Response.StatusCode = 404;
             });
 
@@ -657,18 +465,13 @@ public sealed class HarnessAndGitIntegrationTests : IDisposable
                 .Features.Get<IServerAddressesFeature>()!
                 .Addresses.First();
 
-            return new FakeGitAndIpProxyServer(app, new Uri(address), counters);
+            return new FakeIpProxyServer(app, new Uri(address));
         }
 
         public async ValueTask DisposeAsync()
         {
             await _app.StopAsync();
             await _app.DisposeAsync();
-        }
-
-        private sealed class ProxyCounters
-        {
-            public int GitRequests;
         }
     }
 

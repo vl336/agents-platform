@@ -38,8 +38,7 @@ public sealed class TaskOptionsAttribute : ValidationAttribute
 
     private static readonly HashSet<string> InsecureDevOnlyOptionKeys = new(
         [
-            "egressGuard.allowSkip",
-            "workspace.skipGit"
+            "egressGuard.allowSkip"
         ],
         StringComparer.Ordinal);
 

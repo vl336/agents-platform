@@ -35,7 +35,6 @@ public sealed class PodRunnerHostedServiceTests
 
         Assert.NotNull(provider.GetRequiredService<IRunnerChannelClient>());
         Assert.NotNull(provider.GetRequiredService<IEgressGuard>());
-        Assert.NotNull(provider.GetRequiredService<IGitWorkspacePreparer>());
         Assert.NotNull(provider.GetRequiredService<IAgyAuthAdapter>());
         Assert.NotNull(provider.GetRequiredService<IHarnessEventSink>());
         Assert.NotNull(provider.GetRequiredService<RunOrchestrator>());
