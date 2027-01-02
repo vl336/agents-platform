@@ -1,6 +1,4 @@
-using System.Collections.Concurrent;
 using System.Net;
-using System.Text;
 using System.Threading.Channels;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.Extensions.DependencyInjection;
@@ -15,33 +13,16 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
     private readonly ILogger<RunnerChannelClient> _logger;
     private readonly TimeProvider _timeProvider;
     private readonly HubConnection _connection;
+    private readonly OutboundEventQueue _outboundQueue;
+    private readonly InboundCommandDispatcher _inboundDispatcher;
 
-    private readonly Channel<IControlPlaneCommand> _commandsChannel =
-        Channel.CreateUnbounded<IControlPlaneCommand>(new UnboundedChannelOptions
-        {
-            SingleReader = false,
-            SingleWriter = false
-        });
-
-    private readonly ConcurrentDictionary<Guid, byte> _processedCommandIds = new();
     private readonly CancellationTokenSource _lifecycleCts = new();
-    private readonly CancellationTokenSource _cancelRequestedCts = new();
-
-    private readonly Lock _outboundLock = new();
-    private readonly LinkedList<PendingEvent> _pendingEvents = new();
     private readonly SemaphoreSlim _flushSignal = new(0, 1);
 
-    private string? _cancellationReason;
-    private long _nextSequence;
-    private long _lastCommittedSequence;
-    private int _droppedLogCount;
     private int _currentStatus = (int)RunStatus.Starting;
     private int _started;
     private int _flushScheduled;
-    private bool _flushLoopExited;
-    private Exception? _fatalError;
     private volatile bool _stopReconnecting;
-    private volatile bool _terminalSent;
     private bool _disposed;
 
     private Task? _flushLoopTask;
@@ -58,6 +39,8 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
         _options = options;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _outboundQueue = new OutboundEventQueue(options.RunId, options.MaxPendingEvents, _timeProvider);
+        _inboundDispatcher = new InboundCommandDispatcher(options.RunId, _logger, TryAckCommandAsync);
 
         var hubUri = options.BuildHubUri();
         var retryPolicy = new RunnerReconnectPolicy(
@@ -93,11 +76,11 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
         RegisterConnectionLifecycleHandlers();
     }
 
-    public ChannelReader<IControlPlaneCommand> Commands => _commandsChannel.Reader;
+    public ChannelReader<IControlPlaneCommand> Commands => _inboundDispatcher.Commands;
 
-    public CancellationToken CancellationRequestedToken => _cancelRequestedCts.Token;
+    public CancellationToken CancellationRequestedToken => _inboundDispatcher.CancellationRequestedToken;
 
-    public string? CancellationReason => Volatile.Read(ref _cancellationReason);
+    public string? CancellationReason => _inboundDispatcher.CancellationReason;
 
     public RunStatus CurrentStatus => (RunStatus)Volatile.Read(ref _currentStatus);
 
@@ -124,7 +107,7 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
             _heartbeatLoopTask = Task.Run(() => HeartbeatLoopAsync(_lifecycleCts.Token), CancellationToken.None);
 
             var ackTcs = new TaskCompletionSource<EventAck>(TaskCreationOptions.RunContinuationsAsynchronously);
-            EnqueueEventLocked(
+            if (_outboundQueue.Enqueue(
                 seq => new PodReadyEvent(
                     EventId: Guid.NewGuid(),
                     RunId: _options.RunId,
@@ -133,9 +116,10 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                     PodName: _options.PodName,
                     RunnerVersion: _options.RunnerVersion,
                     ProtocolVersion: _options.ProtocolVersion),
-                ackTcs);
-
-            SignalFlush();
+                ackTcs))
+            {
+                SignalFlush();
+            }
 
             var ack = await ackTcs.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
             if (!ack.Accepted)
@@ -168,9 +152,9 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                 nameof(newStatus));
         }
 
-        // Update _currentStatus and assign _nextSequence atomically under _outboundLock
+        // Update _currentStatus and assign sequence atomically under the outbound queue lock
         // so concurrent callers cannot produce out-of-order status transitions.
-        EnqueueEventLocked(
+        if (_outboundQueue.Enqueue(
             seq =>
             {
                 var previous = (RunStatus)Interlocked.Exchange(ref _currentStatus, (int)newStatus);
@@ -182,10 +166,11 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                     Status: newStatus,
                     PreviousStatus: previous,
                     Message: message);
-            },
-            ackTcs: null);
+            }))
+        {
+            SignalFlush();
+        }
 
-        SignalFlush();
         return Task.CompletedTask;
     }
 
@@ -198,45 +183,7 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(text);
 
-        var chunks = LogChunker.Split(text, ProtocolConstants.MaxLogChunkBytes);
-        var enqueuedAny = false;
-
-        lock (_outboundLock)
-        {
-            if (_flushLoopExited)
-            {
-                return Task.CompletedTask;
-            }
-
-            foreach (var chunk in chunks)
-            {
-                // ADR-002 §5: drop RunLogEvent BEFORE assigning Sequence on buffer overflow.
-                // Reserve one slot if a truncation marker needs to be emitted first.
-                var requiredSlots = _droppedLogCount > 0 ? 2 : 1;
-                if (_pendingEvents.Count + requiredSlots > _options.MaxPendingEvents)
-                {
-                    _droppedLogCount++;
-                    continue;
-                }
-
-                FlushDroppedLogsMarkerUnsafe();
-
-                var seq = ++_nextSequence;
-                var evt = new RunLogEvent(
-                    EventId: Guid.NewGuid(),
-                    RunId: _options.RunId,
-                    Sequence: seq,
-                    Timestamp: _timeProvider.GetUtcNow(),
-                    Level: level,
-                    Source: source,
-                    Text: chunk);
-
-                _pendingEvents.AddLast(new PendingEvent(evt, null));
-                enqueuedAny = true;
-            }
-        }
-
-        if (enqueuedAny)
+        if (_outboundQueue.EnqueueLog(level, source, text))
         {
             SignalFlush();
         }
@@ -253,7 +200,7 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(content);
 
-        EnqueueEventLocked(
+        if (_outboundQueue.Enqueue(
             seq => new AgentMessageEvent(
                 EventId: Guid.NewGuid(),
                 RunId: _options.RunId,
@@ -261,10 +208,11 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                 Timestamp: _timeProvider.GetUtcNow(),
                 MessageId: messageId,
                 Content: content,
-                IsFinal: isFinal),
-            ackTcs: null);
+                IsFinal: isFinal)))
+        {
+            SignalFlush();
+        }
 
-        SignalFlush();
         return Task.CompletedTask;
     }
 
@@ -278,7 +226,7 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(authUrl);
 
-        EnqueueEventLocked(
+        if (_outboundQueue.Enqueue(
             seq => new AuthRequiredEvent(
                 EventId: Guid.NewGuid(),
                 RunId: _options.RunId,
@@ -287,10 +235,11 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                 RequestId: requestId,
                 AuthUrl: authUrl,
                 Instructions: instructions,
-                ExpiresAt: expiresAt),
-            ackTcs: null);
+                ExpiresAt: expiresAt)))
+        {
+            SignalFlush();
+        }
 
-        SignalFlush();
         return Task.CompletedTask;
     }
 
@@ -302,16 +251,17 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
 
         var normalized = sessionId.Trim();
-        EnqueueEventLocked(
+        if (_outboundQueue.Enqueue(
             seq => new HarnessSessionUpdatedEvent(
                 EventId: Guid.NewGuid(),
                 RunId: _options.RunId,
                 Sequence: seq,
                 Timestamp: _timeProvider.GetUtcNow(),
-                SessionId: normalized),
-            ackTcs: null);
+                SessionId: normalized)))
+        {
+            SignalFlush();
+        }
 
-        SignalFlush();
         return Task.CompletedTask;
     }
 
@@ -325,10 +275,8 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        _terminalSent = true;
-
         var ackTcs = new TaskCompletionSource<EventAck>(TaskCreationOptions.RunContinuationsAsynchronously);
-        EnqueueEventLocked(
+        if (_outboundQueue.Enqueue(
             seq =>
             {
                 Volatile.Write(ref _currentStatus, (int)outcome.ToRunStatus());
@@ -343,9 +291,11 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                     ErrorMessage: errorMessage,
                     RetryAfter: retryAfter);
             },
-            ackTcs);
-
-        SignalFlush();
+            ackTcs,
+            isTerminal: true))
+        {
+            SignalFlush();
+        }
 
         try
         {
@@ -379,11 +329,9 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
         _stopReconnecting = true;
 
         await StopBackgroundLoopsAndConnectionAsync().ConfigureAwait(false);
-        _commandsChannel.Writer.TryComplete();
-
         await _connection.DisposeAsync().ConfigureAwait(false);
+        _inboundDispatcher.Dispose();
         _lifecycleCts.Dispose();
-        _cancelRequestedCts.Dispose();
         _flushSignal.Dispose();
     }
 
@@ -391,19 +339,19 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
     {
         _connection.On<StartTaskCommand>(
             nameof(IRunnerClient.StartTaskAsync),
-            cmd => HandleCommandAsync(cmd));
+            cmd => _inboundDispatcher.DispatchAsync(cmd));
 
         _connection.On<UserMessageCommand>(
             nameof(IRunnerClient.ReceiveUserMessageAsync),
-            cmd => HandleCommandAsync(cmd));
+            cmd => _inboundDispatcher.DispatchAsync(cmd));
 
         _connection.On<AuthCodeCommand>(
             nameof(IRunnerClient.ReceiveAuthCodeAsync),
-            cmd => HandleCommandAsync(cmd));
+            cmd => _inboundDispatcher.DispatchAsync(cmd));
 
         _connection.On<CancelTaskCommand>(
             nameof(IRunnerClient.CancelTaskAsync),
-            cmd => HandleCommandAsync(cmd));
+            cmd => _inboundDispatcher.DispatchAsync(cmd));
     }
 
     private void RegisterConnectionLifecycleHandlers()
@@ -438,18 +386,18 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
             if (IsAuthFailure(error))
             {
                 _stopReconnecting = true;
-                if (_terminalSent)
+                if (_outboundQueue.IsTerminalSent)
                 {
                     // ADR-002 §2: 401/403 after RunCompletedEvent means run is already finished.
                     _logger.LogInformation(
                         "SignalR connection closed with 401/403 after terminal event for run {RunId}; treating run as completed",
                         _options.RunId);
-                    CompleteAllPendingWithAccepted(Interlocked.Read(ref _lastCommittedSequence));
+                    _outboundQueue.CompleteAllPendingWithAccepted(_outboundQueue.LastCommittedSequence);
                 }
                 else
                 {
                     _logger.LogError(error, "SignalR connection closed due to authentication failure for run {RunId}", _options.RunId);
-                    FailAllPending(new RunnerProtocolException(
+                    _outboundQueue.FailAllPending(new RunnerProtocolException(
                         EventRejectCode.Unauthorized,
                         "SignalR connection closed due to authentication failure."));
                 }
@@ -457,7 +405,7 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
             else if (error is not null && !_stopReconnecting)
             {
                 _logger.LogError(error, "SignalR connection closed unexpectedly for run {RunId}", _options.RunId);
-                FailAllPending(error);
+                _outboundQueue.FailAllPending(error);
             }
             else
             {
@@ -466,78 +414,6 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
 
             return Task.CompletedTask;
         };
-    }
-
-    private async Task HandleCommandAsync(IControlPlaneCommand command)
-    {
-        if (command.RunId != _options.RunId)
-        {
-            _logger.LogWarning(
-                "Ignoring command {CommandId} with mismatched RunId {CommandRunId} (expected {ExpectedRunId})",
-                command.CommandId,
-                command.RunId,
-                _options.RunId);
-
-            await TryAckCommandAsync(new CommandAck(
-                command.CommandId,
-                _options.RunId,
-                Accepted: false,
-                Duplicate: false,
-                ErrorMessage: "RunId mismatch.")).ConfigureAwait(false);
-            return;
-        }
-
-        var isNew = _processedCommandIds.TryAdd(command.CommandId, 0);
-        if (!isNew)
-        {
-            _logger.LogDebug(
-                "Duplicate command {CommandType} ({CommandId}) ignored; sending duplicate ack",
-                command.GetType().Name,
-                command.CommandId);
-
-            await TryAckCommandAsync(new CommandAck(
-                command.CommandId,
-                _options.RunId,
-                Accepted: true,
-                Duplicate: true)).ConfigureAwait(false);
-            return;
-        }
-
-        // ADR-002 §2: never log AuthCodeCommand.Code
-        if (command is AuthCodeCommand authCmd)
-        {
-            _logger.LogInformation(
-                "Received AuthCodeCommand {CommandId} for request {RequestId}",
-                authCmd.CommandId,
-                authCmd.RequestId);
-        }
-        else
-        {
-            _logger.LogInformation(
-                "Received command {CommandType} ({CommandId}) for run {RunId}",
-                command.GetType().Name,
-                command.CommandId,
-                _options.RunId);
-        }
-
-        if (command is CancelTaskCommand cancelCmd)
-        {
-            Interlocked.CompareExchange(ref _cancellationReason, cancelCmd.Reason, null);
-        }
-
-        // Write to channel BEFORE cancelling token so readers observe the command without racing.
-        _commandsChannel.Writer.TryWrite(command);
-
-        if (command is CancelTaskCommand)
-        {
-            TrySignalCancelRequested();
-        }
-
-        await TryAckCommandAsync(new CommandAck(
-            command.CommandId,
-            _options.RunId,
-            Accepted: true,
-            Duplicate: false)).ConfigureAwait(false);
     }
 
     private async Task TryAckCommandAsync(CommandAck ack)
@@ -559,71 +435,6 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                 "Failed to send CommandAck for command {CommandId}; server will redeliver on reconnect",
                 ack.CommandId);
         }
-    }
-
-    private void EnqueueEventLocked(
-        Func<long, IRunnerEvent> eventFactory,
-        TaskCompletionSource<EventAck>? ackTcs)
-    {
-        Exception? alreadyExitedError = null;
-        var alreadyExited = false;
-        long committedSeq = 0;
-
-        lock (_outboundLock)
-        {
-            if (_flushLoopExited)
-            {
-                alreadyExited = true;
-                alreadyExitedError = _fatalError;
-                committedSeq = _lastCommittedSequence;
-            }
-            else
-            {
-                FlushDroppedLogsMarkerUnsafe();
-                var seq = ++_nextSequence;
-                var evt = eventFactory(seq);
-                _pendingEvents.AddLast(new PendingEvent(evt, ackTcs));
-            }
-        }
-
-        if (alreadyExited && ackTcs is not null)
-        {
-            if (alreadyExitedError is not null)
-            {
-                ackTcs.TrySetException(alreadyExitedError);
-            }
-            else if (_terminalSent)
-            {
-                ackTcs.TrySetResult(new EventAck(Guid.Empty, committedSeq, Accepted: true, Duplicate: false, committedSeq));
-            }
-            else
-            {
-                ackTcs.TrySetException(new InvalidOperationException("Runner channel is not active."));
-            }
-        }
-    }
-
-    private void FlushDroppedLogsMarkerUnsafe()
-    {
-        if (_droppedLogCount <= 0)
-        {
-            return;
-        }
-
-        var dropped = _droppedLogCount;
-        _droppedLogCount = 0;
-
-        var seq = ++_nextSequence;
-        var marker = new RunLogEvent(
-            EventId: Guid.NewGuid(),
-            RunId: _options.RunId,
-            Sequence: seq,
-            Timestamp: _timeProvider.GetUtcNow(),
-            Level: RunLogLevel.Warning,
-            Source: RunLogSource.Runner,
-            Text: $"[truncated {dropped} log chunk(s) due to outbound buffer overflow]");
-
-        _pendingEvents.AddLast(new PendingEvent(marker, null));
     }
 
     private void SignalFlush()
@@ -658,17 +469,7 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                 var consecutiveConnectedFailures = 0;
                 while (!ct.IsCancellationRequested)
                 {
-                    PendingEvent? next;
-                    lock (_outboundLock)
-                    {
-                        if (_pendingEvents.Count == 0 && _droppedLogCount > 0)
-                        {
-                            FlushDroppedLogsMarkerUnsafe();
-                        }
-
-                        next = _pendingEvents.First?.Value;
-                    }
-
+                    var next = _outboundQueue.TryPeekNext();
                     if (next is null)
                     {
                         break;
@@ -690,11 +491,11 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                     {
                         return;
                     }
-                    catch (Exception ex) when (IsAuthFailure(ex) && _terminalSent)
+                    catch (Exception ex) when (IsAuthFailure(ex) && _outboundQueue.IsTerminalSent)
                     {
                         // ADR-002 §2: 401/403 after RunCompletedEvent means run is already finished.
                         _stopReconnecting = true;
-                        CompleteAllPendingWithAccepted(next.Event.Sequence);
+                        _outboundQueue.CompleteAllPendingWithAccepted(next.Event.Sequence);
                         return;
                     }
                     catch (Exception ex)
@@ -717,7 +518,7 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                                     next.Event.Sequence,
                                     consecutiveConnectedFailures);
                                 _stopReconnecting = true;
-                                FailAllPending(ex);
+                                _outboundQueue.FailAllPending(ex);
                                 return;
                             }
 
@@ -743,45 +544,7 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
         }
         finally
         {
-            List<TaskCompletionSource<EventAck>>? remaining = null;
-            Exception? fatal;
-            long lastCommitted;
-
-            lock (_outboundLock)
-            {
-                _flushLoopExited = true;
-                fatal = _fatalError;
-                lastCommitted = _lastCommittedSequence;
-
-                while (_pendingEvents.First is not null)
-                {
-                    var item = _pendingEvents.First.Value;
-                    _pendingEvents.RemoveFirst();
-                    if (item.AckTcs is not null)
-                    {
-                        remaining ??= [];
-                        remaining.Add(item.AckTcs);
-                    }
-                }
-            }
-
-            if (remaining is not null)
-            {
-                var exitEx = fatal ?? new OperationCanceledException("Runner channel stopped before event was acknowledged.");
-                var syntheticAck = new EventAck(Guid.Empty, lastCommitted, Accepted: true, Duplicate: false, lastCommitted);
-
-                foreach (var tcs in remaining)
-                {
-                    if (fatal is null && _terminalSent)
-                    {
-                        tcs.TrySetResult(syntheticAck);
-                    }
-                    else
-                    {
-                        tcs.TrySetException(exitEx);
-                    }
-                }
-            }
+            _outboundQueue.MarkExited();
         }
     }
 
@@ -796,7 +559,7 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
         if (ack.Accepted)
         {
             var committedUpTo = Math.Max(sent.Event.Sequence, ack.LastCommittedSequence);
-            RemoveCommittedUpTo(committedUpTo, ack);
+            _outboundQueue.RemoveCommittedUpTo(committedUpTo, ack);
 
             if (sent.Event is RunCompletedEvent)
             {
@@ -813,19 +576,12 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                     "Server reported SequenceGap for seq={Sequence} (lastCommitted={LastCommitted}); checking outbound buffer",
                     sent.Event.Sequence,
                     ack.LastCommittedSequence);
-                RemoveCommittedUpTo(ack.LastCommittedSequence, ack);
-
-                long? firstRemainingSeq;
-                lock (_outboundLock)
-                {
-                    firstRemainingSeq = _pendingEvents.First?.Value.Event.Sequence;
-                }
 
                 // If the missing sequence is no longer in our buffer, retrying would spin in a tight loop.
-                if (firstRemainingSeq is null || firstRemainingSeq.Value > ack.LastCommittedSequence + 1)
+                if (!_outboundQueue.TryRewindForSequenceGap(ack, out var firstRemainingSeq))
                 {
                     _stopReconnecting = true;
-                    FailAllPending(new RunnerProtocolException(
+                    _outboundQueue.FailAllPending(new RunnerProtocolException(
                         EventRejectCode.SequenceGap,
                         ack.ErrorMessage ?? $"Unrecoverable sequence gap: server expected {ack.LastCommittedSequence + 1}, earliest buffered is {firstRemainingSeq?.ToString() ?? "none"}."));
                     return AckHandleOutcome.StopLoop;
@@ -835,20 +591,20 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
 
             case EventRejectCode.ProtocolVersionMismatch:
                 _stopReconnecting = true;
-                FailAllPending(new RunnerProtocolException(
+                _outboundQueue.FailAllPending(new RunnerProtocolException(
                     EventRejectCode.ProtocolVersionMismatch,
                     ack.ErrorMessage ?? "Protocol version mismatch."));
                 return AckHandleOutcome.StopLoop;
 
             case EventRejectCode.RunAlreadyTerminal:
                 _stopReconnecting = true;
-                if (_terminalSent)
+                if (_outboundQueue.IsTerminalSent)
                 {
-                    CompleteAllPendingWithAccepted(sent.Event.Sequence);
+                    _outboundQueue.CompleteAllPendingWithAccepted(sent.Event.Sequence);
                 }
                 else
                 {
-                    FailAllPending(new RunnerProtocolException(
+                    _outboundQueue.FailAllPending(new RunnerProtocolException(
                         EventRejectCode.RunAlreadyTerminal,
                         ack.ErrorMessage ?? "Run is already terminal on ControlPlane."));
                 }
@@ -857,13 +613,13 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
 
             case EventRejectCode.Unauthorized:
                 _stopReconnecting = true;
-                if (_terminalSent)
+                if (_outboundQueue.IsTerminalSent)
                 {
-                    CompleteAllPendingWithAccepted(sent.Event.Sequence);
+                    _outboundQueue.CompleteAllPendingWithAccepted(sent.Event.Sequence);
                 }
                 else
                 {
-                    FailAllPending(new RunnerProtocolException(
+                    _outboundQueue.FailAllPending(new RunnerProtocolException(
                         EventRejectCode.Unauthorized,
                         ack.ErrorMessage ?? "Unauthorized."));
                 }
@@ -877,131 +633,13 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                     sent.Event.Sequence,
                     ack.RejectCode,
                     ack.ErrorMessage);
-                FailSinglePendingAndResequence(
+                _outboundQueue.FailSinglePendingAndResequence(
                     sent,
                     ack.LastCommittedSequence,
                     new RunnerProtocolException(
                         ack.RejectCode ?? EventRejectCode.None,
                         ack.ErrorMessage ?? $"Event rejected with {ack.RejectCode}."));
                 return AckHandleOutcome.Continue;
-        }
-    }
-
-    private void RemoveCommittedUpTo(long sequence, EventAck ack)
-    {
-        List<TaskCompletionSource<EventAck>>? toComplete = null;
-
-        lock (_outboundLock)
-        {
-            if (sequence > _lastCommittedSequence)
-            {
-                _lastCommittedSequence = sequence;
-            }
-
-            while (_pendingEvents.First is not null && _pendingEvents.First.Value.Event.Sequence <= sequence)
-            {
-                var item = _pendingEvents.First.Value;
-                _pendingEvents.RemoveFirst();
-                if (item.AckTcs is not null)
-                {
-                    toComplete ??= [];
-                    toComplete.Add(item.AckTcs);
-                }
-            }
-        }
-
-        if (toComplete is not null)
-        {
-            foreach (var tcs in toComplete)
-            {
-                tcs.TrySetResult(ack);
-            }
-        }
-    }
-
-    private void CompleteAllPendingWithAccepted(long lastSequence)
-    {
-        var syntheticAck = new EventAck(Guid.Empty, lastSequence, Accepted: true, Duplicate: false, lastSequence);
-        RemoveCommittedUpTo(long.MaxValue, syntheticAck);
-    }
-
-    private void FailSinglePendingAndResequence(PendingEvent sent, long lastCommittedSequence, Exception ex)
-    {
-        lock (_outboundLock)
-        {
-            if (lastCommittedSequence > _lastCommittedSequence)
-            {
-                _lastCommittedSequence = lastCommittedSequence;
-            }
-
-            var node = _pendingEvents.First;
-            while (node is not null)
-            {
-                if (ReferenceEquals(node.Value, sent))
-                {
-                    _pendingEvents.Remove(node);
-                    break;
-                }
-
-                node = node.Next;
-            }
-
-            // Re-sequence remaining buffered events contiguously after _lastCommittedSequence
-            // so a single non-fatal rejection (e.g. InvalidTransition / PayloadTooLarge) does not
-            // cause a permanent SequenceGap on subsequent events.
-            var nextSeq = _lastCommittedSequence;
-            for (var current = _pendingEvents.First; current is not null; current = current.Next)
-            {
-                nextSeq++;
-                if (current.Value.Event.Sequence != nextSeq)
-                {
-                    current.Value = current.Value with { Event = WithSequence(current.Value.Event, nextSeq) };
-                }
-            }
-
-            _nextSequence = nextSeq;
-        }
-
-        sent.AckTcs?.TrySetException(ex);
-    }
-
-    private static IRunnerEvent WithSequence(IRunnerEvent evt, long sequence) => evt switch
-    {
-        PodReadyEvent e => e with { Sequence = sequence },
-        RunStatusChangedEvent e => e with { Sequence = sequence },
-        RunLogEvent e => e with { Sequence = sequence },
-        AgentMessageEvent e => e with { Sequence = sequence },
-        AuthRequiredEvent e => e with { Sequence = sequence },
-        HarnessSessionUpdatedEvent e => e with { Sequence = sequence },
-        RunCompletedEvent e => e with { Sequence = sequence },
-        _ => throw new NotSupportedException($"Unsupported runner event type: {evt.GetType().Name}")
-    };
-
-    private void FailAllPending(Exception ex)
-    {
-        List<TaskCompletionSource<EventAck>>? toFail = null;
-
-        lock (_outboundLock)
-        {
-            _fatalError ??= ex;
-            while (_pendingEvents.First is not null)
-            {
-                var item = _pendingEvents.First.Value;
-                _pendingEvents.RemoveFirst();
-                if (item.AckTcs is not null)
-                {
-                    toFail ??= [];
-                    toFail.Add(item.AckTcs);
-                }
-            }
-        }
-
-        if (toFail is not null)
-        {
-            foreach (var tcs in toFail)
-            {
-                tcs.TrySetException(ex);
-            }
         }
     }
 
@@ -1029,16 +667,10 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                     continue;
                 }
 
-                long lastSeq;
-                lock (_outboundLock)
-                {
-                    lastSeq = _nextSequence;
-                }
-
                 var msg = new HeartbeatMessage(
                     RunId: _options.RunId,
                     Status: CurrentStatus,
-                    LastSequence: lastSeq,
+                    LastSequence: _outboundQueue.NextSequence,
                     Timestamp: _timeProvider.GetUtcNow());
 
                 try
@@ -1051,28 +683,13 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                     if (ack.CancelRequested)
                     {
                         _logger.LogInformation("ControlPlane requested cancellation via heartbeat for run {RunId}", _options.RunId);
-                        TrySignalCancelRequested();
+                        _inboundDispatcher.SignalCancelRequested();
                     }
 
                     // Reconcile any lost EventAcks via HeartbeatAck.LastCommittedSequence
-                    if (ack.LastCommittedSequence > Interlocked.Read(ref _lastCommittedSequence))
-                    {
-                        var syntheticAck = new EventAck(
-                            Guid.Empty,
-                            ack.LastCommittedSequence,
-                            Accepted: true,
-                            Duplicate: false,
-                            ack.LastCommittedSequence);
-                        RemoveCommittedUpTo(ack.LastCommittedSequence, syntheticAck);
-                    }
+                    _outboundQueue.ReconcileCommittedSequence(ack.LastCommittedSequence);
 
-                    bool hasUncommitted;
-                    lock (_outboundLock)
-                    {
-                        hasUncommitted = _pendingEvents.Count > 0 || _droppedLogCount > 0;
-                    }
-
-                    if (hasUncommitted)
+                    if (_outboundQueue.HasUncommitted)
                     {
                         SignalFlush();
                     }
@@ -1081,7 +698,7 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
                 {
                     return;
                 }
-                catch (Exception ex) when (IsAuthFailure(ex) && _terminalSent)
+                catch (Exception ex) when (IsAuthFailure(ex) && _outboundQueue.IsTerminalSent)
                 {
                     _stopReconnecting = true;
                     return;
@@ -1095,21 +712,6 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             // Normal shutdown.
-        }
-    }
-
-    private void TrySignalCancelRequested()
-    {
-        try
-        {
-            if (!_cancelRequestedCts.IsCancellationRequested)
-            {
-                _cancelRequestedCts.Cancel();
-            }
-        }
-        catch (ObjectDisposedException)
-        {
-            // Ignore if already disposed.
         }
     }
 
@@ -1194,6 +796,4 @@ public sealed class RunnerChannelClient : IRunnerChannelClient
 
         return false;
     }
-
-    private sealed record PendingEvent(IRunnerEvent Event, TaskCompletionSource<EventAck>? AckTcs);
 }
